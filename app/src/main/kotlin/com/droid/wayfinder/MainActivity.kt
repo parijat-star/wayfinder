@@ -285,6 +285,15 @@ class MainActivity : ComponentActivity() {
 
         internal fun routeNewIntent(context: android.content.Context, intent: Intent, vm: BrowserViewModel?): Boolean {
             val i = runCatching { IntentGuard.sanitize(context, intent) }.getOrNull() ?: return false
+            val tearSid = runCatching { i.getStringExtra(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID) }.getOrNull()
+            if (tearSid != null && vm != null) {
+                val tearSecret = runCatching { i.getStringExtra(com.droid.wayfinder.data.EXTRA_TEAR_LAUNCH_SECRET) }.getOrNull()
+                val claimed = com.droid.wayfinder.data.TabTransferRegistry.claimForNewWindow(tearSid, tearSecret)
+                if (claimed != null) {
+                    vm.adoptTransferredTab(claimed)
+                    return true
+                }
+            }
             val target = runCatching { externalTargetPath(context, i) }.getOrNull()
             if (target == null) {
                 if (isUnsupportedPlainGzipViewIntent(context, i)) {

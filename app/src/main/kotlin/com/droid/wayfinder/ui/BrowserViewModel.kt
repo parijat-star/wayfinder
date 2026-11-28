@@ -108,7 +108,7 @@ private sealed interface Undo {
  * pass [EXTRA_NEW_WINDOW] (and optionally [EXTRA_PATH]) and don't persist their tabs. File-picker windows
  * (GET_CONTENT / OPEN_DOCUMENT, see MainActivity) pass [EXTRA_PICKER] and don't persist their tabs either.
  */
-class BrowserViewModel(private val app: Application, handle: SavedStateHandle) : AndroidViewModel(app) {
+class BrowserViewModel(private val app: Application, private val handle: SavedStateHandle) : AndroidViewModel(app) {
     companion object {
         const val EXTRA_PATH = "com.droid.wayfinder.extra.PATH"
         const val EXTRA_NEW_WINDOW = "com.droid.wayfinder.extra.NEW_WINDOW"
@@ -117,6 +117,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         const val EXTRA_PICKER_MIME = "com.droid.wayfinder.extra.PICKER_MIME"
         const val EXTRA_PICKER_MODE = "com.droid.wayfinder.extra.PICKER_MODE"
         const val EXTRA_PICKER_TITLE = "com.droid.wayfinder.extra.PICKER_TITLE"
+        private const val STATE_SECONDARY_TABS = "com.droid.wayfinder.state.SECONDARY_TABS"
         private const val RECENT_DAYS = 30
         internal const val THUMBS_DIR = "thumbs"
         internal const val REMOTE_THUMB_MAX_IMAGE_BYTES = 40L * 1024 * 1024
@@ -128,6 +129,8 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     private var secondaryWindow: Boolean = handle.get<Any>(EXTRA_NEW_WINDOW) as? Boolean == true
     private val startPath: String? = (handle.get<Any>(EXTRA_PATH) as? String)?.takeIf { it.isNotBlank() && !it.contains('\u0000') }
     private val initialTearSessionId: String? = (handle.get<Any>(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID) as? String)
+    private val initialTearLaunchSecret: String? = (handle.get<Any>(com.droid.wayfinder.data.EXTRA_TEAR_LAUNCH_SECRET) as? String)
+    internal var registeredWindowId: Int = 0
     private val picker: PickerRequest? = if (handle.get<Any>(EXTRA_PICKER) as? Boolean == true) {
         val rawMode = handle.get<Any>(EXTRA_PICKER_MODE) as? String
         val mode = runCatching { com.droid.wayfinder.data.PickerMode.valueOf(rawMode.orEmpty()) }
@@ -177,6 +180,9 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     private val opJobs = HashMap<Long, Job>()
     private val loadJobs = HashMap<Long, Job>()
     private var searchJob: Job? = null
+    private var searchTabId: Long = -1L
+    private val pendingPinOpens = java.util.concurrent.atomic.AtomicInteger(0)
+    internal val isOpeningPin: Boolean get() = pendingPinOpens.get() > 0
     private val stale = HashSet<Long>()
     private val undoStack = ArrayDeque<Undo>()
     private val redoStack = ArrayDeque<Undo>()
@@ -204,19 +210,32 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         syncPersistedSafMounts()
         val roots = loadRoots()
         val pins = settings.pins ?: defaultPins(roots)
-        val savedTabs = settings.tabs.filter {
+        // Clear one-shot launch extras immediately so process-death recreation never re-consumes stale start paths.
+        handle.remove<Any>(EXTRA_PATH)
+        handle.remove<Any>(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID)
+        handle.remove<Any>(com.droid.wayfinder.data.EXTRA_TEAR_LAUNCH_SECRET)
+
+        val validSavedPath: (String) -> Boolean = {
             FsPath.isVirtual(it) ||
                 (FsPath.isRemote(it) &&
                     (!FsPath.isSaf(it) || safMounts.any { m -> FsPath.isWithin(m.path, it) }) &&
                     (!FsPath.isOneDrive(it) || oneDriveStore.getAccount(it.removePrefix("onedrive://").substringBefore('/')) != null)) ||
                 File(it).isDirectory || FsPath.zipSplit(it)?.let { z -> File(z.first).isFile } == true
         }
+        val savedTabs = settings.tabs.filter(validSavedPath)
+        val savedSecondaryTabs = (handle.get<Any>(STATE_SECONDARY_TABS) as? List<*>)
+            ?.filterIsInstance<String>()
+            ?.filter(validSavedPath)
+            .orEmpty()
+
         // A torn/moved tab transferred from another Wayfinder window brings its full TabState snapshot.
         val claimedTransfer = if (picker == null) {
-            com.droid.wayfinder.data.TabTransferRegistry.claimForNewWindow(initialTearSessionId)
+            com.droid.wayfinder.data.TabTransferRegistry.claimForNewWindow(initialTearSessionId, initialTearLaunchSecret)
         } else null
-        if (claimedTransfer?.promoteTargetToPrimary == true) {
-            secondaryWindow = false
+        if (claimedTransfer != null) {
+            secondaryWindow = !claimedTransfer.promoteTargetToPrimary
+            handle[EXTRA_NEW_WINDOW] = secondaryWindow
+            if (!secondaryWindow) handle.remove<Any>(STATE_SECONDARY_TABS)
         }
         // A requested file (e.g. an .apk from another app) opens its enclosing folder with the file selected.
         val startNorm = startPath?.let { localizeDocPath(FsPath.normalize(it)) }
@@ -230,7 +249,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         val startPaths = when {
             claimedTransfer != null -> listOf(claimedTransfer.path)
             picker != null -> listOf(start ?: File(primary, Environment.DIRECTORY_DOWNLOADS).path.takeIf { File(it).isDirectory } ?: primary)
-            secondaryWindow -> listOf(start ?: FsPath.RECENTS_ROOT)
+            secondaryWindow -> if (start != null) listOf(start) else savedSecondaryTabs.ifEmpty { listOf(FsPath.RECENTS_ROOT) }
             start != null -> listOf(start)
             else -> savedTabs.ifEmpty { listOf(FsPath.RECENTS_ROOT) }
         }
@@ -288,6 +307,9 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                 setQuery(claimedTransfer.query)
             }
         } else {
+            if (secondaryWindow && picker == null) {
+                handle[STATE_SECONDARY_TABS] = ArrayList(tabs.map { it.path })
+            }
             tabs.forEachIndexed { i, t -> load(t.id, select = startFile?.second?.takeIf { i == 0 }) }
         }
         revealInTree(_state.value.active.path)
@@ -815,10 +837,43 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         if (args.isEmpty()) app.getString(id) else app.getString(id, *args)
     internal fun icuStr(@androidx.annotation.StringRes id: Int, vararg args: Any): String = app.icuString(id, *args)
 
+    internal fun promoteToPrimaryWindow() {
+        if (picker != null) return
+        secondaryWindow = false
+        handle[EXTRA_NEW_WINDOW] = false
+        handle.remove<Any>(EXTRA_PATH)
+        handle.remove<Any>(STATE_SECONDARY_TABS)
+        if (_state.value.secondaryWindow) {
+            _state.update { it.copy(secondaryWindow = false) }
+        }
+        persist()
+    }
+
+    internal fun demoteToSecondaryWindow() {
+        if (picker != null) return
+        secondaryWindow = true
+        handle[EXTRA_NEW_WINDOW] = true
+        handle[STATE_SECONDARY_TABS] = ArrayList(_state.value.tabs.map { it.path })
+        if (!_state.value.secondaryWindow) {
+            _state.update { it.copy(secondaryWindow = true) }
+        }
+    }
+
+    private fun cancelSearchIfForTabs(ids: Collection<Long>) {
+        if (searchTabId in ids) {
+            searchJob?.cancel()
+            searchJob = null
+            searchTabId = -1L
+        }
+    }
+
     private fun persist() {
-        // Extra and picker windows keep their tabs to themselves so they don't overwrite the main window's session.
-        if (secondaryWindow || picker != null) return
+        if (picker != null) return
         val s = _state.value
+        if (secondaryWindow) {
+            handle[STATE_SECONDARY_TABS] = ArrayList(s.tabs.map { it.path })
+            return
+        }
         settings.tabs = s.tabs.map { it.path }
         settings.activeTab = s.tabs.indexOfFirst { it.id == s.activeId }.coerceAtLeast(0)
     }
@@ -838,11 +893,17 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                     if (t.path != path) t
                     else {
                         val paths = list.mapTo(HashSet()) { it.path }
-                        val sel = select?.takeIf { it in paths }
+                        val validSelectionPaths = t.searchResults?.let { sr ->
+                            HashSet<String>(paths.size + sr.size).apply {
+                                addAll(paths)
+                                sr.forEach { add(it.path) }
+                            }
+                        } ?: paths
+                        val sel = select?.takeIf { it in validSelectionPaths }
                         t.copy(
                             entries = list, loading = false, error = null,
-                            selection = if (sel != null) setOf(sel) else if (keepSelection) t.selection.filterTo(HashSet()) { it in paths } else emptySet(),
-                            focused = sel ?: t.focused?.takeIf { keepSelection && it in paths },
+                            selection = if (sel != null) setOf(sel) else if (keepSelection) t.selection.filterTo(HashSet()) { it in validSelectionPaths } else emptySet(),
+                            focused = sel ?: t.focused?.takeIf { keepSelection && it in validSelectionPaths },
                             anchor = sel ?: t.anchor,
                         )
                     }
@@ -1059,11 +1120,54 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
 
     fun closeTab(id: Long) {
         val s = _state.value
-        if (s.tabs.size <= 1) { emit(UiEvent.Finish); return }
+        if (s.dualPane && s.secondary?.id == id) {
+            val sec = s.secondary
+            loadJobs.remove(sec.id)?.cancel()
+            cancelSearchIfForTabs(listOf(sec.id))
+            _state.update {
+                it.copy(
+                    dualPane = false,
+                    secondary = null,
+                    rightActive = false,
+                    closedTabs = (it.closedTabs + sec.path).takeLast(20),
+                )
+            }
+            revealInTree(_state.value.active.path)
+            return
+        }
+        if (s.tabs.size <= 1) {
+            val sec = s.secondary?.takeIf { s.dualPane }
+            if (sec != null) {
+                val closing = s.tabs.firstOrNull()
+                closing?.let {
+                    loadJobs.remove(it.id)?.cancel()
+                    cancelSearchIfForTabs(listOf(it.id))
+                }
+                _state.update {
+                    it.copy(
+                        tabs = listOf(sec),
+                        activeId = sec.id,
+                        dualPane = false,
+                        secondary = null,
+                        rightActive = false,
+                        closedTabs = if (closing != null) (it.closedTabs + closing.path).takeLast(20) else it.closedTabs,
+                        detachedTabId = null,
+                    )
+                }
+                activateStale(sec.id); persist(); revealInTree(sec.path)
+                return
+            }
+            if (!secondaryWindow && picker == null && registeredWindowId != 0) {
+                com.droid.wayfinder.data.TabTransferRegistry.notifyPrimaryWindowClosing(registeredWindowId)
+            }
+            emit(UiEvent.Finish)
+            return
+        }
         val idx = s.tabs.indexOfFirst { it.id == id }
         if (idx < 0) return
         val closing = s.tabs[idx]
         loadJobs.remove(id)?.cancel()
+        cancelSearchIfForTabs(listOf(id))
         val remaining = s.tabs.filter { it.id != id }
         _state.update {
             it.copy(
@@ -1081,7 +1185,9 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         val keep = s.tabs.firstOrNull { it.id == id } ?: return
         val others = s.tabs.filter { it.id != id }
         if (others.isEmpty()) return
-        others.forEach { loadJobs.remove(it.id)?.cancel() }
+        val closedIds = others.map { it.id }
+        closedIds.forEach { loadJobs.remove(it)?.cancel() }
+        cancelSearchIfForTabs(closedIds)
         _state.update {
             it.copy(
                 tabs = listOf(keep),
@@ -1099,7 +1205,9 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         val idx = s.tabs.indexOfFirst { it.id == id }
         if (idx < 0 || idx >= s.tabs.lastIndex) return
         val closing = s.tabs.subList(idx + 1, s.tabs.size)
-        closing.forEach { loadJobs.remove(it.id)?.cancel() }
+        val closedIds = closing.map { it.id }
+        closedIds.forEach { loadJobs.remove(it)?.cancel() }
+        cancelSearchIfForTabs(closedIds)
         val remaining = s.tabs.subList(0, idx + 1)
         val nextActive = if (remaining.any { it.id == s.activeId }) s.activeId else id
         _state.update {
@@ -1180,9 +1288,11 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
 
     fun snapshotTabForTransfer(
         id: Long,
-        willDrainWindow: Boolean = _state.value.tabs.size <= 1,
+        willDrainWindow: Boolean = _state.value.tabs.size <= 1 && !(_state.value.dualPane && _state.value.secondary != null),
     ): com.droid.wayfinder.data.TransferredTab? {
-        val t = _state.value.tabs.firstOrNull { it.id == id } ?: return null
+        val s = _state.value
+        val t = s.tabById(id) ?: return null
+        val effectiveDrain = willDrainWindow && !(s.dualPane && s.secondary != null) && s.secondary?.id != id
         return com.droid.wayfinder.data.TransferredTab(
             path = t.path,
             back = t.back,
@@ -1198,44 +1308,58 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
             searchResults = t.searchResults,
             wasSearching = t.searching,
             searchFilter = t.searchFilter,
-            promoteTargetToPrimary = willDrainWindow && !secondaryWindow && picker == null,
+            promoteTargetToPrimary = effectiveDrain && !secondaryWindow && picker == null,
         )
-    }
-
-    private fun restoreRemovedTab(saved: TabState, originalIndex: Int, makeActive: Boolean) {
-        _state.update { s ->
-            if (s.tabs.any { it.id == saved.id }) return@update s.copy(detachedTabId = null)
-            val list = s.tabs.toMutableList()
-            list.add(originalIndex.coerceIn(0, list.size), saved)
-            s.copy(
-                tabs = list,
-                activeId = if (makeActive) saved.id else s.activeId,
-                rightActive = if (makeActive) false else s.rightActive,
-                detachedTabId = null,
-            )
-        }
-        load(saved.id, keepSelection = true)
-        persist()
-        if (makeActive) revealInTree(saved.path)
     }
 
     /** Commits removal of a tab that was merged into another window or torn into a newly spawned window. */
     fun commitDetachedTab(id: Long) {
         val s = _state.value
+        if (s.dualPane && s.secondary?.id == id) {
+            loadJobs.remove(id)?.cancel()
+            cancelSearchIfForTabs(listOf(id))
+            _state.update {
+                it.copy(
+                    dualPane = false,
+                    secondary = null,
+                    rightActive = false,
+                    detachedTabId = if (it.detachedTabId == id) null else it.detachedTabId,
+                )
+            }
+            revealInTree(_state.value.active.path)
+            return
+        }
         val idx = s.tabs.indexOfFirst { it.id == id }
         if (idx < 0) {
             if (s.detachedTabId == id) _state.update { it.copy(detachedTabId = null) }
             return
         }
         loadJobs.remove(id)?.cancel()
+        cancelSearchIfForTabs(listOf(id))
         val remaining = s.tabs.filter { it.id != id }
         if (remaining.isEmpty()) {
-            if (_state.value.ops.isNotEmpty()) {
+            val sec = s.secondary?.takeIf { s.dualPane }
+            if (sec != null) {
+                _state.update {
+                    it.copy(
+                        tabs = listOf(sec),
+                        activeId = sec.id,
+                        dualPane = false,
+                        secondary = null,
+                        rightActive = false,
+                        detachedTabId = null,
+                    )
+                }
+                activateStale(sec.id); persist(); revealInTree(sec.path)
+            } else if (_state.value.ops.isNotEmpty()) {
                 val fallback = newTabState(roots().firstOrNull()?.path ?: primary)
                 _state.update { it.copy(tabs = listOf(fallback), activeId = fallback.id, rightActive = false, detachedTabId = null) }
                 load(fallback.id); persist(); revealInTree(fallback.path)
             } else {
                 // Do not overwrite saved primary-window tabs with an empty list; the target window inherits persistence.
+                if (!secondaryWindow && picker == null && registeredWindowId != 0) {
+                    com.droid.wayfinder.data.TabTransferRegistry.notifyPrimaryWindowClosing(registeredWindowId)
+                }
                 _state.update { it.copy(detachedTabId = null) }
                 emit(UiEvent.Finish)
             }
@@ -1259,8 +1383,11 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         insertIndex: Int? = null,
     ): Boolean {
         if (picker != null) return false
-        if (transferred.promoteTargetToPrimary && secondaryWindow) {
-            secondaryWindow = false
+        if (transferred.promoteTargetToPrimary) {
+            if (registeredWindowId != 0) {
+                com.droid.wayfinder.data.TabTransferRegistry.promoteWindowToPrimary(registeredWindowId)
+            }
+            promoteToPrimaryWindow()
         }
         val adopted = tabStateFromTransfer(transferred)
         revealHiddenFor(adopted.path, adopted.selection.firstOrNull())
@@ -1286,43 +1413,44 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
 
     /**
      * Detaches tab [id] into its own window (optionally on [targetDisplayId] or at `[dropX, dropY]`).
-     * Single-tab windows only allow moving to a different connected display (preventing pointless self-cloning).
+     * Single-tab windows without a dual-pane secondary only allow moving to a different connected display.
      */
     fun moveTabToNewWindow(
-        id: Long = _state.value.activeId,
+        id: Long = _state.value.active.id,
         targetDisplayId: Int? = null,
         dropX: Int? = null,
         dropY: Int? = null,
     ): Boolean {
         if (picker != null) return false
         val s = _state.value
-        val idx = s.tabs.indexOfFirst { it.id == id }
-        if (idx < 0) return false
-        val singleTab = s.tabs.size <= 1
-        if (singleTab && s.ops.isNotEmpty()) {
+        val isSecondaryPane = s.dualPane && s.secondary?.id == id
+        val inStrip = s.tabs.any { it.id == id }
+        if (!inStrip && !isSecondaryPane) return false
+
+        val hasDualPanePartner = s.dualPane && s.secondary != null
+        val willDrainWindow = !isSecondaryPane && s.tabs.size <= 1 && !hasDualPanePartner
+        if (willDrainWindow && s.ops.isNotEmpty()) {
             toast(str(com.droid.wayfinder.R.string.toast_wait_file_ops_before_moving_tab))
             return false
         }
-        if (singleTab && targetDisplayId == null) return false
-        val snap = snapshotTabForTransfer(id, willDrainWindow = singleTab) ?: return false
-        val sessionId = com.droid.wayfinder.data.TabTransferRegistry.createDirectNewWindowSession(snap)
-        val savedTab = s.tabs[idx]
-        val wasActive = s.activeId == id
-        if (!singleTab) {
-            commitDetachedTab(id)
-        }
+        if (willDrainWindow && targetDisplayId == null) return false
+        val snap = snapshotTabForTransfer(id, willDrainWindow = willDrainWindow) ?: return false
+        if (inStrip) setDetachedTab(id)
+        val session = com.droid.wayfinder.data.TabTransferRegistry.createDirectNewWindowSession(
+            snapshot = snap,
+            onCommitSource = { commitDetachedTab(id) },
+            onRestoreSource = { if (inStrip) setDetachedTab(null) },
+        )
         emit(
             UiEvent.LaunchTransferredTabWindow(
-                sessionId = sessionId,
-                fallbackPath = snap.path,
+                sessionId = session.sessionId,
+                launchSecret = session.launchSecret,
                 promoteToPrimary = snap.promoteTargetToPrimary,
                 targetDisplayId = targetDisplayId,
                 dropX = dropX,
                 dropY = dropY,
-                onLaunched = if (singleTab) ({ commitDetachedTab(id) }) else null,
                 onLaunchFailed = {
-                    com.droid.wayfinder.data.TabTransferRegistry.claimForNewWindow(sessionId)
-                    if (!singleTab) restoreRemovedTab(savedTab, idx, wasActive)
+                    com.droid.wayfinder.data.TabTransferRegistry.cancelSession(session.sessionId)
                 },
             ),
         )
@@ -1336,12 +1464,14 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     fun moveTabToWindow(id: Long, targetWindowId: Int): Boolean {
         if (picker != null) return false
         val s = _state.value
-        if (s.tabs.none { it.id == id }) return false
-        if (s.tabs.size <= 1 && s.ops.isNotEmpty()) {
+        if (s.tabById(id) == null) return false
+        val hasDualPanePartner = s.dualPane && s.secondary != null
+        val willDrain = s.secondary?.id != id && s.tabs.size <= 1 && !hasDualPanePartner
+        if (willDrain && s.ops.isNotEmpty()) {
             toast(str(com.droid.wayfinder.R.string.toast_wait_file_ops_before_moving_tab))
             return false
         }
-        val snap = snapshotTabForTransfer(id, willDrainWindow = s.tabs.size <= 1) ?: return false
+        val snap = snapshotTabForTransfer(id, willDrainWindow = willDrain) ?: return false
         if (!com.droid.wayfinder.data.TabTransferRegistry.mergeIntoRegisteredWindow(targetWindowId, snap, insertIndex = null, bringToFront = true)) {
             return false
         }
@@ -1352,7 +1482,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     /** Emits a window launch for an active drag session that was dropped into tear-off space. */
     internal fun launchDetachedSessionWindow(
         sessionId: String,
-        fallbackPath: String,
+        launchSecret: String,
         promoteToPrimary: Boolean,
         targetDisplayId: Int? = null,
         dropX: Int? = null,
@@ -1362,7 +1492,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         emit(
             UiEvent.LaunchTransferredTabWindow(
                 sessionId = sessionId,
-                fallbackPath = fallbackPath,
+                launchSecret = launchSecret,
                 promoteToPrimary = promoteToPrimary,
                 targetDisplayId = targetDisplayId,
                 dropX = dropX,
@@ -2085,6 +2215,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     fun setQuery(q: String) {
         searchJob?.cancel()
         val id = tab.id
+        searchTabId = id
         val root = tab.path
         val filter = tab.searchFilter
         updateTab(id) { it.copy(query = q, searchResults = if (q.isBlank()) null else it.searchResults, searching = q.isNotBlank()) }
@@ -2094,7 +2225,11 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
             FsPath.isVirtual(root) -> emptyList()
             else -> listOf(root)
         }
-        if (q.isBlank() || starts.isEmpty()) { updateTab(id) { it.copy(searching = false, searchResults = if (q.isBlank()) null else emptyList()) }; return }
+        if (q.isBlank() || starts.isEmpty()) {
+            searchTabId = -1L
+            updateTab(id) { it.copy(searching = false, searchResults = if (q.isBlank()) null else emptyList()) }
+            return
+        }
         val needle = foldForSearch(q.trim())
         val now = System.currentTimeMillis()
         searchJob = viewModelScope.launch(Dispatchers.IO) {
@@ -2224,42 +2359,47 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
 
     /** Opens a pinned folder or file from the sidebar (navigates into folders/archives, opens and reveals regular files). */
     fun openPinned(path: String, newTab: Boolean = false) {
+        pendingPinOpens.incrementAndGet()
         viewModelScope.launch {
-            if (FsPath.isLocalFile(path)) {
-                val localEntry = withContext(Dispatchers.IO) {
-                    val f = File(path)
-                    if (f.isFile) FileEntry(path = path, name = f.name, isDir = false, size = f.length(), modified = f.lastModified()) else null
-                }
-                if (localEntry != null) {
-                    if (isBrowsableArchive(localEntry)) {
-                        if (newTab) newTab(FsPath.zipRoot(path), activate = false) else navigate(FsPath.zipRoot(path))
-                    } else {
-                        val parent = FsPath.parent(path)
-                        if (newTab && parent != null) {
-                            newTab(parent, activate = true)
-                        } else {
-                            if (parent != null && tab.path != parent) navigate(parent, select = path)
-                            else if (parent != null) updateTab(tab.id) { it.copy(selection = setOf(path), anchor = path, focused = path) }
-                            openFile(path)
-                        }
+            try {
+                if (FsPath.isLocalFile(path)) {
+                    val localEntry = withContext(Dispatchers.IO) {
+                        val f = File(path)
+                        if (f.isFile) FileEntry(path = path, name = f.name, isDir = false, size = f.length(), modified = f.lastModified()) else null
                     }
+                    if (localEntry != null) {
+                        if (isBrowsableArchive(localEntry)) {
+                            if (newTab) newTab(FsPath.zipRoot(path), activate = false) else navigate(FsPath.zipRoot(path))
+                        } else {
+                            val parent = FsPath.parent(path)
+                            if (newTab && parent != null) {
+                                newTab(parent, activate = true)
+                            } else {
+                                if (parent != null && tab.path != parent) navigate(parent, select = path)
+                                else if (parent != null) updateTab(tab.id) { it.copy(selection = setOf(path), anchor = path, focused = path) }
+                                openFile(path)
+                            }
+                        }
+                        return@launch
+                    }
+                    if (newTab) newTab(path, activate = false) else navigate(path)
                     return@launch
                 }
-                if (newTab) newTab(path, activate = false) else navigate(path)
-                return@launch
-            }
-            val stat = withContext(Dispatchers.IO) { runCatching { repo.fs(path).stat(path) }.getOrNull() }
-            if (stat != null && !stat.isDir) {
-                val parent = FsPath.parent(path)
-                if (newTab && parent != null) {
-                    newTab(parent, activate = true)
+                val stat = withContext(Dispatchers.IO) { runCatching { repo.fs(path).stat(path) }.getOrNull() }
+                if (stat != null && !stat.isDir) {
+                    val parent = FsPath.parent(path)
+                    if (newTab && parent != null) {
+                        newTab(parent, activate = true)
+                    } else {
+                        if (parent != null && tab.path != parent) navigate(parent, select = path)
+                        else if (parent != null) updateTab(tab.id) { it.copy(selection = setOf(path), anchor = path, focused = path) }
+                        openFile(path)
+                    }
                 } else {
-                    if (parent != null && tab.path != parent) navigate(parent, select = path)
-                    else if (parent != null) updateTab(tab.id) { it.copy(selection = setOf(path), anchor = path, focused = path) }
-                    openFile(path)
+                    if (newTab) newTab(path, activate = false) else navigate(path)
                 }
-            } else {
-                if (newTab) newTab(path, activate = false) else navigate(path)
+            } finally {
+                pendingPinOpens.decrementAndGet()
             }
         }
     }

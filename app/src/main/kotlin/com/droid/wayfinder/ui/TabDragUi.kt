@@ -20,7 +20,6 @@ import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.PersistableBundle
 import android.view.Display
 import android.view.DragEvent
 import android.view.View
@@ -83,7 +82,7 @@ import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.ConnectedDisplays
 import com.droid.wayfinder.data.DisplayTarget
-import com.droid.wayfinder.data.EXTRA_TARGET_DISPLAY_ID
+import com.droid.wayfinder.data.EXTRA_TEAR_LAUNCH_SECRET
 import com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID
 import com.droid.wayfinder.data.MIME_WAYFINDER_TAB
 import com.droid.wayfinder.data.TabDragSession
@@ -342,74 +341,49 @@ internal class WayfinderTabDragShadowBuilder(
     }
 }
 
+private const val NEUTRAL_TAB_CLIP_LABEL = "Wayfinder Tab"
+
+/**
+ * Builds an untrusted-safe launch [Intent] for a torn/moved tab window.
+ *
+ * Security invariant: NEVER embeds [IntentGuard.EXTRA_TOKEN] or [BrowserViewModel.EXTRA_PATH] so even if an
+ * intent were ever inspected externally, neither the installation secret nor private paths/emails are exposed.
+ * Instead, authentication relies exclusively on single-use 128-bit [launchSecret] verified in [TabTransferRegistry].
+ */
 internal fun buildTransferredTabWindowIntent(
     context: Context,
     sessionId: String,
-    fallbackPath: String,
-    promoteToPrimary: Boolean,
-    targetDisplayId: Int? = null,
-): Intent {
-    val intent = Intent(context, MainActivity::class.java)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
-        .putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, !promoteToPrimary)
-        .putExtra(BrowserViewModel.EXTRA_PATH, fallbackPath)
-        .putExtra(EXTRA_TEAR_SESSION_ID, sessionId)
-    if (targetDisplayId != null) {
-        intent.putExtra(EXTRA_TARGET_DISPLAY_ID, targetDisplayId)
-    }
-    return IntentGuard.sign(context, intent)
-}
+    launchSecret: String,
+): Intent = Intent(context, MainActivity::class.java)
+    .setAction(Intent.ACTION_MAIN)
+    .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
+    .putExtra(EXTRA_TEAR_SESSION_ID, sessionId)
+    .putExtra(EXTRA_TEAR_LAUNCH_SECRET, launchSecret)
 
 internal fun sessionTabMimeType(sessionId: String): String = "$MIME_WAYFINDER_TAB.$sessionId"
 
 internal fun buildTabClipDescription(
-    title: String,
     sessionId: String,
-    includeIntentMime: Boolean = false,
-): ClipDescription {
-    val mimes = if (includeIntentMime) {
-        arrayOf(MIME_WAYFINDER_TAB, sessionTabMimeType(sessionId), ClipDescription.MIMETYPE_TEXT_INTENT)
-    } else {
-        arrayOf(MIME_WAYFINDER_TAB, sessionTabMimeType(sessionId))
-    }
-    return ClipDescription(title, mimes).apply {
-        extras = PersistableBundle().apply {
-            putString(EXTRA_TEAR_SESSION_ID, sessionId)
-        }
-    }
-}
+): ClipDescription = ClipDescription(
+    NEUTRAL_TAB_CLIP_LABEL,
+    arrayOf(MIME_WAYFINDER_TAB, sessionTabMimeType(sessionId)),
+)
 
 /**
  * Resolves the in-process [TabDragSession.sessionId] from a [DragEvent] across both same-window and
  * cross-window/cross-activity drags (where Android sets [DragEvent.getLocalState] to `null`).
+ * Requires the unguessable 128-bit session subtype token; bare [MIME_WAYFINDER_TAB] alone is never accepted.
  */
 internal fun resolveTabDragSessionId(de: DragEvent): String? {
     (de.localState as? WayfinderTabDragLocalState)?.sessionId?.let {
         TabTransferRegistry.sanitizeSessionId(it)?.let { valid -> return valid }
     }
-    val desc = de.clipDescription
-    if (desc != null) {
-        val extraSid = runCatching { desc.extras?.getString(EXTRA_TEAR_SESSION_ID) }.getOrNull()
-        TabTransferRegistry.sanitizeSessionId(extraSid)?.let { return it }
-
-        val prefix = "$MIME_WAYFINDER_TAB."
-        var hasWayfinderTabMime = false
-        for (i in 0 until desc.mimeTypeCount) {
-            val mime = desc.getMimeType(i) ?: continue
-            if (mime == MIME_WAYFINDER_TAB) hasWayfinderTabMime = true
-            if (mime.startsWith(prefix)) {
-                TabTransferRegistry.sanitizeSessionId(mime.removePrefix(prefix))?.let { return it }
-            }
-        }
-        if (hasWayfinderTabMime) {
-            TabTransferRegistry.soleActiveSession()?.sessionId?.let { return it }
-        }
-    }
-    val clip = de.clipData
-    if (clip != null) {
-        for (i in 0 until clip.itemCount) {
-            val intentSid = runCatching { clip.getItemAt(i)?.intent?.getStringExtra(EXTRA_TEAR_SESSION_ID) }.getOrNull()
-            TabTransferRegistry.sanitizeSessionId(intentSid)?.let { return it }
+    val desc = de.clipDescription ?: return null
+    val prefix = "$MIME_WAYFINDER_TAB."
+    for (i in 0 until desc.mimeTypeCount) {
+        val mime = desc.getMimeType(i) ?: continue
+        if (mime.startsWith(prefix)) {
+            TabTransferRegistry.sanitizeSessionId(mime.removePrefix(prefix))?.let { return it }
         }
     }
     return null
@@ -419,16 +393,13 @@ internal fun resolveTabDragSessionId(de: DragEvent): String? {
 private object Api35TabDragStarter {
     fun buildClipAndFlags(
         context: Context,
-        title: String,
         launchIntent: Intent,
         sessionId: String,
         allowUnhandledSpawn: Boolean,
     ): Pair<ClipData, Int> {
+        val desc = buildTabClipDescription(sessionId)
         if (!allowUnhandledSpawn) {
-            val clip = ClipData(
-                buildTabClipDescription(title, sessionId, includeIntentMime = false),
-                ClipData.Item(title),
-            )
+            val clip = ClipData(desc, ClipData.Item(null as CharSequence?))
             return clip to View.DRAG_FLAG_GLOBAL
         }
         val pi = PendingIntent.getActivity(
@@ -437,12 +408,11 @@ private object Api35TabDragStarter {
             launchIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        // Only attach the immutable IntentSender: omit .setText and .setIntent so third-party windows
+        // neither accept plain-text drops nor inspect any launch Intent extras on ACTION_DROP.
         val item = ClipData.Item.Builder()
-            .setText(title)
-            .setIntent(launchIntent)
             .setIntentSender(pi.intentSender)
             .build()
-        val desc = buildTabClipDescription(title, sessionId, includeIntentMime = true)
         val flags = View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_START_INTENT_SENDER_ON_UNHANDLED_DRAG
         return ClipData(desc, item) to flags
     }
@@ -470,21 +440,19 @@ internal fun startSystemTabDrag(
     val launchIntent = buildTransferredTabWindowIntent(
         context = ctx,
         sessionId = session.sessionId,
-        fallbackPath = session.snapshot.path,
-        promoteToPrimary = session.snapshot.promoteTargetToPrimary,
+        launchSecret = session.launchSecret,
     )
     val (clip, flags) = if (Build.VERSION.SDK_INT >= 35) {
         Api35TabDragStarter.buildClipAndFlags(
             context = ctx,
-            title = session.tabTitle,
             launchIntent = launchIntent,
             sessionId = session.sessionId,
             allowUnhandledSpawn = session.canSpawnStandaloneWindow,
         )
     } else {
         ClipData(
-            buildTabClipDescription(session.tabTitle, session.sessionId, includeIntentMime = false),
-            ClipData.Item(session.tabTitle, launchIntent, null),
+            buildTabClipDescription(session.sessionId),
+            ClipData.Item(null as CharSequence?),
         ) to View.DRAG_FLAG_GLOBAL
     }
     val shadow = WayfinderTabDragShadowBuilder(ctx, session.tabTitle)
@@ -549,6 +517,7 @@ internal fun Modifier.tabDragSessionHost(
     val isPrimary = !s.secondaryWindow && s.picker == null
 
     DisposableEffect(windowId, ctx) {
+        currentVm.registeredWindowId = windowId
         TabTransferRegistry.registerWindow(
             windowId = windowId,
             displayId = currentDisplay,
@@ -568,8 +537,17 @@ internal fun Modifier.tabDragSessionHost(
                     }
                 }
             },
+            onPromoteToPrimary = {
+                currentVm.promoteToPrimaryWindow()
+            },
+            onDemoteToSecondary = {
+                currentVm.demoteToSecondaryWindow()
+            },
         )
         onDispose {
+            if (currentVm.registeredWindowId == windowId) {
+                currentVm.registeredWindowId = 0
+            }
             TabTransferRegistry.unregisterWindow(windowId)
         }
     }
@@ -594,6 +572,7 @@ internal fun Modifier.tabDragSessionHost(
             private var trackedSessionId: String? = null
             private var isSourceWindow: Boolean = false
             private var bodyDropLocalPos: Offset? = null
+            private var exitedSourceWindow: Boolean = false
 
             private fun activeSessionFor(event: DragAndDropEvent): TabDragSession? {
                 val de = runCatching { event.toAndroidDragEvent() }.getOrNull() ?: return null
@@ -615,6 +594,7 @@ internal fun Modifier.tabDragSessionHost(
                 }
                 val de = event.toAndroidDragEvent()
                 if (session.sourceWindowId == windowId) {
+                    exitedSourceWindow = false
                     if (!currentIsPicker && isOverSourceStrip(de.y)) {
                         stripController.updatePreview(de.x, session)
                     } else {
@@ -635,6 +615,7 @@ internal fun Modifier.tabDragSessionHost(
                     activeSessionId = session.sessionId
                     escapeCancelled = false
                     bodyDropLocalPos = null
+                    exitedSourceWindow = false
                 }
             }
 
@@ -648,12 +629,16 @@ internal fun Modifier.tabDragSessionHost(
 
             override fun onExited(event: DragAndDropEvent) {
                 stripController.clearPreview()
+                if (isSourceWindow) {
+                    exitedSourceWindow = true
+                }
             }
 
             override fun onDrop(event: DragAndDropEvent): Boolean {
                 val de = event.toAndroidDragEvent()
                 val sid = trackedSessionId ?: resolveTabDragSessionId(de)
                 stripController.clearPreview()
+                exitedSourceWindow = false
                 val session = TabTransferRegistry.activeSession(sid) ?: return false
 
                 if (session.sourceWindowId != windowId) {
@@ -685,11 +670,12 @@ internal fun Modifier.tabDragSessionHost(
                     if (TabTransferRegistry.markAwaitingNewWindow(session.sessionId)) {
                         currentVm.launchDetachedSessionWindow(
                             sessionId = session.sessionId,
-                            fallbackPath = session.snapshot.path,
+                            launchSecret = session.launchSecret,
                             promoteToPrimary = session.snapshot.promoteTargetToPrimary,
-                            targetDisplayId = currentDisplay,
+                            targetDisplayId = null,
                             dropX = screenX,
                             dropY = screenY,
+                            onLaunchFailed = { TabTransferRegistry.cancelSession(session.sessionId) },
                         )
                         return true
                     }
@@ -703,29 +689,37 @@ internal fun Modifier.tabDragSessionHost(
                 val sid = trackedSessionId ?: resolveTabDragSessionId(de)
                 val wasSource = isSourceWindow
                 val bodyDrop = bodyDropLocalPos
+                val didExitSource = exitedSourceWindow
                 trackedSessionId = null
                 isSourceWindow = false
                 activeSessionId = null
                 bodyDropLocalPos = null
+                exitedSourceWindow = false
 
                 if (!wasSource) return
                 val session = TabTransferRegistry.activeSession(sid) ?: return
                 if (de.result) {
                     // Accepted by Android 15+ WM Shell unhandled-drop launcher (cross-window merges already transitioned status to Merged).
-                    TabTransferRegistry.markAwaitingNewWindow(session.sessionId)
-                } else if (!escapeCancelled && bodyDrop != null && session.canSpawnStandaloneWindow) {
-                    // Fallback for non-desktop shells on API 35+ that do not consume unhandled drags.
+                    // Source tab stays intact until claimForNewWindow runs in-process (or restores after UNCLAIMED_TEAR_TIMEOUT_MS).
+                    if (!TabTransferRegistry.markAwaitingNewWindow(session.sessionId)) {
+                        TabTransferRegistry.cancelDragSession(session.sessionId)
+                    }
+                } else if (!escapeCancelled && session.canSpawnStandaloneWindow && (bodyDrop != null || didExitSource)) {
+                    // API 30–34 outside-window drop (didExitSource) or API 35+ shell without GlobalDragListener (bodyDrop).
                     val loc = IntArray(2).also { view.getLocationOnScreen(it) }
-                    val screenX = loc[0] + bodyDrop.x.roundToInt()
-                    val screenY = loc[1] + bodyDrop.y.roundToInt()
+                    val screenX = bodyDrop?.let { loc[0] + it.x.roundToInt() }
+                        ?: de.x.takeIf { it != 0f || de.y != 0f }?.roundToInt()
+                    val screenY = bodyDrop?.let { loc[1] + it.y.roundToInt() }
+                        ?: de.y.takeIf { de.x != 0f || it != 0f }?.roundToInt()
                     if (TabTransferRegistry.markAwaitingNewWindow(session.sessionId)) {
                         currentVm.launchDetachedSessionWindow(
                             sessionId = session.sessionId,
-                            fallbackPath = session.snapshot.path,
+                            launchSecret = session.launchSecret,
                             promoteToPrimary = session.snapshot.promoteTargetToPrimary,
-                            targetDisplayId = currentDisplay,
+                            targetDisplayId = null,
                             dropX = screenX,
                             dropY = screenY,
+                            onLaunchFailed = { TabTransferRegistry.cancelSession(session.sessionId) },
                         )
                     } else {
                         TabTransferRegistry.cancelDragSession(session.sessionId)
@@ -847,7 +841,6 @@ internal fun openNewWindowOnDisplay(
         .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
         .putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
     if (path != null) intent.putExtra(BrowserViewModel.EXTRA_PATH, path)
-    if (targetDisplay != null) intent.putExtra(EXTRA_TARGET_DISPLAY_ID, targetDisplay.displayId)
     IntentGuard.sign(ctx, intent)
 
     return try {
@@ -861,8 +854,9 @@ internal fun openNewWindowOnDisplay(
 }
 
 /**
- * Launches a new Wayfinder window adopting a [TabTransferRegistry] session, re-validating [e.targetDisplayId]
- * before commit so disconnecting an external monitor mid-action restores the tab cleanly with zero loss.
+ * Launches a new Wayfinder window adopting a [TabTransferRegistry] session, re-validating explicit
+ * external [e.targetDisplayId] targets before commit so disconnecting an external monitor mid-action
+ * restores the tab cleanly while streamed/virtual current displays (`FLAG_PRIVATE`) work uninterrupted.
  */
 internal fun openTransferredTabWindow(
     ctx: Context,
@@ -871,6 +865,7 @@ internal fun openTransferredTabWindow(
     val explicitTargetDisplay = if (e.targetDisplayId != null) {
         val found = ConnectedDisplays.findValidDisplay(ctx, e.targetDisplayId)
         if (found == null) {
+            TabTransferRegistry.cancelSession(e.sessionId)
             e.onLaunchFailed?.invoke()
             Toast.makeText(ctx, ctx.getString(R.string.toast_display_disconnected), Toast.LENGTH_SHORT).show()
             return false
@@ -878,25 +873,19 @@ internal fun openTransferredTabWindow(
         found
     } else null
 
-    val effectiveDisplay = explicitTargetDisplay ?: run {
-        val curId = runCatching { ctx.findActivity()?.display?.displayId }.getOrNull() ?: Display.DEFAULT_DISPLAY
-        ConnectedDisplays.findValidDisplay(ctx, curId)
-    }
-
     val intent = buildTransferredTabWindowIntent(
         context = ctx,
         sessionId = e.sessionId,
-        fallbackPath = e.fallbackPath,
-        promoteToPrimary = e.promoteToPrimary,
-        targetDisplayId = effectiveDisplay?.displayId,
+        launchSecret = e.launchSecret,
     )
 
     return try {
-        val opts = buildLaunchOptionsBundle(ctx, effectiveDisplay, dropX = e.dropX, dropY = e.dropY)
+        val opts = buildLaunchOptionsBundle(ctx, explicitTargetDisplay, dropX = e.dropX, dropY = e.dropY)
         if (opts != null) ctx.startActivity(intent, opts) else ctx.startActivity(intent)
         e.onLaunched?.invoke()
         true
     } catch (_: Exception) {
+        TabTransferRegistry.cancelSession(e.sessionId)
         e.onLaunchFailed?.invoke()
         Toast.makeText(ctx, "Couldn't open a new window", Toast.LENGTH_SHORT).show()
         false

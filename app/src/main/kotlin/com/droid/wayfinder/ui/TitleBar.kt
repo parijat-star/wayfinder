@@ -481,63 +481,70 @@ fun TitleBar(
                 Modifier
                     .widthIn(max = stripMaxWidth)
                     .systemGestureExclusion()
-                    .fillMaxHeight()
-                    .horizontalScroll(scrollState)
-                    .onGloballyPositioned { coords ->
-                        stripContentOriginInRoot = coords.positionInRoot()
-                    },
+                    .fillMaxHeight(),
                 verticalAlignment = Alignment.Bottom,
             ) {
-                var visIdx = 0
-                s.tabs.forEach { tab ->
-                    val isDetached = tab.id == s.detachedTabId
-                    if (!isDetached && preview != null && preview.insertionIndex == visIdx) {
+                Row(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxHeight()
+                        .horizontalScroll(scrollState)
+                        .onGloballyPositioned { coords ->
+                            stripContentOriginInRoot = coords.positionInRoot()
+                        },
+                    verticalAlignment = Alignment.Bottom,
+                ) {
+                    var visIdx = 0
+                    s.tabs.forEach { tab ->
+                        val isDetached = tab.id == s.detachedTabId
+                        if (!isDetached && preview != null && preview.insertionIndex == visIdx) {
+                            androidx.compose.runtime.key("merge_preview_${preview.sessionId}") {
+                                MergePreviewTab(s = s, preview = preview, width = tabW)
+                            }
+                        }
+                        val myVisIdx = visIdx
+                        val renderedVisualIndex = if (!isDetached && preview != null && myVisIdx >= preview.insertionIndex) {
+                            myVisIdx + 1
+                        } else {
+                            myVisIdx
+                        }
+                        androidx.compose.runtime.key(tab.id) {
+                            TabItem(
+                                vm = vm,
+                                s = s,
+                                tab = tab,
+                                width = if (isDetached) 0.dp else tabW,
+                                isDetached = isDetached,
+                                visualIndex = renderedVisualIndex,
+                                logicalIndex = myVisIdx,
+                                visibleTabCount = visibleTabs.size,
+                                isFirstTab = !isDetached && myVisIdx == 0,
+                                isBeingDraggedInStrip = !isDetached && activeDragTabId == tab.id,
+                                activeClampedLeftPx = activeClampedLeftPx,
+                                windowId = windowId,
+                                currentDisplayId = currentDisplayId,
+                                connectedDisplays = connectedDisplays,
+                                otherWindowCount = otherWindowCount,
+                                scrollState = scrollState,
+                                stripViewportOriginInRoot = { stripViewportOriginInRoot },
+                                stripViewportWidthPx = { stripViewportWidthPx },
+                                stripViewportHeightPx = { stripViewportHeightPx },
+                                stripContentOriginInRoot = { stripContentOriginInRoot },
+                                onInStripDragUpdate = { draggedId, clampedLeft ->
+                                    activeDragTabId = draggedId
+                                    if (draggedId != null) activeClampedLeftPx = clampedLeft
+                                },
+                                onShowMenu = onShowMenu,
+                            )
+                        }
+                        if (!isDetached) {
+                            visIdx++
+                        }
+                    }
+                    if (preview != null && preview.insertionIndex >= visibleTabs.size) {
                         androidx.compose.runtime.key("merge_preview_${preview.sessionId}") {
                             MergePreviewTab(s = s, preview = preview, width = tabW)
                         }
-                    }
-                    val myVisIdx = visIdx
-                    val renderedVisualIndex = if (!isDetached && preview != null && myVisIdx >= preview.insertionIndex) {
-                        myVisIdx + 1
-                    } else {
-                        myVisIdx
-                    }
-                    androidx.compose.runtime.key(tab.id) {
-                        TabItem(
-                            vm = vm,
-                            s = s,
-                            tab = tab,
-                            width = if (isDetached) 0.dp else tabW,
-                            isDetached = isDetached,
-                            visualIndex = renderedVisualIndex,
-                            logicalIndex = myVisIdx,
-                            visibleTabCount = visibleTabs.size,
-                            isFirstTab = !isDetached && myVisIdx == 0,
-                            isBeingDraggedInStrip = !isDetached && activeDragTabId == tab.id,
-                            activeClampedLeftPx = activeClampedLeftPx,
-                            windowId = windowId,
-                            currentDisplayId = currentDisplayId,
-                            connectedDisplays = connectedDisplays,
-                            otherWindowCount = otherWindowCount,
-                            scrollState = scrollState,
-                            stripViewportOriginInRoot = { stripViewportOriginInRoot },
-                            stripViewportWidthPx = { stripViewportWidthPx },
-                            stripViewportHeightPx = { stripViewportHeightPx },
-                            stripContentOriginInRoot = { stripContentOriginInRoot },
-                            onInStripDragUpdate = { draggedId, clampedLeft ->
-                                activeDragTabId = draggedId
-                                if (draggedId != null) activeClampedLeftPx = clampedLeft
-                            },
-                            onShowMenu = onShowMenu,
-                        )
-                    }
-                    if (!isDetached) {
-                        visIdx++
-                    }
-                }
-                if (preview != null && preview.insertionIndex >= visibleTabs.size) {
-                    androidx.compose.runtime.key("merge_preview_${preview.sessionId}") {
-                        MergePreviewTab(s = s, preview = preview, width = tabW)
                     }
                 }
                 val addHover = remember { MutableInteractionSource() }
@@ -774,6 +781,7 @@ private fun TabItem(
             windowId = currentWindowId,
             currentDisplayId = currentDisplay,
             connectedDisplays = currentDisplays,
+            isRtl = currentIsRtl,
         )
     }
 
@@ -965,12 +973,14 @@ private fun TabItem(
                             val existingFb = activeFallbackSession
                             if (existingFb == null) {
                                 val stNow = currentAppState
+                                val hasDualPanePartner = stNow.dualPane && stNow.secondary != null
                                 val canTear = TabStripDragMath.canTearTabOut(
                                     tabCount = stNow.tabs.size,
                                     isPickerWindow = stNow.picker != null,
                                     hasActiveFileOps = stNow.ops.isNotEmpty(),
                                     otherWindowCount = currentOtherWindowCount,
                                     connectedDisplayCount = currentDisplays.size,
+                                    hasDualPaneSecondary = hasDualPanePartner,
                                 )
                                 val stripLocal = curRoot - stripViewportOriginInRoot()
                                 if (canTear && TabStripDragMath.shouldDetachFromStrip(
@@ -987,7 +997,7 @@ private fun TabItem(
                                     currentDragCallback(null, 0f)
                                     val snap = currentVm.snapshotTabForTransfer(
                                         id = tab.id,
-                                        willDrainWindow = stNow.tabs.size <= 1,
+                                        willDrainWindow = stNow.tabs.size <= 1 && !hasDualPanePartner,
                                     )
                                     if (snap != null) {
                                         currentVm.setDetachedTab(tab.id)
@@ -997,7 +1007,7 @@ private fun TabItem(
                                             sourceTabId = tab.id,
                                             tabTitle = titleForDrag,
                                             snapshot = snap,
-                                            canSpawnStandaloneWindow = stNow.tabs.size > 1 && stNow.picker == null,
+                                            canSpawnStandaloneWindow = (stNow.tabs.size > 1 || hasDualPanePartner) && stNow.picker == null,
                                             sourceDisplayId = currentDisplay,
                                             onCommitSource = { currentVm.commitDetachedTab(tab.id) },
                                             onRestoreSource = { currentVm.setDetachedTab(null) },
@@ -1047,11 +1057,12 @@ private fun TabItem(
                                     InProcessTabDragBus.onRelease(fbSession, releaseScreen) { sx, sy ->
                                         currentVm.launchDetachedSessionWindow(
                                             sessionId = fbSession.sessionId,
-                                            fallbackPath = fbSession.snapshot.path,
+                                            launchSecret = fbSession.launchSecret,
                                             promoteToPrimary = fbSession.snapshot.promoteTargetToPrimary,
-                                            targetDisplayId = currentDisplay,
+                                            targetDisplayId = null,
                                             dropX = sx,
                                             dropY = sy,
+                                            onLaunchFailed = { TabTransferRegistry.cancelSession(fbSession.sessionId) },
                                         )
                                     }
                                 }

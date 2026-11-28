@@ -113,6 +113,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
@@ -121,6 +122,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.R
@@ -285,6 +287,7 @@ fun AppRoot(vm: BrowserViewModel) {
     val drag = remember { DragController() }
     val windowDragId = remember(drag) { System.identityHashCode(drag) }
     val view = LocalView.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val viewFocusTracker = remember(view) { focusTrackerForView(view) }
     DisposableEffect(viewFocusTracker, windowDragId) {
         viewFocusTracker.mountedIds.add(windowDragId)
@@ -559,8 +562,8 @@ fun AppRoot(vm: BrowserViewModel) {
                 k == Key.T && shift -> { vm.reopenClosedTab(); return true }
                 k == Key.W -> { vm.closeTab(st.activeId); return true }
                 k == Key.Tab -> { vm.cycleTab(if (shift) -1 else 1); return true }
-                k == Key.PageDown && shift -> { vm.moveTabBy(st.activeId, 1); return true }
-                k == Key.PageUp && shift -> { vm.moveTabBy(st.activeId, -1); return true }
+                k == Key.PageDown && shift -> { vm.moveTabBy(st.activeId, if (isRtl) -1 else 1); return true }
+                k == Key.PageUp && shift -> { vm.moveTabBy(st.activeId, if (isRtl) 1 else -1); return true }
                 k == Key.PageDown -> { vm.cycleTab(1); return true }
                 k == Key.PageUp -> { vm.cycleTab(-1); return true }
                 k == Key.L -> { vm.setAddressEditing(true); return true }
@@ -574,7 +577,10 @@ fun AppRoot(vm: BrowserViewModel) {
             }
         }
         if (alt && !ctrl && !shift && digitIndex(k) >= 0) { vm.selectTabIndex(digitIndex(k)); return true }
-        if (alt && !ctrl && shift && k == Key.N) { vm.moveTabToNewWindow(st.activeId); return true }
+        if (alt && !ctrl && shift && k == Key.N) {
+            if (e.nativeKeyEvent.repeatCount == 0) vm.moveTabToNewWindow(st.active.id)
+            return true
+        }
         if (alt && !ctrl && k == Key.D) { vm.setAddressEditing(true); return true }
         if (k == Key.F1) { vm.showDialog(Dialog.Shortcuts); return true }
         if (st.dialog != null) return false

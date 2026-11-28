@@ -18,12 +18,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.lifecycle.SavedStateHandle
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -44,9 +48,12 @@ import androidx.compose.ui.test.withKeyDown
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.IntentGuard
+import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.data.ConnectedDisplays
 import com.droid.wayfinder.data.DisplayTarget
+import com.droid.wayfinder.data.EXTRA_TEAR_LAUNCH_SECRET
 import com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID
+import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.Settings
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.TabTransferRegistry
@@ -60,6 +67,7 @@ import com.droid.wayfinder.ui.MenuEntry
 import com.droid.wayfinder.ui.UiEvent
 import com.droid.wayfinder.ui.WayfinderTabDragShadowBuilder
 import com.droid.wayfinder.ui.buildTabClipDescription
+import com.droid.wayfinder.ui.buildTransferredTabWindowIntent
 import com.droid.wayfinder.ui.openTransferredTabWindow
 import com.droid.wayfinder.ui.paletteCommands
 import com.droid.wayfinder.ui.tabMenu
@@ -218,19 +226,21 @@ class TabTearingAndMovingUiTest {
         }
         idle(h)
 
-        assertEquals("Source window should retain only KeepFolder", listOf(keepDir.path), h.s.tabs.map { it.path })
+        assertEquals("Detached tab remains hidden in visibleTabs while awaiting claim", listOf(keepDir.path), h.s.visibleTabs.map { it.path })
+        assertEquals("Source tabs remain backed in memory until claimForNewWindow runs", 2, h.s.tabs.size)
         val launchEv = h.events.filterIsInstance<UiEvent.LaunchTransferredTabWindow>().single()
-        assertEquals(tearDir.path, launchEv.fallbackPath)
+        assertEquals(32, launchEv.launchSecret.length)
 
-        // Spawned window claims the session and preserves back-history, Grid view, Modified desc sort, and selection!
+        // Spawned window claims the session via launchSecret and preserves back-history, Grid view, Modified desc sort, and selection!
         val spawned = newHarness(
             mapOf(
                 BrowserViewModel.EXTRA_NEW_WINDOW to true,
-                BrowserViewModel.EXTRA_PATH to launchEv.fallbackPath,
                 EXTRA_TEAR_SESSION_ID to launchEv.sessionId,
+                EXTRA_TEAR_LAUNCH_SECRET to launchEv.launchSecret,
             ),
         )
-        idle(spawned)
+        idle(h, spawned)
+        assertEquals("Source window commits tab removal upon claimForNewWindow", listOf(keepDir.path), h.s.tabs.map { it.path })
         assertEquals(tearDir.path, spawned.s.active.path)
         assertTrue("Back history preserved across tear-off", spawned.s.active.canGoBack)
         assertEquals(rootSub.path, spawned.s.active.back.last())
@@ -239,16 +249,16 @@ class TabTearingAndMovingUiTest {
         assertFalse(spawned.s.active.sortAsc)
         assertEquals(setOf(tearFile.path), spawned.s.active.selection)
 
-        // Replay from Android Recents (session already claimed) falls back safely to EXTRA_PATH without crashing!
+        // Replay from Android Recents (session already claimed, no EXTRA_PATH in PendingIntent) falls back safely to Recents!
         val recentsReplay = newHarness(
             mapOf(
                 BrowserViewModel.EXTRA_NEW_WINDOW to true,
-                BrowserViewModel.EXTRA_PATH to launchEv.fallbackPath,
                 EXTRA_TEAR_SESSION_ID to launchEv.sessionId,
+                EXTRA_TEAR_LAUNCH_SECRET to launchEv.launchSecret,
             ),
         )
         idle(recentsReplay)
-        assertEquals(tearDir.path, recentsReplay.s.active.path)
+        assertEquals(FsPath.RECENTS_ROOT, recentsReplay.s.active.path)
     }
 
     @Test
@@ -441,19 +451,29 @@ class TabTearingAndMovingUiTest {
         val tabBId = hRollback.s.activeId
         assertTrue(hRollback.vm.moveTabToDisplay(tabBId, targetDisplayId = 2))
         val pendingEv = hRollback.events.filterIsInstance<UiEvent.LaunchTransferredTabWindow>().single()
-        assertEquals(1, hRollback.s.tabs.size) // Provisionally detached
+        assertEquals(1, hRollback.s.visibleTabs.size) // Provisionally hidden while awaiting claim
+        assertEquals(2, hRollback.s.tabs.size)
 
         // Yank Display 2 before Activity start!
         displays.removeAll { it.displayId == 2 }
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         assertFalse(openTransferredTabWindow(ctx, pendingEv))
         idle(hRollback)
-        assertEquals("Disconnected target display must restore tab to source window", listOf(rA.path, rB.path), hRollback.s.tabs.map { it.path })
+        assertNull(hRollback.s.detachedTabId)
+        assertEquals("Disconnected target display must restore tab to source window", listOf(rA.path, rB.path), hRollback.s.visibleTabs.map { it.path })
+        assertEquals(listOf(rA.path, rB.path), hRollback.s.tabs.map { it.path })
 
-        // Security check: Unsigned external intent carrying EXTRA_TEAR_SESSION_ID is sanitized by IntentGuard.
-        val spoofed = Intent(Intent.ACTION_MAIN).putExtra(EXTRA_TEAR_SESSION_ID, "0123456789abcdef0123456789abcdef")
-        val sanitized = IntentGuard.sanitize(ctx, spoofed)
-        assertNull(sanitized.getStringExtra(EXTRA_TEAR_SESSION_ID))
+        // Security check: Tear intent NEVER embeds IntentGuard.EXTRA_TOKEN or plaintext EXTRA_PATH, and ClipDescription is neutral.
+        val tearIntent = buildTransferredTabWindowIntent(
+            ctx,
+            "0123456789abcdef0123456789abcdef",
+            "fedcba9876543210fedcba9876543210",
+        )
+        assertNull("Tear PendingIntent must never embed IntentGuard.EXTRA_TOKEN", tearIntent.getStringExtra(IntentGuard.EXTRA_TOKEN))
+        assertNull("Tear PendingIntent must never embed plaintext EXTRA_PATH", tearIntent.getStringExtra(BrowserViewModel.EXTRA_PATH))
+        val neutralDesc = buildTabClipDescription("0123456789abcdef0123456789abcdef")
+        assertEquals("Wayfinder Tab", neutralDesc.label.toString())
+        assertNull("ClipDescription must not carry extras", neutralDesc.extras)
 
         // Shadow check: WayfinderTabDragShadowBuilder renders valid mini-window preview pixels.
         val shadow = WayfinderTabDragShadowBuilder(ctx, "Downloads")
@@ -558,8 +578,8 @@ class TabTearingAndMovingUiTest {
             onCommitSource = { sourceWin.vm.commitDetachedTab(incomingTabId) },
             onRestoreSource = { sourceWin.vm.setDetachedTab(null) },
         )
-        val desc = buildTabClipDescription("IncomingTab", session.sessionId, includeIntentMime = true)
-        val clip = ClipData(desc, ClipData.Item("IncomingTab"))
+        val desc = buildTabClipDescription(session.sessionId)
+        val clip = ClipData(desc, ClipData.Item(null as CharSequence?))
         val view = hostView!!
 
         rule.runOnUiThread {
@@ -567,23 +587,24 @@ class TabTearingAndMovingUiTest {
                 "Target window AppRoot must subscribe to cross-Activity tab DragEvent even when localState == null",
                 view.dispatchDragEvent(obtainCrossActivityDragEvent(DragEvent.ACTION_DRAG_STARTED, 0f, 0f, desc, null)),
             )
-            // Hover at x = 16px, y = 180px (inside existing window body!) -> previews slot 0 in target tab strip!
-            view.dispatchDragEvent(obtainCrossActivityDragEvent(DragEvent.ACTION_DRAG_LOCATION, 16f, 180f, desc, null))
+            // Hover at x = 640px, y = 260px (squarely over FolderView's externalDrop modifier!) -> must NOT be stolen by FileList!
+            view.dispatchDragEvent(obtainCrossActivityDragEvent(DragEvent.ACTION_DRAG_LOCATION, 640f, 260f, desc, null))
         }
         rule.waitForIdle()
         assertTrue(
-            "Hovering cross-Activity tab drag over existing window must display MergePreviewTab",
+            "Hovering cross-Activity tab drag over FolderView must display MergePreviewTab",
             rule.onAllNodesWithTag(MERGE_PREVIEW_TAB_TAG).fetchSemanticsNodes().isNotEmpty(),
         )
 
         var dropAccepted = false
         rule.runOnUiThread {
-            dropAccepted = view.dispatchDragEvent(obtainCrossActivityDragEvent(DragEvent.ACTION_DROP, 16f, 180f, desc, clip))
+            dropAccepted = view.dispatchDragEvent(obtainCrossActivityDragEvent(DragEvent.ACTION_DROP, 640f, 260f, desc, clip))
             view.dispatchDragEvent(obtainCrossActivityDragEvent(DragEvent.ACTION_DRAG_ENDED, 0f, 0f, null, null, result = dropAccepted))
         }
         idle(targetWin, sourceWin)
-        assertTrue("Existing window must accept cross-Activity tab ACTION_DROP", dropAccepted)
-        assertEquals(listOf(dIncoming.path, dTarget2.path, dTarget1.path), targetWin.s.tabs.map { it.path })
+        assertTrue("Existing window must accept cross-Activity tab ACTION_DROP over FolderView", dropAccepted)
+        // At x = 640px (over FolderView, between WinTwo's and WinOne's horizontal midpoints), IncomingTab merges into slot 1.
+        assertEquals(listOf(dTarget2.path, dIncoming.path, dTarget1.path), targetWin.s.tabs.map { it.path })
         assertEquals(listOf(dRemaining.path), sourceWin.s.tabs.map { it.path })
 
         // 3. Hovering over "Move tab to another window" expands the side-by-side submenu aligned with the parent item!
@@ -626,5 +647,245 @@ class TabTearingAndMovingUiTest {
         idle(targetWin)
         assertEquals(listOf(dIncoming.path), mergedIntoOther)
         assertEquals(listOf(dTarget2.path, dTarget1.path), targetWin.s.tabs.map { it.path })
+    }
+
+    @Test
+    fun reviewBlockersRtlMenuKeyboardDualPaneSearchSelectionOnNewIntentAndProcessDeathWorkCleanly() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+
+        // 1. MainActivity.routeNewIntent adopts transferred tab on multi-window cap & rejects forged secrets!
+        val hSrc = newHarness()
+        val dKeep = hSrc.dir("SrcKeep")
+        val dTear = hSrc.dir("SrcTear")
+        hSrc.navigate(dKeep.path)
+        hSrc.vm.newTab(dTear.path, activate = true)
+        idle(hSrc)
+
+        val hCapTarget = newHarness(mapOf(BrowserViewModel.EXTRA_NEW_WINDOW to true))
+        val dCapInitial = hSrc.dir("CapInitial")
+        hCapTarget.navigate(dCapInitial.path)
+        idle(hCapTarget)
+
+        hSrc.events.clear()
+        val tearId = hSrc.s.activeId
+        assertTrue(hSrc.vm.moveTabToNewWindow(tearId))
+        val tearEv = hSrc.events.filterIsInstance<UiEvent.LaunchTransferredTabWindow>().single()
+        assertEquals("Deferred commit keeps tab in memory until claimed", 2, hSrc.s.tabs.size)
+
+        // Forged secret must fail and leave both source & target untouched.
+        val forgedIntent = buildTransferredTabWindowIntent(ctx, tearEv.sessionId, "00000000000000000000000000000000")
+        assertFalse(MainActivity.routeNewIntent(ctx, forgedIntent, hCapTarget.vm))
+        assertEquals(listOf(dCapInitial.path), hCapTarget.s.tabs.map { it.path })
+        assertEquals(2, hSrc.s.tabs.size)
+
+        // Genuine secret delivered via onNewIntent adopts the tab and commits source removal!
+        val genuineIntent = buildTransferredTabWindowIntent(ctx, tearEv.sessionId, tearEv.launchSecret)
+        assertTrue(MainActivity.routeNewIntent(ctx, genuineIntent, hCapTarget.vm))
+        idle(hSrc, hCapTarget)
+        assertEquals(listOf(dKeep.path), hSrc.s.tabs.map { it.path })
+        assertEquals(listOf(dCapInitial.path, dTear.path), hCapTarget.s.tabs.map { it.path })
+
+        // 2. Process-death SavedStateHandle restoration after primary promotion & secondary tab persistence!
+        val dPromo1 = hSrc.dir("PromoOne")
+        val dPromo2 = hSrc.dir("PromoTwo")
+        val promoSnap = hSrc.vm.snapshotTabForTransfer(hSrc.s.activeId, willDrainWindow = true)!!.copy(path = dPromo1.path)
+        val promoSession = TabTransferRegistry.createDirectNewWindowSession(promoSnap)
+        val promoHandle = SavedStateHandle(
+            mapOf(
+                BrowserViewModel.EXTRA_NEW_WINDOW to true,
+                BrowserViewModel.EXTRA_PATH to dKeep.path,
+                EXTRA_TEAR_SESSION_ID to promoSession.sessionId,
+                EXTRA_TEAR_LAUNCH_SECRET to promoSession.launchSecret,
+            ),
+        )
+        val vmPromoted = BrowserViewModel(hSrc.app, promoHandle)
+        hSrc.settle()
+        assertFalse("Promoted window must clear secondaryWindow", vmPromoted.state.value.secondaryWindow)
+        assertEquals(false, promoHandle.get<Boolean>(BrowserViewModel.EXTRA_NEW_WINDOW))
+        assertNull("One-shot EXTRA_PATH must be cleared from SavedStateHandle", promoHandle.get<String>(BrowserViewModel.EXTRA_PATH))
+        assertNull("One-shot EXTRA_TEAR_SESSION_ID must be cleared", promoHandle.get<String>(EXTRA_TEAR_SESSION_ID))
+        assertNull("One-shot EXTRA_TEAR_LAUNCH_SECRET must be cleared", promoHandle.get<String>(EXTRA_TEAR_LAUNCH_SECRET))
+
+        vmPromoted.newTab(dPromo2.path, activate = true)
+        hSrc.settle()
+        assertEquals(listOf(dPromo1.path, dPromo2.path), Settings(hSrc.app).tabs)
+
+        // Recreating with the exact same SavedStateHandle after process death must restore BOTH persisted tabs!
+        val vmRecreatedAfterDeath = BrowserViewModel(hSrc.app, promoHandle)
+        hSrc.settle()
+        assertFalse(vmRecreatedAfterDeath.state.value.secondaryWindow)
+        assertEquals(listOf(dPromo1.path, dPromo2.path), vmRecreatedAfterDeath.state.value.tabs.map { it.path })
+
+        // Secondary window SavedStateHandle also preserves multi-tab state across process death!
+        val secHandle = SavedStateHandle(
+            mapOf(
+                BrowserViewModel.EXTRA_NEW_WINDOW to true,
+                BrowserViewModel.EXTRA_PATH to dKeep.path,
+            ),
+        )
+        val vmSec = BrowserViewModel(hSrc.app, secHandle)
+        hSrc.settle()
+        vmSec.newTab(dTear.path, activate = true)
+        hSrc.settle()
+        val vmSecRecreated = BrowserViewModel(hSrc.app, secHandle)
+        hSrc.settle()
+        assertTrue(vmSecRecreated.state.value.secondaryWindow)
+        assertEquals(listOf(dKeep.path, dTear.path), vmSecRecreated.state.value.tabs.map { it.path })
+
+        // 3. Dual-pane 1-tab window preserves right pane on close/tear & snapshots rightActive pane!
+        val hDual = newHarness(mapOf(BrowserViewModel.EXTRA_NEW_WINDOW to true))
+        val dLeft = hDual.dir("DualLeft")
+        val dRight = hDual.dir("DualRight")
+        hDual.navigate(dLeft.path)
+        hDual.vm.toggleDualPane()
+        hDual.vm.activatePane(right = true)
+        idle(hDual)
+        assertTrue(hDual.s.dualPane)
+        assertTrue(hDual.s.rightActive)
+        hDual.navigate(dRight.path)
+        idle(hDual)
+        assertEquals(dLeft.path, hDual.s.tabs.single().path)
+        assertEquals(dRight.path, hDual.s.secondary?.path)
+
+        val rightSnap = hDual.vm.snapshotTabForTransfer(hDual.s.active.id, willDrainWindow = false)!!
+        assertEquals("snapshotTabForTransfer must support active secondary pane", dRight.path, rightSnap.path)
+
+        hDual.events.clear()
+        hDual.vm.closeTab(hDual.s.tabs.single().id)
+        idle(hDual)
+        assertFalse("Closing sole left tab in dual-pane must NOT finish window", hDual.events.any { it is UiEvent.Finish })
+        assertFalse("Right pane promotes to main tab strip", hDual.s.dualPane)
+        assertEquals(listOf(dRight.path), hDual.s.tabs.map { it.path })
+
+        // 4. Subdirectory selection inside search results survives tab transfer!
+        val hSearch = newHarness(mapOf(BrowserViewModel.EXTRA_NEW_WINDOW to true))
+        val searchRoot = hSearch.dir("SearchRoot")
+        hSearch.dir("SearchRoot/SubFolder")
+        val nestedMatch = hSearch.file("SearchRoot/SubFolder/nested_hit.txt", "needle")
+        hSearch.navigate(searchRoot.path)
+        hSearch.vm.setQuery("nested_hit")
+        hSearch.until(what = "recursive search result") {
+            hSearch.s.active.searchResults?.any { it.path == nestedMatch.path } == true
+        }
+        idle(hSearch)
+        hSearch.vm.click(nestedMatch.path, ctrl = false, shift = false)
+        assertEquals(setOf(nestedMatch.path), hSearch.s.active.selection)
+
+        val searchSnap = hSearch.vm.snapshotTabForTransfer(hSearch.s.activeId, willDrainWindow = false)!!
+        val hSearchTarget = newHarness(mapOf(BrowserViewModel.EXTRA_NEW_WINDOW to true))
+        hSearchTarget.vm.adoptTransferredTab(searchSnap)
+        idle(hSearchTarget)
+        assertEquals(
+            "Subdirectory selection in searchResults must survive load(keepSelection = true)",
+            setOf(nestedMatch.path),
+            hSearchTarget.s.active.selection,
+        )
+
+        // 5. RTL tab strip & visual Ctrl+Shift+PageUp / PageDown + MenuHost single-line width & keyboard navigation!
+        val hRtl = newHarness(mapOf(BrowserViewModel.EXTRA_NEW_WINDOW to true))
+        val rtl0 = hRtl.dir("RtlZero")
+        val rtl1 = hRtl.dir("RtlOne")
+        val rtl2 = hRtl.dir("RtlTwo")
+        hRtl.navigate(rtl0.path)
+        hRtl.vm.newTab(rtl1.path, activate = true)
+        hRtl.vm.newTab(rtl2.path, activate = false) // Active tab is rtl1 at index 1
+        idle(hRtl)
+
+        val mergedViaKeyboardSubmenu = mutableListOf<String>()
+        TabTransferRegistry.registerWindow(
+            windowId = 555_001,
+            displayId = Display.DEFAULT_DISPLAY,
+            title = "KeyboardTargetWin",
+            tabCount = 1,
+            isPicker = false,
+            isPrimaryWindow = false,
+            onMergeTab = { snap, _ ->
+                mergedViaKeyboardSubmenu += snap.path
+                true
+            },
+        )
+
+        rule.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                WayfinderTheme(false) {
+                    AppRoot(hRtl.vm)
+                }
+            }
+        }
+        idle(hRtl)
+
+        // In RTL, index 0 is rightmost and index 2 is leftmost:
+        // Ctrl+Shift+PageUp ("visual left") moves active rtl1 from index 1 -> index 2!
+        rule.onAllNodes(isRoot())[0].performKeyInput {
+            withKeyDown(Key.CtrlLeft) {
+                withKeyDown(Key.ShiftLeft) {
+                    pressKey(Key.PageUp)
+                }
+            }
+        }
+        idle(hRtl)
+        assertEquals(listOf(rtl0.path, rtl2.path, rtl1.path), hRtl.s.tabs.map { it.path })
+
+        // Ctrl+Shift+PageDown ("visual right") moves active rtl1 back from index 2 -> index 1!
+        rule.onAllNodes(isRoot())[0].performKeyInput {
+            withKeyDown(Key.CtrlLeft) {
+                withKeyDown(Key.ShiftLeft) {
+                    pressKey(Key.PageDown)
+                }
+            }
+        }
+        idle(hRtl)
+        assertEquals(listOf(rtl0.path, rtl1.path, rtl2.path), hRtl.s.tabs.map { it.path })
+
+        // Open tab context menu via right-click on RtlOne:
+        // Verify "Move tab to new window" renders on a single line (48dp = 96px at xhdpi, never > 116px 2-line wrap),
+        // and navigate into "Move tab to another window" -> "KeyboardTargetWin" purely via keyboard!
+        rule.onAllNodes(hasText("RtlOne"))[0].performMouseInput { rightClick(center) }
+        idle(hRtl)
+
+        val moveNewWinRow = rule.onNodeWithText("Move tab to new window").assertIsDisplayed()
+        val moveNewWinHeightPx = moveNewWinRow.fetchSemanticsNode().boundsInRoot.height
+        assertTrue(
+            "Expected single-line menu row height (~96px at xhdpi), got $moveNewWinHeightPx",
+            moveNewWinHeightPx <= 112f,
+        )
+
+        // Arrow down to "Move tab to another window" (9th enabled item -> 8 Down presses from index 0):
+        // Enabled items on index 1 of 3:
+        // 0: New tab to the right
+        // 1: Duplicate tab
+        // 2: Move tab left
+        // 3: Move tab right
+        // 4: Move tab to start
+        // 5: Move tab to end
+        // 6: Move tab to new window
+        // 7: Open in new window
+        // 8: Move tab to another window (has submenu!)
+        moveNewWinRow.performKeyInput {
+            repeat(8) { pressKey(Key.DirectionDown) }
+            // In RTL, submenu expands visually to the LEFT (DirectionLeft opens submenu, DirectionRight closes it)!
+            pressKey(Key.DirectionLeft)
+        }
+        idle(hRtl)
+        rule.onNodeWithTag(CONTEXT_SUBMENU_CARD_TAG).assertIsDisplayed()
+        rule.onNodeWithText("KeyboardTargetWin").assertIsDisplayed()
+
+        // Press DirectionRight to collapse submenu back to parent, then DirectionLeft + Enter to invoke child!
+        moveNewWinRow.performKeyInput {
+            pressKey(Key.DirectionRight)
+        }
+        idle(hRtl)
+        assertTrue(rule.onAllNodesWithTag(CONTEXT_SUBMENU_CARD_TAG).fetchSemanticsNodes().isEmpty())
+
+        moveNewWinRow.performKeyInput {
+            pressKey(Key.DirectionLeft)
+        }
+        idle(hRtl)
+        moveNewWinRow.performKeyInput {
+            pressKey(Key.Enter)
+        }
+        idle(hRtl)
+        assertEquals(listOf(rtl1.path), mergedViaKeyboardSubmenu)
+        assertEquals(listOf(rtl0.path, rtl2.path), hRtl.s.tabs.map { it.path })
     }
 }

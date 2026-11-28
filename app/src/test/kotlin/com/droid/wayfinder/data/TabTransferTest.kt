@@ -109,6 +109,18 @@ class TabTransferTest {
 
         // Single-tab window with active file operations CANNOT close itself by tearing its only tab away.
         assertFalse(TabStripDragMath.canTearTabOut(tabCount = 1, isPickerWindow = false, hasActiveFileOps = true, otherWindowCount = 2, connectedDisplayCount = 2))
+
+        // Single-tab window in dual-pane mode (with a live right pane) CAN tear out because the right pane remains!
+        assertTrue(
+            TabStripDragMath.canTearTabOut(
+                tabCount = 1,
+                isPickerWindow = false,
+                hasActiveFileOps = false,
+                otherWindowCount = 0,
+                connectedDisplayCount = 1,
+                hasDualPaneSecondary = true,
+            ),
+        )
     }
 
     @Test
@@ -153,12 +165,37 @@ class TabTransferTest {
             density = 1.0f,
         )
         assertNull(phoneGeom)
+
+        // Extreme negative / positive Int drop coordinates must clamp cleanly without Int underflow/overflow!
+        val minDropGeom = TabStripDragMath.computeLaunchGeometry(
+            dropX = Int.MIN_VALUE,
+            dropY = Int.MIN_VALUE,
+            displayWidthPx = 1920,
+            displayHeightPx = 1080,
+            density = 1.0f,
+        )
+        assertNotNull(minDropGeom)
+        assertEquals(24, minDropGeom!!.left)
+        assertEquals(24, minDropGeom.top)
+
+        val maxDropGeom = TabStripDragMath.computeLaunchGeometry(
+            dropX = Int.MAX_VALUE,
+            dropY = Int.MAX_VALUE,
+            displayWidthPx = 1920,
+            displayHeightPx = 1080,
+            density = 1.0f,
+        )
+        assertNotNull(maxDropGeom)
+        assertEquals(1920 - 24, maxDropGeom!!.right)
+        assertEquals(1080 - 24, maxDropGeom.bottom)
     }
 
     @Test
-    fun registryCoordinatesMergeSingleUseClaimTtlCancelAndPrimaryPromotion() {
+    fun registryCoordinatesMergeDeferredClaimSecretValidationPrimaryOwnershipAndOrphanPurge() {
         var sourceCommitted = 0
         var sourceRestored = 0
+        var win2Promoted = 0
+        var dupDemoted = 0
         val mergedIntoWin2 = mutableListOf<Pair<TransferredTab, Int?>>()
         var win2BroughtToFront = 0
 
@@ -183,7 +220,22 @@ class TabTransferTest {
                 true
             },
             onBringToFront = { win2BroughtToFront++ },
+            onPromoteToPrimary = { win2Promoted++ },
         )
+        // Registering a second window claiming isPrimaryWindow = true while 101 is already primary demotes the newcomer!
+        TabTransferRegistry.registerWindow(
+            windowId = 404,
+            displayId = 0,
+            title = "DuplicatePrimary",
+            tabCount = 1,
+            isPicker = false,
+            isPrimaryWindow = true,
+            onMergeTab = { _, _ -> true },
+            onDemoteToSecondary = { dupDemoted++ },
+        )
+        assertEquals("Concurrent primary contender must be demoted to secondary", 1, dupDemoted)
+        TabTransferRegistry.unregisterWindow(404)
+
         TabTransferRegistry.registerWindow(
             windowId = 303,
             displayId = 0,
@@ -215,7 +267,7 @@ class TabTransferTest {
         assertTrue(TabTransferRegistry.cancelDragSession(sessA.sessionId))
         assertEquals(0, sourceCommitted)
         assertEquals(1, sourceRestored)
-        assertNull(TabTransferRegistry.claimForNewWindow(sessA.sessionId, nowMs = 1_050L))
+        assertNull(TabTransferRegistry.claimForNewWindow(sessA.sessionId, sessA.launchSecret, nowMs = 1_050L))
 
         // Scenario B: Merging last tab of primary window 101 into secondary window 202 promotes target to primary!
         val snapB = TransferredTab(path = "/storage/emulated/0/Download", promoteTargetToPrimary = true)
@@ -233,22 +285,69 @@ class TabTransferTest {
         assertTrue(TabTransferRegistry.completeMergeIntoWindow(sessB.sessionId, targetWindowId = 202, insertIndex = 1, nowMs = 2_100L))
         assertEquals(1, sourceCommitted)
         assertEquals(1, sourceRestored)
+        assertEquals(1, win2Promoted)
         assertEquals(1, mergedIntoWin2.size)
         assertTrue(mergedIntoWin2.single().first.promoteTargetToPrimary)
         assertEquals(1, mergedIntoWin2.single().second)
         assertEquals(1, win2BroughtToFront)
-        // Double-claim after merge must return null!
-        assertNull(TabTransferRegistry.claimForNewWindow(sessB.sessionId, nowMs = 2_200L))
+        assertNull(TabTransferRegistry.claimForNewWindow(sessB.sessionId, sessB.launchSecret, nowMs = 2_200L))
 
-        // Scenario C: Tear-off into new window is single-use and enforces TTL expiry.
+        // Scenario C: Deferred commit on markAwaitingNewWindow + launchSecret validation + unclaimed watchdog rollback!
+        var tearCommitted = 0
+        var tearRestored = 0
+        val snapSwallowed = TransferredTab(path = "/storage/emulated/0/Music")
+        val sessSwallowed = TabTransferRegistry.startDragSession(
+            sourceWindowId = 202,
+            sourceTabId = 9L,
+            tabTitle = "Music",
+            snapshot = snapSwallowed,
+            canSpawnStandaloneWindow = true,
+            sourceDisplayId = 2,
+            nowMs = 3_000L,
+            onCommitSource = { tearCommitted++ },
+            onRestoreSource = { tearRestored++ },
+        )
+        assertTrue(TabTransferRegistry.markAwaitingNewWindow(sessSwallowed.sessionId, nowMs = 3_100L))
+        assertEquals("markAwaitingNewWindow must defer source removal until claimForNewWindow", 0, tearCommitted)
+        // Wrong launchSecret is rejected without consuming or committing!
+        assertNull(TabTransferRegistry.claimForNewWindow(sessSwallowed.sessionId, "ffffffffffffffffffffffffffffffff", nowMs = 3_150L))
+        assertEquals(0, tearCommitted)
+        // If an external drop target swallowed ACTION_DROP and never launched MainActivity, expireUnclaimedNewWindow restores!
+        assertTrue(TabTransferRegistry.expireUnclaimedNewWindow(sessSwallowed.sessionId))
+        assertEquals(0, tearCommitted)
+        assertEquals(1, tearRestored)
+
+        // Scenario D: Direct new-window session commits on valid claim, rejects replay, and enforces TTL expiry.
+        var directCommitted = 0
         val snapC = TransferredTab(path = "/storage/emulated/0/Pictures", viewMode = ViewMode.Grid, sortKey = SortKey.Modified, sortAsc = false)
-        val directId = TabTransferRegistry.createDirectNewWindowSession(snapC, nowMs = 5_000L)
-        // Expired claim fails:
-        val expiredId = TabTransferRegistry.createDirectNewWindowSession(snapC, nowMs = 1_000L)
-        assertNull(TabTransferRegistry.claimForNewWindow(expiredId, nowMs = 1_000L + TAB_TRANSFER_SESSION_TTL_MS + 1L))
-        // Valid claim succeeds once, then second claim returns null (e.g. Recents relaunch):
-        val claimed = TabTransferRegistry.claimForNewWindow(directId, nowMs = 5_500L)
+        val directSess = TabTransferRegistry.createDirectNewWindowSession(
+            snapshot = snapC,
+            nowMs = 5_000L,
+            onCommitSource = { directCommitted++ },
+        )
+        val expiredSess = TabTransferRegistry.createDirectNewWindowSession(snapC, nowMs = 1_000L)
+        assertNull(TabTransferRegistry.claimForNewWindow(expiredSess.sessionId, expiredSess.launchSecret, nowMs = 1_000L + TAB_TRANSFER_SESSION_TTL_MS + 1L))
+
+        assertEquals(0, directCommitted)
+        val claimed = TabTransferRegistry.claimForNewWindow(directSess.sessionId, directSess.launchSecret, nowMs = 5_500L)
         assertEquals(snapC, claimed)
-        assertNull(TabTransferRegistry.claimForNewWindow(directId, nowMs = 5_501L))
+        assertEquals(1, directCommitted)
+        assertNull(TabTransferRegistry.claimForNewWindow(directSess.sessionId, directSess.launchSecret, nowMs = 5_501L))
+
+        // Scenario E: Unregistering a window purges its orphaned Active sessions and promotes remaining secondary on primary close.
+        val orphan = TabTransferRegistry.startDragSession(
+            sourceWindowId = 101,
+            sourceTabId = 2L,
+            tabTitle = "Orphan",
+            snapshot = snapA,
+            canSpawnStandaloneWindow = true,
+            sourceDisplayId = 0,
+            nowMs = 6_000L,
+            onCommitSource = {},
+            onRestoreSource = {},
+        )
+        assertNotNull(TabTransferRegistry.activeSession(orphan.sessionId))
+        TabTransferRegistry.unregisterWindow(101)
+        assertNull("Unregistering source window must purge orphaned Active sessions", TabTransferRegistry.activeSession(orphan.sessionId))
     }
 }

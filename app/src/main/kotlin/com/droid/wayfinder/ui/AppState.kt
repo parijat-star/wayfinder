@@ -97,7 +97,7 @@ sealed interface UiEvent {
     /** Spawn a new window adopting a torn/moved tab stored in [com.droid.wayfinder.data.TabTransferRegistry]. */
     data class LaunchTransferredTabWindow(
         val sessionId: String,
-        val fallbackPath: String,
+        val launchSecret: String,
         val promoteToPrimary: Boolean = false,
         val targetDisplayId: Int? = null,
         val dropX: Int? = null,
