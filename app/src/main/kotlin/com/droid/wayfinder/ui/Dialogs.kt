@@ -458,7 +458,8 @@ private val shortcuts = listOf(
     ),
     "Navigate" to listOf(
         "Back / forward" to "Alt+← / Alt+→ or Backspace", "Up one level" to "Alt+↑", "Open" to "Enter / double-click", "Quick Look preview" to "Space",
-        "Address bar" to "Ctrl+L or Alt+D", "Search" to "Ctrl+F or Ctrl+E", "Refresh" to "F5 / Ctrl+R", "Connect to server" to "Ctrl+Shift+K",
+        "Address bar" to "Ctrl+L or Alt+D", "Autocomplete address" to "↑↓ / Tab / → / Enter",
+        "Search" to "Ctrl+F or Ctrl+E", "Refresh" to "F5 / Ctrl+R", "Connect to server" to "Ctrl+Shift+K",
     ),
     "Select & edit" to listOf(
         "Select all / invert / none" to "Ctrl+A / Ctrl+Shift+I / Ctrl+Shift+A", "Extend selection" to "Shift+↑↓←→ / Shift+click", "Toggle item" to "Ctrl+click / Ctrl+Space",

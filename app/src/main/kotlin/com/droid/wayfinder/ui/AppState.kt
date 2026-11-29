@@ -5,6 +5,7 @@ package com.droid.wayfinder.ui
 
 import com.droid.wayfinder.data.Checksums
 import com.droid.wayfinder.data.ConnectConfig
+import com.droid.wayfinder.data.DirectoryIndex
 import com.droid.wayfinder.data.PickerRequest
 import com.droid.wayfinder.data.SavedServer
 import com.droid.wayfinder.data.Conflict
@@ -213,6 +214,12 @@ data class AppState(
     val activeDetailsWidthDp: Float? = null,
     /** Effective font scale of the active Details-view pane. */
     val activeFontScale: Float = 1f,
+    /** Bounded directory index backing omnibox-style autocomplete in the toolbar address bar. */
+    val directoryIndex: DirectoryIndex = DirectoryIndex.EMPTY,
+    /** True while a background directory index scan is actively running. */
+    val directoryIndexing: Boolean = false,
+    /** True while the address bar has an active suggestion that `Tab` should complete rather than moving focus. */
+    val addressTabCompletable: Boolean = false,
 ) {
     /** The tab selected in the tab strip (left pane in dual-pane mode). */
     val mainTab: TabState get() = tabs.firstOrNull { it.id == activeId } ?: tabs.first()
@@ -240,9 +247,28 @@ data class AppState(
         else -> rootLabels[com.droid.wayfinder.data.FsPath.normalize(path)] ?: com.droid.wayfinder.data.FsPath.name(path)
     }
 
+    /** Normalized path of the primary non-removable Internal storage root, if present. */
+    val primaryRootPath: String?
+        get() = roots.firstOrNull { !it.removable && it.label.equals("Internal storage", ignoreCase = true) }
+            ?.path
+            ?.let { com.droid.wayfinder.data.FsPath.normalize(it) }
+
     /** Human-readable path for headers, details, and the editable address bar (e.g. `Pixel 8a/Documents`). */
     fun displayPath(path: String, separator: String = "/"): String =
         com.droid.wayfinder.data.FsPath.friendlyPath(path, rootLabels, separator)
+
+    /** Compact path for the toolbar address bar: omits the redundant `Internal storage` prefix for primary storage. */
+    fun addressBarPath(path: String): String {
+        val norm = com.droid.wayfinder.data.FsPath.normalize(path)
+        val primary = primaryRootPath
+        if (primary != null) {
+            if (norm == primary) return ""
+            if (com.droid.wayfinder.data.FsPath.isWithin(primary, norm)) {
+                return norm.removePrefix(primary).trimStart('/')
+            }
+        }
+        return displayPath(norm, "/")
+    }
 
     fun isColumnVisible(key: com.droid.wayfinder.data.SortKey): Boolean = when (key) {
         com.droid.wayfinder.data.SortKey.Name -> true

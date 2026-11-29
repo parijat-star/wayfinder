@@ -313,6 +313,19 @@ fun AppRoot(vm: BrowserViewModel) {
         }
         wasQuickLookOpen = open
     }
+    var tabExitedAddressBar by remember { mutableStateOf(false) }
+    var wasAddressEditing by remember { mutableStateOf(s.addressEditing) }
+    LaunchedEffect(s.addressEditing) {
+        val editing = s.addressEditing
+        if (wasAddressEditing && !editing) {
+            if (!tabExitedAddressBar && s.dialog == null && !s.paletteOpen) {
+                toolbarZoneFocused = false
+                if (!focusCoord.focusFileList()) runCatching { rootFocus.requestFocus() }
+            }
+            tabExitedAddressBar = false
+        }
+        wasAddressEditing = editing
+    }
 
     // "Mount Cloud / SAF…": the system document-tree picker; access is persisted by the view model.
     val treeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(vm::mountSaf) }
@@ -341,8 +354,8 @@ fun AppRoot(vm: BrowserViewModel) {
         }
     }
     SideEffect { drag.onDrop = { t, p, copy -> vm.dropOn(t, p, copy) } }
-    LaunchedEffect(anyChildFocused, s.dialog == null, s.addressEditing, s.paletteOpen) {
-        if (!anyChildFocused && s.dialog == null && !s.addressEditing && !s.paletteOpen) {
+    LaunchedEffect(anyChildFocused, s.dialog == null, s.addressEditing, s.paletteOpen, s.active.path, s.active.loading) {
+        if (!anyChildFocused && s.dialog == null && !s.addressEditing && !s.paletteOpen && !s.active.loading) {
             if (!focusCoord.focusFileList()) runCatching { rootFocus.requestFocus() }
         }
     }
@@ -531,6 +544,7 @@ fun AppRoot(vm: BrowserViewModel) {
 
         // Handle Tab / Shift+Tab before textFocus early-return so single-line SearchField / AddressBar never trap Tab.
         if (!ctrl && !alt && k == Key.Tab) {
+            if (!shift && st.addressEditing && st.addressTabCompletable) return false
             if (showDrawerNow) {
                 if (!shift) {
                     val moved = fm.moveFocus(FocusDirection.Next)
@@ -550,7 +564,10 @@ fun AppRoot(vm: BrowserViewModel) {
                 return true
             }
             if (st.textFocus) {
-                if (st.addressEditing) vm.setAddressEditing(false)
+                if (st.addressEditing) {
+                    tabExitedAddressBar = true
+                    vm.setAddressEditing(false)
+                }
                 vm.setTextFocus(false)
             }
             val wasSidebar = sidebarZoneFocused
