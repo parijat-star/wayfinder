@@ -112,6 +112,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     companion object {
         const val EXTRA_PATH = "com.droid.wayfinder.extra.PATH"
         const val EXTRA_NEW_WINDOW = "com.droid.wayfinder.extra.NEW_WINDOW"
+        const val EXTRA_OPEN_IN_NEW_TAB = "com.droid.wayfinder.extra.OPEN_IN_NEW_TAB"
         const val EXTRA_PICKER = "com.droid.wayfinder.extra.PICKER"
         const val EXTRA_PICKER_MULTIPLE = "com.droid.wayfinder.extra.PICKER_MULTIPLE"
         const val EXTRA_PICKER_MIME = "com.droid.wayfinder.extra.PICKER_MIME"
@@ -126,6 +127,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
 
     private val settings = Settings(app)
     private val secondaryWindow: Boolean = handle.get<Any>(EXTRA_NEW_WINDOW) as? Boolean == true
+    private val openStartInNewTab: Boolean = handle.get<Any>(EXTRA_OPEN_IN_NEW_TAB) as? Boolean == true
     private val startPath: String? = (handle.get<Any>(EXTRA_PATH) as? String)?.takeIf { it.isNotBlank() && !it.contains('\u0000') }
     private val picker: PickerRequest? = if (handle.get<Any>(EXTRA_PICKER) as? Boolean == true) {
         val rawMode = handle.get<Any>(EXTRA_PICKER_MODE) as? String
@@ -221,6 +223,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         val startPaths = when {
             picker != null -> listOf(start ?: File(primary, Environment.DIRECTORY_DOWNLOADS).path.takeIf { File(it).isDirectory } ?: primary)
             secondaryWindow -> listOf(start ?: FsPath.RECENTS_ROOT)
+            start != null && openStartInNewTab -> savedTabs + start
             start != null -> listOf(start)
             else -> savedTabs.ifEmpty { listOf(FsPath.RECENTS_ROOT) }
         }
@@ -229,6 +232,12 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
             settings.sortAsc = true
         }
         val tabs = startPaths.map { newTabState(it) }
+        val initialActiveIdx = when {
+            secondaryWindow || picker != null -> 0
+            start != null && openStartInNewTab -> tabs.lastIndex
+            startPath != null -> 0
+            else -> settings.activeTab
+        }.coerceIn(0, tabs.lastIndex)
         val initialDrive = GoogleDriveManager.discoverAccounts(app, safMounts)
         val initialPhone = detectPhone(emptyList(), safMounts)
         val initialBtGranted = PhoneDetector.hasBluetoothConnectPermission(app)
@@ -238,7 +247,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         val initialWorkProfiles = GooglebookEcosystem.discoverWorkProfiles(app)
         _state.value = AppState(
             tabs = tabs,
-            activeId = tabs[(if (secondaryWindow || picker != null || startPath != null) 0 else settings.activeTab).coerceIn(0, tabs.lastIndex)].id,
+            activeId = tabs[initialActiveIdx].id,
             roots = roots, pins = pins, showHidden = settings.showHidden || startShowsHidden,
             sidebarVisible = settings.sidebarVisible, previewVisible = settings.previewVisible,
             sidebarWidth = settings.sidebarWidth, gridSize = settings.gridSize,
@@ -267,8 +276,8 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
             workProfiles = initialWorkProfiles,
         )
         refreshMounts()
-        if (start != null && picker == null && !secondaryWindow) persist()
-        tabs.forEachIndexed { i, t -> load(t.id, select = startFile?.second?.takeIf { i == 0 }) }
+        if (openStartInNewTab && start != null && picker == null && !secondaryWindow) persist()
+        tabs.forEachIndexed { i, t -> load(t.id, select = startFile?.second?.takeIf { i == initialActiveIdx }) }
         revealInTree(_state.value.active.path)
         roots.firstOrNull()?.let { ensureChildren(it.path) }
         discovery.start()
@@ -707,8 +716,10 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         val prevPhone = _state.value.pairedPhone
         val prevLinux = _state.value.linuxRootPath
         val updatedRoots = if (linuxPath != prevLinux) loadRoots() else null
+        val persistedPins = settings.pins
         _state.update { it.copy(
             roots = updatedRoots ?: it.roots,
+            pins = persistedPins ?: it.pins,
             savedServers = saved,
             mounts = currentMounts,
             network = networkEntries(saved, currentMounts),
@@ -1112,10 +1123,21 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
 
     /** Opens a taskbar / launcher app shortcut folder in a new active tab in this window. */
     fun openShortcutPath(path: String) {
-        if (path.isBlank() || path.contains('\u0000')) return
+        if (picker != null || path.isBlank() || path.contains('\u0000')) return
         val target = localizeDocPath(FsPath.normalize(path))
-        revealHiddenFor(target, null)
-        val t = newTabState(target)
+        val fileHit = fileTarget(target) ?: if (
+            FsPath.isRemote(target) &&
+            com.droid.wayfinder.data.RemoteUri.relOf(target).isNotEmpty() &&
+            com.droid.wayfinder.data.AppShortcuts.looksLikeRegularFileName(FsPath.name(target))
+        ) {
+            FsPath.parent(target)?.takeIf { it != FsPath.SMB_ROOT }?.let { it to target }
+        } else {
+            null
+        }
+        val tabDir = fileHit?.first ?: archiveTarget(target) ?: target
+        val selectFile = fileHit?.second
+        revealHiddenFor(tabDir, selectFile)
+        val t = newTabState(tabDir)
         _state.update { s ->
             val idx = s.tabs.indexOfFirst { it.id == s.activeId } + 1
             s.copy(
@@ -1127,7 +1149,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                 quickLook = null,
             )
         }
-        load(t.id)
+        load(t.id, select = selectFile)
         persist()
         revealInTree(t.path)
     }
@@ -1721,7 +1743,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     private fun remapMarks(pairs: List<Pair<String, String>>) {
         if (pairs.isEmpty()) return
         SharedUi.updateMarks { m -> pairs.fold(m) { acc, (a, b) -> acc.renamed(a, b) } }
-        val curPins = _state.value.pins
+        val curPins = currentPins()
         if (curPins.isNotEmpty()) {
             val updatedPins = pairs.fold(curPins) { pins, (from, to) ->
                 if (from == to) pins
@@ -1734,6 +1756,12 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                 }.distinct()
             }
             if (updatedPins != curPins) setPins(updatedPins)
+        }
+        val oldPaths = pairs.filter { it.first != it.second }.map { it.first }
+        if (oldPaths.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                com.droid.wayfinder.AppShortcutSync.disablePinnedShortcutsForPaths(app, oldPaths)
+            }
         }
     }
 
@@ -1876,14 +1904,16 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         }
     }
 
-    fun togglePin(path: String) { if (path in _state.value.pins) unpin(path) else pin(path) }
+    private fun currentPins(): List<String> = settings.pins ?: _state.value.pins
+
+    fun togglePin(path: String) { if (path in currentPins()) unpin(path) else pin(path) }
 
     /** Pins all [paths] unless every one is already pinned, in which case they are all unpinned. */
     fun togglePins(paths: List<String> = markTargets()) {
         val valid = paths.filter { !FsPath.isVirtual(it) && !trash.isInTrash(it) }
         if (valid.isEmpty()) return
         if (valid.any { FsPath.isZip(it) }) { toast(str(com.droid.wayfinder.R.string.toast_archive_pin_unsupported)); return }
-        val cur = _state.value.pins
+        val cur = currentPins()
         if (valid.all { it in cur }) {
             val next = cur.filter { it !in valid.toSet() }
             setPins(next)
@@ -1896,15 +1926,17 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     }
 
     fun pin(path: String) {
-        if (path in _state.value.pins || FsPath.isVirtual(path) || trash.isInTrash(path)) return
+        val cur = currentPins()
+        if (path in cur || FsPath.isVirtual(path) || trash.isInTrash(path)) return
         if (FsPath.isZip(path)) { toast("Folders inside archives can't be pinned"); return }
-        setPins(_state.value.pins + path)
+        setPins(cur + path)
         toast(str(com.droid.wayfinder.R.string.toast_pinned_single, FsPath.name(path)))
     }
 
     fun unpin(path: String) {
-        if (path !in _state.value.pins) return
-        setPins(_state.value.pins - path)
+        val cur = currentPins()
+        if (path !in cur) return
+        setPins(cur - path)
         toast("Unpinned ${FsPath.name(path)}")
     }
 
@@ -1951,7 +1983,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     }
 
     fun movePin(path: String, delta: Int) {
-        val l = _state.value.pins.toMutableList()
+        val l = currentPins().toMutableList()
         val i = l.indexOf(path)
         val j = i + delta
         if (i < 0 || j !in l.indices) return
@@ -1965,18 +1997,45 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         syncAppShortcuts()
     }
 
+    private fun pruneDeletedPins(deletedPaths: Collection<String>) {
+        val normalizedDeleted = deletedPaths.map { FsPath.normalize(it) }
+        if (normalizedDeleted.isEmpty()) return
+        val cur = currentPins()
+        val remaining = cur.filter { pin ->
+            val normPin = FsPath.normalize(pin)
+            normalizedDeleted.none { del -> FsPath.isWithin(del, normPin) }
+        }
+        if (remaining != cur) {
+            setPins(remaining)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.droid.wayfinder.AppShortcutSync.disablePinnedShortcutsForPaths(app, normalizedDeleted)
+        }
+    }
+
     /** Mirrors the top sidebar folder pins into Android's dynamic launcher / taskbar app shortcuts. */
     private fun syncAppShortcuts() {
         if (picker != null) return
         val snapshot = _state.value
-        val pins = snapshot.pins
-        val rootLabels = snapshot.rootLabels
+        val pins = settings.pins ?: snapshot.pins
+        val knownEntries = HashMap<String, FileEntry>()
+        (snapshot.tabs + listOfNotNull(snapshot.secondary)).forEach { t ->
+            t.entries.forEach { e -> knownEntries[FsPath.normalize(e.path)] = e }
+            t.searchResults?.forEach { e -> knownEntries[FsPath.normalize(e.path)] = e }
+        }
+        snapshot.tree.children.values.flatten().forEach { e -> knownEntries[FsPath.normalize(e.path)] = e }
+        val knownDriveTitles = knownEntries.values
+            .filter { it.isDir && FsPath.isGdrive(it.path) }
+            .associate { FsPath.normalize(it.path) to it.name }
+        val rootLabels = knownDriveTitles + snapshot.rootLabels
         val primaryRoot = primary
         val trashRoot = File(primaryRoot, ".Wayfinder-Trash").path
         shortcutSyncJob?.cancel()
         shortcutSyncJob = viewModelScope.launch(Dispatchers.IO) {
             val maxCount = com.droid.wayfinder.AppShortcutSync.maxShortcutCount(app)
             val labels = com.droid.wayfinder.AppShortcutSync.standardLabels(app)
+            val secretKey = com.droid.wayfinder.IntentGuard.token(app)
+            val allowedRoots = com.droid.wayfinder.AppShortcutSync.allowedLocalStorageRoots(app, primaryRoot)
             val specs = com.droid.wayfinder.data.AppShortcuts.planShortcuts(
                 pins = pins,
                 maxCount = maxCount,
@@ -1984,20 +2043,31 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                 rootLabels = rootLabels,
                 standardLabels = labels,
                 trashRoot = trashRoot,
+                secretKey = secretKey,
                 isPinEligible = { path ->
                     when {
                         FsPath.isLocalFile(path) ->
-                            com.droid.wayfinder.AppShortcutSync.isSafeLocalDirectory(app, path, trashRoot)
-                        FsPath.isRemote(path) ->
-                            com.droid.wayfinder.AppShortcutSync.isValidRemotePin(app, path)
+                            com.droid.wayfinder.AppShortcutSync.isSafeLocalDirectory(app, path, trashRoot, allowedRoots)
+                        FsPath.isRemote(path) -> {
+                            val known = knownEntries[path]
+                            if (known != null && !known.isDir) {
+                                false
+                            } else if (!com.droid.wayfinder.AppShortcutSync.isValidRemotePin(app, path)) {
+                                false
+                            } else if (known == null && (FsPath.isSaf(path) || FsPath.isDoc(path))) {
+                                runCatching { repo.fs(path).stat(path)?.isDir == true }.getOrDefault(false)
+                            } else {
+                                true
+                            }
+                        }
                         else -> false
                     }
                 },
             )
             currentCoroutineContext().ensureActive()
             val key = java.util.Locale.getDefault() to specs
-            if (lastPublishedShortcuts == key) return@launch
-            if (com.droid.wayfinder.AppShortcutSync.publish(app, specs)) {
+            val changed = lastPublishedShortcuts != key
+            if (com.droid.wayfinder.AppShortcutSync.publish(app, specs, updateDynamic = changed)) {
                 lastPublishedShortcuts = key
             }
         }
@@ -2133,9 +2203,12 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
 
     fun confirmDelete(paths: List<String>) {
         dismissDialog()
+        val originals = paths.mapNotNull { trash.originalOf(it) }
         launchOp(str(com.droid.wayfinder.R.string.op_deleting), { report ->
             paths.forEach { p -> if (trash.isInTrash(p)) trash.deletePermanently(p) else ops.deletePermanently(listOf(p), report) }
-        })
+        }) {
+            pruneDeletedPins(paths + originals)
+        }
     }
 
     fun isInTrash(path: String): Boolean = trash.isInTrash(path)

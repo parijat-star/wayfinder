@@ -553,4 +553,9 @@
     <string name="shortcut_pictures" description="Launcher and taskbar app shortcut label for the Pictures folder. [CHAR_LIMIT=25]">Pictures</string>
     <string name="shortcut_music" description="Launcher and taskbar app shortcut label for the Music folder. [CHAR_LIMIT=25]">Music</string>
     <string name="shortcut_movies" description="Launcher and taskbar app shortcut label for the Movies folder. [CHAR_LIMIT=25]">Movies</string>
+    <string name="shortcut_google_drive" description="Privacy-safe launcher app shortcut label and disambiguation name for Google Drive folders. [CHAR_LIMIT=25]">Google Drive</string>
+    <string name="shortcut_onedrive" description="Privacy-safe launcher app shortcut label and disambiguation name for Microsoft OneDrive folders. [CHAR_LIMIT=25]">OneDrive</string>
+    <string name="shortcut_cloud_storage" description="Privacy-safe launcher app shortcut fallback label for mounted cloud or document-provider folders. [CHAR_LIMIT=25]">Cloud storage</string>
+    <string name="shortcut_network_share" description="Privacy-safe launcher app shortcut fallback and disambiguation label for SMB, WebDAV, or FTP network folders. [CHAR_LIMIT=25]">Network share</string>
+    <string name="shortcut_disabled_unavailable" description="Message shown by the Android launcher when a pinned home-screen folder shortcut is no longer available. [CHAR_LIMIT=40]">Folder is no longer available</string>
 </resources>

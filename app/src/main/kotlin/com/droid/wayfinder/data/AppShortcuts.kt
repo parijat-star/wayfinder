@@ -4,6 +4,8 @@
 package com.droid.wayfinder.data
 
 import java.security.MessageDigest
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 
 /** Visual category for a dynamic launcher / taskbar app shortcut icon. */
 enum class ShortcutIconKind {
@@ -17,13 +19,17 @@ enum class ShortcutIconKind {
     Folder,
 }
 
-/** Localized display labels for Android's five standard shared-storage folders. */
+/** Localized display labels for standard shared-storage folders and privacy-safe remote provider fallbacks. */
 data class StandardFolderLabels(
     val downloads: String = "Downloads",
     val documents: String = "Documents",
     val pictures: String = "Pictures",
     val music: String = "Music",
     val movies: String = "Movies",
+    val googleDrive: String = "Google Drive",
+    val oneDrive: String = "OneDrive",
+    val cloudStorage: String = "Cloud storage",
+    val networkShare: String = "Network share",
 )
 
 /**
@@ -43,13 +49,14 @@ data class AppShortcutSpec(
 )
 
 /**
- * Pure planning, ID generation, icon classification, and incoming-intent resolution for Wayfinder's
- * dynamic app shortcuts, which mirror the top folder pins in the sidebar.
+ * Pure planning, HMAC-salted ID generation, icon classification, privacy-safe label scrubbing,
+ * and authenticated incoming-intent resolution for Wayfinder's dynamic app shortcuts.
  */
 object AppShortcuts {
     const val ACTION_OPEN_SHORTCUT = "com.droid.wayfinder.action.OPEN_SHORTCUT"
     const val EXTRA_SHORTCUT_ID = "com.droid.wayfinder.extra.SHORTCUT_ID"
     const val EXTRA_SHORTCUT_PATH = "com.droid.wayfinder.extra.SHORTCUT_PATH"
+    const val EXTRA_SHORTCUT_MAC = "com.droid.wayfinder.extra.SHORTCUT_MAC"
 
     /**
      * Upper bound on dynamic shortcuts Wayfinder publishes. Stock Android / Launcher3 taskbars display
@@ -59,22 +66,63 @@ object AppShortcuts {
      */
     const val MAX_SHORTCUTS = 5
 
+    internal const val DEFAULT_TEST_KEY = "wayfinder-shortcut-test-key"
     private const val MAX_SHORT_LABEL_LEN = 25
     private const val MAX_LONG_LABEL_LEN = 40
     private const val MAX_SHORTCUT_ID_LEN = 64
+    private const val MAC_HEX_LEN = 64
 
-    /** Deterministic, opaque shortcut ID derived from the normalized target path. */
-    fun shortcutId(path: String): String {
-        val norm = FsPath.normalize(path)
-        val digest = MessageDigest.getInstance("SHA-256").digest(norm.toByteArray(Charsets.UTF_8))
-        val hex = buildString(16) {
-            for (i in 0 until 8) {
-                val b = digest[i].toInt() and 0xFF
-                append("0123456789abcdef"[b ushr 4])
-                append("0123456789abcdef"[b and 0x0F])
+    private val driveEmailLabelRegex = Regex("""^drive\s*\([^()]*@[^()]*\)$""", RegexOption.IGNORE_CASE)
+    private val parenthesizedEmailRegex = Regex("""\s*\([^()]*@[^()]*\)""")
+    private val bareEmailRegex = Regex("""\S+@\S+""")
+    private val onHostSuffixRegex = Regex("""\s+on\s+(?:\[[^\]]+\](?::\d+)?|[A-Za-z0-9._-]+(?::\d+)?)$""", RegexOption.IGNORE_CASE)
+    private val ipv4Regex = Regex("""\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b""")
+    private val bracketedIpv6Regex = Regex("""\[[0-9a-fA-F:.]+\](?::\d+)?""")
+
+    /** Computes lowercase hex HMAC-SHA256 using UTF-8 bytes of [secretKey] and [message]. */
+    internal fun hmacSha256Hex(secretKey: String, message: String): String {
+        val keyBytes = secretKey.ifEmpty { DEFAULT_TEST_KEY }.toByteArray(Charsets.UTF_8)
+        val mac = Mac.getInstance("HmacSHA256").apply {
+            init(SecretKeySpec(keyBytes, "HmacSHA256"))
+        }
+        val raw = mac.doFinal(message.toByteArray(Charsets.UTF_8))
+        return buildString(raw.size * 2) {
+            for (b in raw) {
+                val v = b.toInt() and 0xFF
+                append("0123456789abcdef"[v ushr 4])
+                append("0123456789abcdef"[v and 0x0F])
             }
         }
+    }
+
+    /**
+     * Deterministic, installation-salted shortcut ID derived via domain-separated HMAC-SHA256
+     * over the normalized path so launchers cannot confirm emails or IPs offline from `(id, label)`.
+     */
+    fun shortcutId(path: String, secretKey: String = DEFAULT_TEST_KEY): String {
+        val norm = FsPath.normalize(path)
+        val hex = hmacSha256Hex(secretKey, "shortcut-id-v1|$norm").take(16)
         return "pin_$hex"
+    }
+
+    /** Domain-separated HMAC-SHA256 tag authenticating a shortcut's `(shortcutId, pathExtra)` pair. */
+    fun computeShortcutMac(secretKey: String, shortcutId: String, pathExtra: String?): String =
+        hmacSha256Hex(secretKey, "shortcut-mac-v1|$shortcutId|${pathExtra.orEmpty()}")
+
+    /** Constant-time verification of [presentedMac] for an incoming [ACTION_OPEN_SHORTCUT] intent. */
+    fun verifyShortcutMac(
+        secretKey: String,
+        shortcutId: String?,
+        pathExtra: String?,
+        presentedMac: String?,
+    ): Boolean {
+        if (secretKey.isEmpty()) return false
+        val id = shortcutId?.takeIf {
+            it.isNotBlank() && it.length <= MAX_SHORTCUT_ID_LEN && it.none { c -> c.isWhitespace() || c < ' ' }
+        } ?: return false
+        val mac = presentedMac?.takeIf { it.length == MAC_HEX_LEN } ?: return false
+        val expected = computeShortcutMac(secretKey, id, pathExtra)
+        return MessageDigest.isEqual(mac.toByteArray(Charsets.UTF_8), expected.toByteArray(Charsets.UTF_8))
     }
 
     /** Returns the localized standard label when [path] is one of the 5 standard folders under [primaryStorageRoot]. */
@@ -128,6 +176,14 @@ object AppShortcuts {
         }
     }
 
+    /** True when [name] has a known non-folder file extension (e.g. `.pdf`, `.mp4`, `.zip`, `.apk`). */
+    fun looksLikeRegularFileName(name: String): Boolean {
+        val clean = name.trim()
+        if (!clean.contains('.') || clean.startsWith('.')) return false
+        val kind = FileKind.fromName(clean)
+        return kind != FileKind.Other && kind != FileKind.Folder
+    }
+
     /** True when [rawPath] is syntactically safe as a local directory path (absolute, no NUL / `.` / `..`, outside trash). */
     fun isSafeLocalPathSyntax(rawPath: String, trashRoot: String? = null): Boolean {
         if (rawPath.isBlank() || rawPath.contains('\u0000')) return false
@@ -151,6 +207,7 @@ object AppShortcuts {
         rootLabels: Map<String, String> = emptyMap(),
         standardLabels: StandardFolderLabels = StandardFolderLabels(),
         trashRoot: String? = null,
+        secretKey: String = DEFAULT_TEST_KEY,
         isPinEligible: (String) -> Boolean = { true },
     ): List<AppShortcutSpec> {
         val limit = maxCount.coerceIn(0, MAX_SHORTCUTS)
@@ -172,10 +229,7 @@ object AppShortcuts {
         if (eligible.isEmpty()) return emptyList()
 
         val baseLabels = eligible.map { path ->
-            val rawLabel = standardDisplayLabel(path, primaryStorageRoot, standardLabels)
-                ?: rootLabels[path]
-                ?: FsPath.name(path)
-            sanitizeLabel(rawLabel).ifEmpty { "Folder" }
+            displayLabelFor(path, primaryStorageRoot, rootLabels, standardLabels)
         }
         val labelCounts = HashMap<String, Int>()
         baseLabels.forEach { label ->
@@ -187,15 +241,17 @@ object AppShortcuts {
             val base = baseLabels[index]
             val shortLabel = truncateLabel(base, MAX_SHORT_LABEL_LEN)
             val longCandidate = if ((labelCounts[base.lowercase()] ?: 0) > 1) {
-                val parentLabel = FsPath.parent(path)?.let { parent ->
-                    sanitizeLabel(rootLabels[parent] ?: FsPath.name(parent))
-                }?.takeIf { it.isNotEmpty() && it != "/" }
-                if (parentLabel != null) "$base ($parentLabel)" else base
+                val parentLabel = disambiguationParentLabelFor(path, rootLabels, standardLabels)
+                if (parentLabel != null && !parentLabel.equals(base, ignoreCase = true)) {
+                    "$base ($parentLabel)"
+                } else {
+                    base
+                }
             } else {
                 base
             }
             AppShortcutSpec(
-                id = shortcutId(path),
+                id = shortcutId(path, secretKey),
                 path = path,
                 shortLabel = shortLabel,
                 longLabel = truncateLabel(longCandidate, MAX_LONG_LABEL_LEN),
@@ -207,64 +263,256 @@ object AppShortcuts {
     }
 
     /**
-     * Resolves an incoming [ACTION_OPEN_SHORTCUT] intent's extras into a validated Wayfinder folder path.
+     * Resolves an authenticated [ACTION_OPEN_SHORTCUT] intent's extras into a validated Wayfinder folder path.
      *
-     * 1. Attempts to match [shortcutId] against the user's persisted [pinnedPaths] (supporting both
-     *    local and pinned remote/cloud folders without exposing remote URIs in shortcut extras).
-     * 2. Falls back to [pathExtra] ONLY for safe local directories (so local dynamic shortcuts dragged
-     *    to the home screen as pinned shortcuts continue to work even after unpinning from the sidebar).
+     * 1. Verifies [presentedMac] in constant time using [secretKey].
+     * 2. Matches [shortcutId] against the user's persisted [pinnedPaths] (supporting both local and
+     *    pinned remote/cloud folders without exposing remote URIs in shortcut extras).
+     * 3. Falls back to [pathExtra] ONLY for safe local directories whose HMAC-derived ID matches
+     *    [shortcutId] (so local shortcuts pinned to the home screen continue to work after unpinning).
      */
     fun resolveTargetPath(
+        secretKey: String = DEFAULT_TEST_KEY,
         shortcutId: String?,
         pathExtra: String?,
+        presentedMac: String?,
         pinnedPaths: List<String>,
         trashRoot: String? = null,
         isSafeLocalDirectory: (String) -> Boolean,
         isValidRemotePath: (String) -> Boolean = { true },
     ): String? {
-        val cleanId = shortcutId?.takeIf {
-            it.isNotBlank() && it.length <= MAX_SHORTCUT_ID_LEN && it.none { c -> c.isWhitespace() || c < ' ' }
-        }
-        if (cleanId != null) {
-            for (rawPin in pinnedPaths) {
-                if (rawPin.isBlank() || rawPin.contains('\u0000')) continue
-                val norm = FsPath.normalize(rawPin)
-                if (shortcutId(norm) != cleanId) continue
-                return when {
-                    FsPath.isVirtual(norm) || FsPath.isZip(norm) -> null
-                    FsPath.isLocalFile(norm) ->
-                        norm.takeIf { isSafeLocalPathSyntax(rawPin, trashRoot) && isSafeLocalDirectory(norm) }
-                    FsPath.isRemote(norm) ->
-                        norm.takeIf { isValidRemotePath(norm) }
-                    else -> null
-                }
+        if (!verifyShortcutMac(secretKey, shortcutId, pathExtra, presentedMac)) return null
+        val cleanId = shortcutId ?: return null
+
+        for (rawPin in pinnedPaths) {
+            if (rawPin.isBlank() || rawPin.contains('\u0000')) continue
+            val norm = FsPath.normalize(rawPin)
+            if (shortcutId(norm, secretKey) != cleanId) continue
+            return when {
+                FsPath.isVirtual(norm) || FsPath.isZip(norm) -> null
+                FsPath.isLocalFile(norm) ->
+                    norm.takeIf { isSafeLocalPathSyntax(rawPin, trashRoot) && isSafeLocalDirectory(norm) }
+                FsPath.isRemote(norm) ->
+                    norm.takeIf { isValidRemotePath(norm) }
+                else -> null
             }
         }
         if (pathExtra != null && isSafeLocalPathSyntax(pathExtra, trashRoot)) {
             val norm = FsPath.normalize(pathExtra)
-            if (isSafeLocalDirectory(norm)) return norm
+            if (shortcutId(norm, secretKey) == cleanId && isSafeLocalDirectory(norm)) {
+                return norm
+            }
         }
         return null
     }
 
-    private fun sanitizeLabel(raw: String): String {
-        val cleaned = buildString(raw.length) {
-            var prevSpace = false
-            for (ch in raw) {
-                if (ch < ' ' || ch == '\u007f' || ch.isWhitespace()) {
+    private fun displayLabelFor(
+        path: String,
+        primaryStorageRoot: String,
+        rootLabels: Map<String, String>,
+        labels: StandardFolderLabels,
+    ): String {
+        if (!FsPath.isRemote(path)) {
+            val raw = standardDisplayLabel(path, primaryStorageRoot, labels)
+                ?: rootLabels[path]
+                ?: FsPath.name(path)
+            return sanitizeLabel(raw).ifEmpty { "Folder" }
+        }
+        return when {
+            FsPath.isGdrive(path) -> {
+                // Drive REST paths are `gdrive://<email>/root` or `gdrive://<email>/<opaqueFolderId>`;
+                // only use a caller-provided human title (scrubbed), never raw email or opaque Drive IDs.
+                val mapped = rootLabels[path]?.let { scrubCloudLabel(it, labels.googleDrive, labels) }.orEmpty()
+                mapped.ifEmpty { labels.googleDrive }
+            }
+            FsPath.isOneDrive(path) -> {
+                val rel = RemoteUri.relOf(path)
+                if (rel.isEmpty()) {
+                    val mapped = rootLabels[path]?.let { scrubCloudLabel(it, labels.oneDrive, labels) }.orEmpty()
+                    mapped.ifEmpty { labels.oneDrive }
+                } else {
+                    val raw = rootLabels[path] ?: FsPath.name(path)
+                    scrubCloudLabel(raw, labels.oneDrive, labels).ifEmpty { labels.oneDrive }
+                }
+            }
+            FsPath.isSaf(path) -> {
+                val raw = rootLabels[path] ?: FsPath.name(path).takeIf { RemoteUri.relOf(path).isNotEmpty() }.orEmpty()
+                scrubCloudLabel(raw, labels.cloudStorage, labels).ifEmpty { labels.cloudStorage }
+            }
+            FsPath.isDoc(path) -> {
+                val raw = rootLabels[path] ?: FsPath.name(path)
+                scrubCloudLabel(raw, labels.documents, labels).ifEmpty { labels.documents }
+            }
+            else -> {
+                val proto = RemoteUri.protocolOf(path)
+                val authority = path.substringAfter("://").substringBefore('/')
+                val host = if (proto != null) RemoteUri.splitAuthority(authority, proto.defaultPort).first else authority
+                val rel = RemoteUri.relOf(path)
+                val raw = rootLabels[path] ?: if (rel.isNotEmpty()) FsPath.name(path) else ""
+                val cleaned = scrubNetworkLabel(raw, host, authority)
+                if (cleaned.isNotEmpty()) {
+                    cleaned
+                } else if (rel.isNotEmpty()) {
+                    scrubNetworkLabel(FsPath.name(path), host, authority).ifEmpty { labels.networkShare }
+                } else {
+                    labels.networkShare
+                }
+            }
+        }
+    }
+
+    private fun disambiguationParentLabelFor(
+        path: String,
+        rootLabels: Map<String, String>,
+        labels: StandardFolderLabels,
+    ): String? {
+        if (!FsPath.isRemote(path)) {
+            val parent = FsPath.parent(path) ?: return null
+            return sanitizeLabel(rootLabels[parent] ?: FsPath.name(parent)).takeIf { it.isNotEmpty() && it != "/" }
+        }
+        return when {
+            FsPath.isGdrive(path) -> labels.googleDrive
+            FsPath.isOneDrive(path) -> {
+                val parent = FsPath.parent(path)
+                if (parent == null || RemoteUri.relOf(parent).isEmpty()) {
+                    val mapped = parent?.let { rootLabels[it] }?.let { scrubCloudLabel(it, labels.oneDrive, labels) }.orEmpty()
+                    mapped.ifEmpty { labels.oneDrive }
+                } else {
+                    scrubCloudLabel(rootLabels[parent] ?: FsPath.name(parent), labels.oneDrive, labels).ifEmpty { labels.oneDrive }
+                }
+            }
+            FsPath.isSaf(path) -> {
+                val parent = FsPath.parent(path)
+                if (parent == null || parent == FsPath.SMB_ROOT) {
+                    labels.cloudStorage
+                } else if (RemoteUri.relOf(parent).isEmpty()) {
+                    val mapped = rootLabels[parent]?.let { scrubCloudLabel(it, labels.cloudStorage, labels) }.orEmpty()
+                    mapped.ifEmpty { labels.cloudStorage }
+                } else {
+                    scrubCloudLabel(rootLabels[parent] ?: FsPath.name(parent), labels.cloudStorage, labels).ifEmpty { labels.cloudStorage }
+                }
+            }
+            FsPath.isDoc(path) -> {
+                val parent = FsPath.parent(path)
+                if (parent == null) {
+                    labels.documents
+                } else {
+                    scrubCloudLabel(rootLabels[parent] ?: FsPath.name(parent), labels.documents, labels).ifEmpty { labels.documents }
+                }
+            }
+            else -> {
+                val proto = RemoteUri.protocolOf(path)
+                val authority = path.substringAfter("://").substringBefore('/')
+                val host = if (proto != null) RemoteUri.splitAuthority(authority, proto.defaultPort).first else authority
+                val parent = FsPath.parent(path)
+                if (parent == null || parent == FsPath.SMB_ROOT || RemoteUri.relOf(parent).isEmpty()) {
+                    val customRoot = parent?.takeIf { it != FsPath.SMB_ROOT }?.let { rootLabels[it] }
+                        ?.let { scrubNetworkLabel(it, host, authority) }.orEmpty()
+                    customRoot.ifEmpty { labels.networkShare }
+                } else {
+                    scrubNetworkLabel(rootLabels[parent] ?: FsPath.name(parent), host, authority)
+                        .ifEmpty { labels.networkShare }
+                }
+            }
+        }
+    }
+
+    private fun scrubCloudLabel(raw: String, providerFallback: String, labels: StandardFolderLabels): String {
+        val sanitized = sanitizeLabel(raw)
+        if (sanitized.isEmpty()) return ""
+        if (driveEmailLabelRegex.matches(sanitized)) return labels.googleDrive
+        val stripped = sanitizeLabel(
+            sanitized
+                .replace(parenthesizedEmailRegex, "")
+                .replace(bareEmailRegex, "")
+                .replace(ipv4Regex, "")
+                .replace(bracketedIpv6Regex, ""),
+        )
+        return if (stripped.equals("Drive", ignoreCase = true) && providerFallback == labels.googleDrive) {
+            labels.googleDrive
+        } else {
+            stripped
+        }
+    }
+
+    private fun scrubNetworkLabel(raw: String, host: String, authority: String): String {
+        var s = sanitizeLabel(raw)
+        if (s.isEmpty()) return ""
+        for (target in listOf(authority, host).filter { it.isNotBlank() }) {
+            val suffix = " on $target"
+            if (s.endsWith(suffix, ignoreCase = true)) {
+                s = s.dropLast(suffix.length).trim()
+            }
+        }
+        s = s.replace(onHostSuffixRegex, "")
+            .replace(parenthesizedEmailRegex, "")
+            .replace(bareEmailRegex, "")
+            .replace(ipv4Regex, "")
+            .replace(bracketedIpv6Regex, "")
+        s = sanitizeLabel(s)
+        if (s.equals(host, ignoreCase = true) || s.equals(authority, ignoreCase = true)) {
+            return ""
+        }
+        return s
+    }
+
+    /**
+     * Strips ASCII/C1 control characters, unpaired UTF-16 surrogates, and Unicode BiDi format/override
+     * characters (`U+061C`, `U+200E..U+200F`, `U+202A..U+202E`, `U+2066..U+2069`, `U+FEFF`), and collapses whitespace.
+     */
+    internal fun sanitizeLabel(raw: String): String = buildString(raw.length) {
+        var prevSpace = false
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            when {
+                ch.isHighSurrogate() -> {
+                    if (i + 1 < raw.length && raw[i + 1].isLowSurrogate()) {
+                        append(ch)
+                        append(raw[i + 1])
+                        prevSpace = false
+                        i += 2
+                        continue
+                    }
+                    // Drop unpaired high surrogate.
+                }
+                ch.isLowSurrogate() -> {
+                    // Drop unpaired low surrogate.
+                }
+                isBidiOrFormatChar(ch) -> Unit
+                ch.isWhitespace() || ch < ' ' || ch in '\u007f'..'\u009f' -> {
                     if (isNotEmpty() && !prevSpace) {
                         append(' ')
                         prevSpace = true
                     }
-                } else {
+                }
+                else -> {
                     append(ch)
                     prevSpace = false
                 }
             }
-        }.trim()
-        return cleaned
-    }
+            i++
+        }
+    }.trim()
 
-    private fun truncateLabel(label: String, maxLen: Int): String =
-        if (label.length <= maxLen) label else label.take((maxLen - 1).coerceAtLeast(1)).trimEnd() + "…"
+    private fun isBidiOrFormatChar(ch: Char): Boolean =
+        ch == '\u061C' ||
+            ch in '\u200E'..'\u200F' ||
+            ch in '\u202A'..'\u202E' ||
+            ch in '\u2066'..'\u2069' ||
+            ch == '\uFEFF'
+
+    /** Truncates [label] to at most [maxLen] UTF-16 code units without splitting surrogate pairs. */
+    internal fun truncateLabel(label: String, maxLen: Int): String {
+        if (label.length <= maxLen) return label
+        var cut = (maxLen - 1).coerceAtLeast(0)
+        if (cut > 0 && label[cut - 1].isHighSurrogate()) {
+            cut--
+        }
+        var prefix = label.substring(0, cut).trimEnd()
+        while (prefix.isNotEmpty() && prefix.last().isHighSurrogate()) {
+            prefix = prefix.dropLast(1).trimEnd()
+        }
+        return if (prefix.isEmpty()) "…" else "$prefix…"
+    }
 }

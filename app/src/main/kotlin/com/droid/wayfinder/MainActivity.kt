@@ -174,6 +174,7 @@ class MainActivity : ComponentActivity() {
                         val targetPath = AppShortcutSync.resolveIncomingShortcut(this, i)
                         if (targetPath != null) {
                             i.putExtra(BrowserViewModel.EXTRA_PATH, targetPath)
+                            i.putExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, true)
                         }
                     }
                 }
@@ -291,14 +292,44 @@ class MainActivity : ComponentActivity() {
             else -> null
         }
 
+        private val PICKER_ACTIONS = setOf(
+            Intent.ACTION_GET_CONTENT,
+            Intent.ACTION_OPEN_DOCUMENT,
+            Intent.ACTION_PICK,
+            Intent.ACTION_OPEN_DOCUMENT_TREE,
+            Intent.ACTION_CREATE_DOCUMENT,
+        )
+
+        internal fun isPickerActivityIntent(intent: Intent?): Boolean {
+            if (intent == null) return false
+            if (intent.action in PICKER_ACTIONS) return true
+            return runCatching { intent.getBooleanExtra(BrowserViewModel.EXTRA_PICKER, false) }.getOrDefault(false)
+        }
+
+        private fun launchShortcutInSeparateWindow(context: android.content.Context, targetPath: String): Boolean {
+            val out = Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
+                .putExtra(BrowserViewModel.EXTRA_PATH, targetPath)
+            IntentGuard.sign(context, out)
+            return runCatching {
+                context.startActivity(out)
+                true
+            }.getOrDefault(false)
+        }
+
         internal fun routeNewIntent(context: android.content.Context, intent: Intent, vm: BrowserViewModel?): Boolean {
             val i = runCatching { IntentGuard.sanitize(context, intent) }.getOrNull() ?: return false
             if (i.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT) {
                 val target = runCatching { AppShortcutSync.resolveIncomingShortcut(context, i) }.getOrNull() ?: return false
                 if (vm == null) return false
+                if (vm.state.value.picker != null) {
+                    return launchShortcutInSeparateWindow(context, target)
+                }
                 vm.openShortcutPath(target)
                 return true
             }
+            if (vm?.state?.value?.picker != null) return false
             val target = runCatching { externalTargetPath(context, i) }.getOrNull()
             if (target == null) {
                 if (isUnsupportedPlainGzipViewIntent(context, i)) {
@@ -392,11 +423,20 @@ class MainActivity : ComponentActivity() {
         }
 
         internal fun isPrivateAppPath(context: android.content.Context, path: String): Boolean {
-            val rawData = context.applicationInfo?.dataDir ?: return false
+            val appInfo = context.applicationInfo
+            val privateDirs = buildList {
+                appInfo?.dataDir?.takeIf { it.isNotBlank() }?.let { add(it) }
+                appInfo?.deviceProtectedDataDir?.takeIf { it.isNotBlank() }?.let { add(it) }
+                runCatching { context.createDeviceProtectedStorageContext()?.dataDir?.path }
+                    .getOrNull()?.takeIf { it.isNotBlank() }?.let { add(it) }
+            }.distinct()
+            if (privateDirs.isEmpty()) return false
             val canonical = runCatching { java.io.File(path).canonicalPath }.getOrDefault(path)
-            val data = runCatching { java.io.File(rawData).canonicalPath }.getOrDefault(rawData)
-            return com.droid.wayfinder.data.FsPath.isWithin(data, canonical) ||
-                com.droid.wayfinder.data.FsPath.isWithin(rawData, path)
+            return privateDirs.any { rawDir ->
+                val canonDir = runCatching { java.io.File(rawDir).canonicalPath }.getOrDefault(rawDir)
+                com.droid.wayfinder.data.FsPath.isWithin(canonDir, canonical) ||
+                    com.droid.wayfinder.data.FsPath.isWithin(rawDir, path)
+            }
         }
 
         private fun isPlainGzipName(name: String): Boolean {
@@ -478,13 +518,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        val vm = vmOrNull
+        if (vm?.state?.value?.picker != null || isPickerActivityIntent(this.intent)) {
+            // Never allow incoming intents to overwrite or steer an active picker window.
+            if (intent.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT) {
+                val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                val target = clean?.let { runCatching { AppShortcutSync.resolveIncomingShortcut(this, it) }.getOrNull() }
+                if (target != null) {
+                    launchShortcutInSeparateWindow(this, target)
+                }
+            }
+            return
+        }
         setIntent(intent)
         val treeUri = persistIncomingTreeGrant(intent)
         if (treeUri != null) {
-            vmOrNull?.mountSaf(treeUri)
+            vm?.mountSaf(treeUri)
             return
         }
-        val vm = vmOrNull
         if (vm == null) {
             prepareIntentExtras(isInitialLaunch = true)
             return

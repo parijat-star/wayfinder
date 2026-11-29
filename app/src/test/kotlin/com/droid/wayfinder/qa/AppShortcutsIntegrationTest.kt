@@ -6,6 +6,9 @@ package com.droid.wayfinder.qa
 import android.app.Application
 import android.content.Intent
 import android.os.Environment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
@@ -13,11 +16,18 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.AppShortcutSync
 import com.droid.wayfinder.IntentGuard
 import com.droid.wayfinder.MainActivity
+import com.droid.wayfinder.data.AppShortcutSpec
 import com.droid.wayfinder.data.AppShortcuts
 import com.droid.wayfinder.data.OneDriveAccount
 import com.droid.wayfinder.data.OneDriveAccountStore
 import com.droid.wayfinder.data.OneDriveTokens
+import com.droid.wayfinder.data.PickerMode
+import com.droid.wayfinder.data.Protocol
+import com.droid.wayfinder.data.SavedServer
+import com.droid.wayfinder.data.ServerStore
 import com.droid.wayfinder.data.Settings
+import com.droid.wayfinder.data.ShortcutIconKind
+import com.droid.wayfinder.data.SmbCred
 import com.droid.wayfinder.ui.BrowserViewModel
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -29,13 +39,18 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
+import java.nio.file.Files
+import kotlin.math.max
+import kotlin.math.min
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35])
 class AppShortcutsIntegrationTest {
     private var h: VmHarness? = null
+    private var h2: VmHarness? = null
 
     @Before
     fun setUp() {
@@ -46,6 +61,8 @@ class AppShortcutsIntegrationTest {
 
     @After
     fun tearDown() {
+        h2?.close()
+        h2 = null
         h?.close()
         h = null
         MainActivity.hasAccessOverride = null
@@ -56,8 +73,23 @@ class AppShortcutsIntegrationTest {
             File(root, name).apply { mkdirs() }
         }
 
+    private fun signedShortcutIntent(app: Application, path: String, exposePath: Boolean = true): Intent {
+        val secretKey = IntentGuard.token(app)
+        val id = AppShortcuts.shortcutId(path, secretKey)
+        val spec = AppShortcutSpec(
+            id = id,
+            path = path,
+            shortLabel = "Folder",
+            longLabel = "Folder",
+            icon = ShortcutIconKind.Folder,
+            rank = 0,
+            exposePathExtra = exposePath,
+        )
+        return AppShortcutSync.buildShortcutIntent(app, spec)
+    }
+
     @Test
-    fun startupPublishesDynamicShortcutsMirroringDefaultSidebarPins() {
+    fun startupPublishesAuthenticatedDynamicShortcutsMirroringDefaultSidebarPins() {
         val root = Environment.getExternalStorageDirectory().apply { mkdirs() }
         createStandardDirs(root)
 
@@ -79,10 +111,12 @@ class AppShortcutsIntegrationTest {
                 (intent.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0 &&
                     (intent.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0,
             )
+            assertNotNull("Shortcut intent must carry HMAC authenticator", intent.getStringExtra(AppShortcuts.EXTRA_SHORTCUT_MAC))
             assertFalse("Shortcut intent must never leak IntentGuard token", intent.hasExtra(IntentGuard.EXTRA_TOKEN))
             for (internalExtra in IntentGuard.INTERNAL_EXTRAS) {
                 assertFalse("Shortcut intent must not include $internalExtra", intent.hasExtra(internalExtra))
             }
+            assertNotNull("Published shortcut must resolve cleanly", AppShortcutSync.resolveIncomingShortcut(harness.app, intent))
         }
     }
 
@@ -98,7 +132,6 @@ class AppShortcutsIntegrationTest {
             ShortcutManagerCompat.getDynamicShortcuts(harness.app).size == 5
         }
 
-        // Pin a regular file and a custom folder, then move both up to the top of the sidebar.
         harness.vm.pin(readme.path)
         harness.vm.pin(projects.path)
         repeat(6) { harness.vm.movePin(projects.path, -1) }
@@ -113,7 +146,6 @@ class AppShortcutsIntegrationTest {
         assertEquals(listOf("Projects", "Downloads", "Documents", "Pictures", "Music"), published.map { it.shortLabel.toString() })
         assertTrue("Pinned files must not be published as folder shortcuts", published.none { it.shortLabel.toString() == "README.txt" })
 
-        // Unpinning all pins clears dynamic shortcuts cleanly.
         harness.s.pins.toList().forEach { harness.vm.unpin(it) }
         harness.until(what = "dynamic shortcuts cleared") {
             ShortcutManagerCompat.getDynamicShortcuts(harness.app).isEmpty()
@@ -151,7 +183,6 @@ class AppShortcutsIntegrationTest {
         assertFalse("Opening a shortcut tab should focus the main tab pane", harness.s.rightActive)
         assertTrue("Previous tab must still be open", harness.s.tabs.any { it.path == docsDir.path })
 
-        // Clicking a second shortcut opens another new tab rather than replacing the previous one.
         val picturesShortcut = ShortcutManagerCompat.getDynamicShortcuts(harness.app)
             .first { it.shortLabel.toString() == "Pictures" }
         assertTrue(MainActivity.routeNewIntent(harness.app, picturesShortcut.intent, harness.vm))
@@ -163,28 +194,25 @@ class AppShortcutsIntegrationTest {
     }
 
     @Test
-    fun coldStartFromShortcutOpensOnlyRequestedFolder() {
+    fun coldStartFromAuthenticatedShortcutPreservesSavedMultiTabSessionAndAppendsNewTab() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val root = Environment.getExternalStorageDirectory().apply { mkdirs() }
         val dirs = createStandardDirs(root)
         val downloadsDir = dirs[0]
         val docsDir = dirs[1]
+        val picturesDir = dirs[2]
 
         val settings = Settings(app)
-        settings.tabs = listOf(downloadsDir.path)
+        settings.tabs = listOf(downloadsDir.path, picturesDir.path)
         settings.activeTab = 0
         settings.pins = dirs.map { it.path }
 
-        val shortcutIntent = Intent(app, MainActivity::class.java).apply {
-            action = AppShortcuts.ACTION_OPEN_SHORTCUT
-            putExtra(AppShortcuts.EXTRA_SHORTCUT_ID, AppShortcuts.shortcutId(docsDir.path))
-            putExtra(AppShortcuts.EXTRA_SHORTCUT_PATH, docsDir.path)
-        }
-
+        val shortcutIntent = signedShortcutIntent(app, docsDir.path)
         val controller = Robolectric.buildActivity(MainActivity::class.java, shortcutIntent).create()
         val activity = controller.get()
         val prepared = activity.intent
         assertEquals(docsDir.path, prepared.getStringExtra(BrowserViewModel.EXTRA_PATH))
+        assertTrue(prepared.getBooleanExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, false))
         assertFalse(
             "Cold start from shortcut must stay in main window so session tabs persist",
             prepared.getBooleanExtra(BrowserViewModel.EXTRA_NEW_WINDOW, false),
@@ -195,73 +223,237 @@ class AppShortcutsIntegrationTest {
             SavedStateHandle(
                 mapOf(
                     BrowserViewModel.EXTRA_PATH to prepared.getStringExtra(BrowserViewModel.EXTRA_PATH),
+                    BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB to prepared.getBooleanExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, false),
                 ),
             ),
         )
-        assertEquals("Cold start from shortcut should open only the requested folder", listOf(docsDir.path), vm.state.value.tabs.map { it.path })
+        assertEquals(
+            "Cold start from shortcut must preserve saved tabs and append requested folder",
+            listOf(downloadsDir.path, picturesDir.path, docsDir.path),
+            vm.state.value.tabs.map { it.path },
+        )
         assertEquals(docsDir.path, vm.state.value.active.path)
-        assertEquals(listOf(docsDir.path), settings.tabs)
-        assertEquals(0, settings.activeTab)
+        assertEquals(listOf(downloadsDir.path, picturesDir.path, docsDir.path), settings.tabs)
+        assertEquals(2, settings.activeTab)
         controller.destroy()
     }
 
     @Test
-    fun pinnedRemoteFolderPublishesWithoutPathExtraAndResolvesSafelyById() {
+    fun activePickerWindowRejectsHijackAttemptsAndRoutesAuthenticatedShortcutsToSeparateWindow() {
+        val root = Environment.getExternalStorageDirectory().apply { mkdirs() }
+        val dirs = createStandardDirs(root)
+        val downloadsDir = dirs[0]
+        val docsDir = dirs[1]
+        val hiddenAttackerDir = File(root, ".attacker_target").apply { mkdirs() }
+
+        val pickerHarness = VmHarness(
+            mapOf(
+                BrowserViewModel.EXTRA_PICKER to true,
+                BrowserViewModel.EXTRA_PICKER_MODE to PickerMode.OpenTree.name,
+            ),
+        ).also { h = it }
+        pickerHarness.navigate(downloadsDir.path)
+        assertNotNull(pickerHarness.s.picker)
+        assertFalse(pickerHarness.s.showHidden)
+
+        // 1. Unauthenticated 3P ACTION_OPEN_SHORTCUT trying to hijack the active picker directory is blocked.
+        val forgedHijack = Intent(pickerHarness.app, MainActivity::class.java).apply {
+            action = AppShortcuts.ACTION_OPEN_SHORTCUT
+            putExtra(AppShortcuts.EXTRA_SHORTCUT_ID, AppShortcuts.shortcutId(hiddenAttackerDir.path))
+            putExtra(AppShortcuts.EXTRA_SHORTCUT_PATH, hiddenAttackerDir.path)
+        }
+        assertFalse(MainActivity.routeNewIntent(pickerHarness.app, forgedHijack, pickerHarness.vm))
+        pickerHarness.vm.openShortcutPath(hiddenAttackerDir.path)
+        assertEquals("Picker path must remain untouched", downloadsDir.path, pickerHarness.s.active.path)
+        assertFalse("Picker showHidden must not flip", pickerHarness.s.showHidden)
+
+        // 2. Genuine authenticated taskbar shortcut tap while picker is open launches a separate window without mutating picker.
+        val validShortcut = signedShortcutIntent(pickerHarness.app, docsDir.path)
+        assertTrue(MainActivity.routeNewIntent(pickerHarness.app, validShortcut, pickerHarness.vm))
+        assertEquals("Picker tab count must remain 1", 1, pickerHarness.s.tabs.size)
+        assertEquals("Picker active directory must remain untouched", downloadsDir.path, pickerHarness.s.active.path)
+
+        val launched = shadowOf(pickerHarness.app).nextStartedActivity
+        assertNotNull("Expected separate non-picker window intent to be launched", launched)
+        assertTrue(launched.getBooleanExtra(BrowserViewModel.EXTRA_NEW_WINDOW, false))
+        assertEquals(docsDir.path, launched.getStringExtra(BrowserViewModel.EXTRA_PATH))
+    }
+
+    @Test
+    fun pathConfinementBlocksDeviceProtectedDataNonStoragePathsAndAncestorSymlinks() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val store = OneDriveAccountStore(app)
+        val root = Environment.getExternalStorageDirectory().apply { mkdirs() }
+        val externalOutside = Files.createTempDirectory("wf-outside-storage-").toFile()
+        val realSubdirOutside = File(externalOutside, "real_subdir").apply { mkdirs() }
+        val symlinkParent = File(root, "parent_link")
+
+        try {
+            val symlinkCreated = runCatching {
+                Files.createSymbolicLink(symlinkParent.toPath(), externalOutside.toPath())
+                true
+            }.getOrDefault(false)
+
+            // Direct Boot deviceProtectedDataDir is blocked by isPrivateAppPath and resolveIncomingShortcut.
+            val deDir = app.createDeviceProtectedStorageContext().dataDir.apply { mkdirs() }
+            assertTrue(MainActivity.isPrivateAppPath(app, deDir.path))
+            assertNull(AppShortcutSync.resolveIncomingShortcut(app, signedShortcutIntent(app, deDir.path)))
+
+            // Non-storage system directory (/proc/self or external temp outside storage roots) is blocked.
+            assertNull(AppShortcutSync.resolveIncomingShortcut(app, signedShortcutIntent(app, "/proc")))
+            assertNull(AppShortcutSync.resolveIncomingShortcut(app, signedShortcutIntent(app, realSubdirOutside.path)))
+
+            // Ancestor symlink inside storage root (`<root>/parent_link/real_subdir`) is blocked.
+            if (symlinkCreated) {
+                val viaAncestorSymlink = File(symlinkParent, "real_subdir").path
+                assertFalse(AppShortcutSync.isSafeLocalDirectory(app, viaAncestorSymlink))
+                assertNull(AppShortcutSync.resolveIncomingShortcut(app, signedShortcutIntent(app, viaAncestorSymlink)))
+            }
+        } finally {
+            symlinkParent.delete()
+            externalOutside.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun pinnedRemoteFolderOmitsPathExtraSkipsRemoteFilesAndRejectsEjectedServers() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val oneDriveStore = OneDriveAccountStore(app)
         val account = OneDriveAccount(
-            accountId = "acct_demo",
+            accountId = "alex@example.com",
             email = "alex@example.com",
             displayName = "Alex",
             clientId = "client-1",
         )
-        store.save(account, OneDriveTokens(accessToken = "access-1", refreshToken = "", expiresAtMillis = 0L))
+        oneDriveStore.save(account, OneDriveTokens(accessToken = "access-1", refreshToken = "", expiresAtMillis = 0L))
 
-        val remotePin = "${account.rootPath}/Specs"
+        val serverStore = ServerStore(app)
+        val smbServer = SavedServer(
+            key = "10.20.30.40",
+            user = "guest",
+            domain = "",
+            hasPassword = false,
+            protocol = Protocol.SMB,
+            host = "10.20.30.40",
+            path = "finance",
+            guest = true,
+            mounted = true,
+        )
+        serverStore.save(smbServer, SmbCred("", "", ""), remember = false)
+
+        val remoteFolderPin = "${account.rootPath}/Specs"
+        val remoteFilePin = "${account.rootPath}/budget.pdf"
+        val smbSharePin = smbServer.rootPath
+
         val harness = VmHarness().also { h = it }
-        harness.vm.pin(remotePin)
-        repeat(6) { harness.vm.movePin(remotePin, -1) }
+        harness.vm.pin(remoteFilePin)
+        harness.vm.pin(remoteFolderPin)
+        harness.vm.pin(smbSharePin)
+        repeat(8) { harness.vm.movePin(smbSharePin, -1) }
+        repeat(8) { harness.vm.movePin(remoteFolderPin, -1) }
+        repeat(8) { harness.vm.movePin(remoteFilePin, -1) }
 
-        harness.until(what = "OneDrive pin published as shortcut") {
-            ShortcutManagerCompat.getDynamicShortcuts(harness.app).any { it.shortLabel.toString() == "Specs" }
+        harness.until(what = "mounted remote folders published without remote file") {
+            val labels = ShortcutManagerCompat.getDynamicShortcuts(harness.app).map { it.shortLabel.toString() }
+            "Specs" in labels && "finance" in labels
         }
 
-        val remoteShortcut = ShortcutManagerCompat.getDynamicShortcuts(harness.app)
-            .first { it.shortLabel.toString() == "Specs" }
-        assertNull(
-            "Remote shortcut intent must omit EXTRA_SHORTCUT_PATH to protect account/host info",
-            remoteShortcut.intent.getStringExtra(AppShortcuts.EXTRA_SHORTCUT_PATH),
-        )
-        assertNotNull(remoteShortcut.intent.getStringExtra(AppShortcuts.EXTRA_SHORTCUT_ID))
-        assertEquals(remotePin, AppShortcutSync.resolveIncomingShortcut(harness.app, remoteShortcut.intent))
+        val dynamic = ShortcutManagerCompat.getDynamicShortcuts(harness.app)
+        assertTrue("Pinned remote file must not be published", dynamic.none { it.shortLabel.toString() == "budget.pdf" })
+        val smbShortcut = dynamic.first { it.shortLabel.toString() == "finance" }
+        assertFalse("SMB label must not leak server IP", smbShortcut.longLabel.toString().contains("10.20.30.40"))
+        assertNull(smbShortcut.intent.getStringExtra(AppShortcuts.EXTRA_SHORTCUT_PATH))
+        assertEquals(smbSharePin, AppShortcutSync.resolveIncomingShortcut(harness.app, smbShortcut.intent))
 
-        // Unpinning the remote folder immediately invalidates that shortcut ID.
-        harness.vm.unpin(remotePin)
-        assertNull(AppShortcutSync.resolveIncomingShortcut(harness.app, remoteShortcut.intent))
+        // Ejecting the server removes it from dynamic shortcuts and invalidates its shortcut intent.
+        serverStore.setMounted(smbServer.key, false)
+        harness.vm.refreshAll()
+        harness.until(what = "ejected server removed from dynamic shortcuts") {
+            ShortcutManagerCompat.getDynamicShortcuts(harness.app).none { it.shortLabel.toString() == "finance" }
+        }
+        assertNull("Ejected server shortcut must not resolve", AppShortcutSync.resolveIncomingShortcut(harness.app, smbShortcut.intent))
     }
 
     @Test
-    fun spoofedShortcutIntentsAreRejected() {
-        val harness = VmHarness().also { h = it }
-        val tabsBefore = harness.s.tabs.map { it.path }
+    fun confirmDeletePrunesPinsAndDisablesHomeScreenPinnedShortcutsAndMultiWindowSyncsPins() {
+        val root = Environment.getExternalStorageDirectory().apply { mkdirs() }
+        createStandardDirs(root)
+        val projectDir = File(root, "TempProject").apply { mkdirs() }
 
-        val privateTarget = Intent(harness.app, MainActivity::class.java).apply {
-            action = AppShortcuts.ACTION_OPEN_SHORTCUT
-            putExtra(AppShortcuts.EXTRA_SHORTCUT_PATH, harness.app.applicationInfo.dataDir)
-        }
-        assertFalse(MainActivity.routeNewIntent(harness.app, privateTarget, harness.vm))
+        val mainWin = VmHarness().also { h = it }
+        val secondWin = VmHarness(mapOf(BrowserViewModel.EXTRA_NEW_WINDOW to true)).also { h2 = it }
 
-        val unpinnedRemote = Intent(harness.app, MainActivity::class.java).apply {
-            action = AppShortcuts.ACTION_OPEN_SHORTCUT
-            putExtra(AppShortcuts.EXTRA_SHORTCUT_PATH, "smb://evil.local/share")
+        mainWin.vm.pin(projectDir.path)
+        repeat(6) { mainWin.vm.movePin(projectDir.path, -1) }
+        mainWin.until(what = "TempProject published") {
+            ShortcutManagerCompat.getDynamicShortcuts(mainWin.app).any { it.shortLabel.toString() == "TempProject" }
         }
-        assertFalse(MainActivity.routeNewIntent(harness.app, unpinnedRemote, harness.vm))
 
-        val spoofedInternalFlag = Intent(Intent.ACTION_MAIN).apply {
-            putExtra(BrowserViewModel.EXTRA_PATH, harness.app.applicationInfo.dataDir)
+        // Secondary window picks up updated pins on refreshAll without clobbering them.
+        secondWin.vm.refreshAll()
+        secondWin.settle()
+        assertTrue("Secondary window must reload persisted pins", projectDir.path in secondWin.s.pins)
+
+        // Simulate user pinning TempProject shortcut onto the home screen.
+        shadowOf(mainWin.app.getSystemService(android.content.pm.ShortcutManager::class.java))
+            .setIsRequestPinShortcutSupported(true)
+        val publishedShortcut: ShortcutInfoCompat = ShortcutManagerCompat.getDynamicShortcuts(mainWin.app)
+            .first { it.shortLabel.toString() == "TempProject" }
+        assertTrue(ShortcutManagerCompat.requestPinShortcut(mainWin.app, publishedShortcut, null))
+        assertTrue(
+            AppShortcutSync.queryPinnedShortcuts(mainWin.app)
+                .any { it.id == publishedShortcut.id && it.isEnabled },
+        )
+
+        // Permanently deleting TempProject prunes it from pins and disables the home-screen pinned shortcut.
+        mainWin.vm.confirmDelete(listOf(projectDir.path))
+        mainWin.settle()
+        mainWin.until(what = "deleted folder pruned from pins and pinned shortcut disabled") {
+            if (projectDir.path in mainWin.s.pins) return@until false
+            // ShadowShortcutManager moves disabled shortcuts into disabledPinnedShortcuts (causing requestPinShortcut
+            // to throw IllegalArgumentException("... is disabled.")).
+            val disabledInManager = runCatching {
+                ShortcutManagerCompat.requestPinShortcut(mainWin.app, publishedShortcut, null)
+                false
+            }.getOrElse { it is IllegalArgumentException && it.message.orEmpty().contains("disabled") }
+            disabledInManager
         }
-        val sanitized = IntentGuard.sanitize(harness.app, spoofedInternalFlag)
-        assertFalse(sanitized.hasExtra(BrowserViewModel.EXTRA_PATH))
-        assertEquals(tabsBefore, harness.s.tabs.map { it.path })
+        assertNull(AppShortcutSync.resolveIncomingShortcut(mainWin.app, publishedShortcut.intent))
+    }
+
+    @Test
+    fun adaptiveShortcutIconsDeclareMonochromeLayerAndMeetWcagContrast() {
+        val projectDir = sequenceOf(File("."), File(".."))
+            .map { it.canonicalFile }
+            .first { File(it, "app/src/main/res/drawable").isDirectory }
+        val drawablesDir = File(projectDir, "app/src/main/res/drawable")
+
+        val adaptiveNames = listOf(
+            "ic_shortcut_downloads.xml",
+            "ic_shortcut_documents.xml",
+            "ic_shortcut_pictures.xml",
+            "ic_shortcut_music.xml",
+            "ic_shortcut_movies.xml",
+            "ic_shortcut_cloud.xml",
+            "ic_shortcut_network.xml",
+            "ic_shortcut_folder.xml",
+        )
+        for (name in adaptiveNames) {
+            val xml = File(drawablesDir, name).readText()
+            assertTrue("$name must declare <monochrome> layer", xml.contains("<monochrome"))
+        }
+
+        // Verify foreground fill colors against #FFF5F5F5 background meet WCAG 3:1 non-text contrast.
+        val bg = Color(0xFFF5F5F5)
+        val colorRegex = Regex("""fillColor="#(?:FF)?([0-9A-Fa-f]{6})"""")
+        for (name in adaptiveNames) {
+            val fgFile = File(drawablesDir, name.removeSuffix(".xml") + "_fg.xml")
+            val hex = colorRegex.find(fgFile.readText())?.groupValues?.get(1)
+            assertNotNull("Expected fillColor in ${fgFile.name}", hex)
+            val fg = Color((0xFF000000L or hex!!.toLong(16)).toInt())
+            val l1 = max(fg.luminance(), bg.luminance())
+            val l2 = min(fg.luminance(), bg.luminance())
+            val ratio = (l1 + 0.05f) / (l2 + 0.05f)
+            assertTrue("${fgFile.name} contrast $ratio must be >= 3.0", ratio >= 3.0f)
+        }
     }
 }
