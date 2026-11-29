@@ -20,18 +20,17 @@ import androidx.compose.ui.unit.Dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.droid.wayfinder.data.FileEntry
-import com.droid.wayfinder.data.FsPath
 import java.io.File
 
 /**
- * The local file a thumbnail of [e] can be decoded from: the file itself for local storage, or a cached
- * copy for network and cloud files (SMB/NAS, WebDAV, FTP, SAF). Null while fetching or when unavailable.
+ * The local file a thumbnail of [e] can be decoded from: the verified regular file itself for safe local
+ * storage, or a cached copy for network and cloud files (SMB/NAS, WebDAV, FTP, SAF). Null while fetching
+ * or when unavailable/unsafe.
  */
 @Composable
 internal fun rememberThumbnailFile(vm: BrowserViewModel, e: FileEntry): File? {
-    val local = FsPath.isLocalFile(e.path)
-    val file by produceState(if (local && vm.canThumbnail(e)) File(e.path) else null, e.path, e.modified, e.size) {
-        if (!local) value = vm.thumbnailSource(e)
+    val file by produceState<File?>(null, e.path, e.modified, e.size, e.isLink, e.mode) {
+        value = vm.thumbnailSource(e)
     }
     return file
 }

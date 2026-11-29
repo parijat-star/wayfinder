@@ -33,12 +33,13 @@ object RecentFiles {
             for (f in kids) {
                 val name = f.name
                 if (name.startsWith(".")) continue
+                if (FileInfo.isSymlink(f.path)) continue
                 if (f.isDirectory) {
                     if (dir.path in rootSet && name == "Android") continue
-                    if (FileInfo.isSymlink(f.path)) continue
                     if (!skip(f)) queue.add(f)
                     continue
                 }
+                if (!FileInfo.isRegularFileNoFollow(f.path)) continue
                 val m = f.lastModified()
                 if (m < since) continue
                 if (best.size >= limit && m <= best.peek()!!.modified) continue

@@ -3302,6 +3302,17 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         return !isUnsafeToExpose(entry.path)
     }
 
+    /**
+     * Verifies off-main-thread that [entry] is a real, non-symlink local directory (`S_ISDIR`)
+     * outside Wayfinder's private app storage — rejecting directory symlinks and internal app data.
+     */
+    internal fun isSafeLocalDirectory(entry: FileEntry): Boolean {
+        if (!entry.isDir || entry.isLink || !FsPath.isLocalFile(entry.path)) return false
+        if (entry.mode != 0 && FileInfo.typeChar(entry.mode) != 'd') return false
+        if (!FileInfo.isDirectoryNoFollow(entry.path)) return false
+        return !isUnsafeToExpose(entry.path)
+    }
+
     /** True for symbolic links or files resolving inside the app's private storage, which must never leave the app. */
     internal fun isUnsafeToExpose(path: String): Boolean {
         if (FileInfo.isSymlink(path)) return true

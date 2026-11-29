@@ -651,9 +651,11 @@ class QuickLookMediaPreviewTest {
         harness.file("jail/safe.txt", "safe-public-text")
         val symTxt = File(jailDir, "leak.txt")
         val symImg = File(jailDir, "leak.jpg")
+        val symPrivateDir = File(jailDir, "leak_dir")
         val symCreated = runCatching {
             Files.createSymbolicLink(symTxt.toPath(), privateSecret.toPath())
             Files.createSymbolicLink(symImg.toPath(), privateSecret.toPath())
+            Files.createSymbolicLink(symPrivateDir.toPath(), File(harness.app.applicationInfo.dataDir).toPath())
             true
         }.getOrDefault(false)
 
@@ -662,22 +664,34 @@ class QuickLookMediaPreviewTest {
         if (symCreated) {
             val leakTxtEntry = harness.s.active.entries.single { it.name == "leak.txt" }
             val leakImgEntry = harness.s.active.entries.single { it.name == "leak.jpg" }
+            val leakDirEntry = harness.s.active.entries.single { it.name == "leak_dir" }
+            // Synthetic entry with default isLink=false, mode=0 (e.g. from un-lstat'd callers) must still be blocked
+            val syntheticImgEntry = FileEntry(path = symImg.path, name = "leak.jpg", isDir = false, size = 16L, modified = 1000L)
+            val syntheticDirEntry = FileEntry(path = symPrivateDir.path, name = "leak_dir", isDir = true, size = 0L, modified = 1000L)
+
             assertFalse(harness.vm.isSafeLocalRegularFile(leakTxtEntry))
+            assertFalse(harness.vm.isSafeLocalRegularFile(syntheticImgEntry))
+            assertFalse(harness.vm.isSafeLocalDirectory(leakDirEntry))
+            assertFalse(harness.vm.isSafeLocalDirectory(syntheticDirEntry))
             assertNull(runBlocking { harness.vm.resolvePreviewUri(leakTxtEntry) })
             assertNull(runBlocking { harness.vm.thumbnailSource(leakImgEntry) })
+            assertNull(runBlocking { harness.vm.thumbnailSource(syntheticImgEntry) })
 
+            var resolvedThumbFile: File? = File("/sentinel")
             harness.select("jail/leak.txt")
             harness.vm.toggleQuickLook()
             harness.settle()
 
             rule.setContent {
                 val s by harness.vm.state.collectAsState()
+                resolvedThumbFile = com.droid.wayfinder.ui.rememberThumbnailFile(harness.vm, syntheticImgEntry)
                 WayfinderTheme(false) {
                     PreviewPane(harness.vm, s, Modifier.size(width = 300.dp, height = 600.dp))
                     QuickLook(harness.vm, s)
                 }
             }
             idle(harness)
+            assertNull("rememberThumbnailFile must route local entries through thumbnailSource and reject symlinks", resolvedThumbFile)
             rule.waitUntil(5_000) {
                 rule.onAllNodesWithText("This file can't be previewed safely in Quick Look.").fetchSemanticsNodes().isNotEmpty()
             }
@@ -685,6 +699,20 @@ class QuickLookMediaPreviewTest {
                 "Private symlink contents must never render in QuickLook or PreviewPane",
                 0,
                 rule.onAllNodesWithText("TOP_SECRET_TOKEN_991", substring = true).fetchSemanticsNodes().size,
+            )
+
+            // Previewing a symlinked directory pointing to dataDir must also be blocked in QuickLook
+            harness.vm.closeQuickLook()
+            harness.select("jail/leak_dir")
+            harness.vm.toggleQuickLook()
+            idle(harness)
+            rule.waitUntil(5_000) {
+                rule.onAllNodesWithText("This file can't be previewed safely in Quick Look.").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(
+                "Private directory listing must never render in QuickLook FolderPreview",
+                0,
+                rule.onAllNodesWithText("secret_token.txt", substring = true).fetchSemanticsNodes().size,
             )
         }
     }
@@ -723,10 +751,17 @@ class QuickLookMediaPreviewTest {
         assertTrue("Dismissing QuickLook via Back must release player", fakePlayer.released)
         assertEquals("System Back must not navigate underlying tab back while QuickLook was open", childDir.path, harness.s.active.path)
 
-        // Re-open Quick Look and send Key.Back
+        // Re-open Quick Look, verify an open modal Dialog takes key precedence over QuickLook, then send Key.Back
         harness.vm.toggleQuickLook()
         idle(harness)
         assertNotNull(harness.s.quickLook)
+        harness.vm.showDialog(Dialog.Shortcuts)
+        idle(harness)
+        rule.onNode(isFocused()).performKeyInput { pressKey(Key.Spacebar) }
+        idle(harness)
+        assertNotNull("AppRoot.onKey must not intercept QuickLook Spacebar while a Dialog is open", harness.s.quickLook)
+        harness.vm.dismissDialog()
+        idle(harness)
         rule.onNode(isFocused()).performKeyInput { pressKey(Key.Back) }
         idle(harness)
         assertNull("Key.Back must dismiss QuickLook", harness.s.quickLook)
@@ -831,7 +866,19 @@ class QuickLookMediaPreviewTest {
             put(0); put(0); put(0)
             put(';'.code.toByte())
         }.array()
-        val bombGif = File(harness.dir("bombs"), "bomb.gif").apply { writeBytes(bombGifBytes) }
+        val bombsDir = harness.dir("bombs")
+        val bombGif = File(bombsDir, "bomb.gif").apply { writeBytes(bombGifBytes) }
+        // Crafted animated WebP with "ANIM" chunk and no "VP8X" (parseAnimatedHeaderDimensions == null)
+        // where ImageDecoder fails -> must map Unavailable -> RejectedUnsafeOrOversized, never StaticFallback.
+        val animNoVp8xWebpBytes = ByteBuffer.allocate(26).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray(Charsets.US_ASCII))
+            putInt(18)
+            put("WEBP".toByteArray(Charsets.US_ASCII))
+            put("ANIM".toByteArray(Charsets.US_ASCII))
+            putInt(6)
+            put(ByteArray(6))
+        }.array()
+        File(bombsDir, "anim_no_vp8x.webp").writeBytes(animNoVp8xWebpBytes)
         harness.navigate(harness.pathOf("bombs"))
         harness.select("bombs/bomb.gif")
 
@@ -854,5 +901,15 @@ class QuickLookMediaPreviewTest {
         }
         assertFalse("Decompression bomb GIF must be rejected before invoking animated decoder", factoryCalled)
         assertTrue(bombGif.exists())
+
+        // Now verify ANIM-without-VP8X animated WebP failing ImageDecoder also lands in RejectedUnsafeOrOversized
+        quickLookAnimatedDrawableFactory = null
+        harness.vm.closeQuickLook()
+        harness.select("bombs/anim_no_vp8x.webp")
+        harness.vm.toggleQuickLook()
+        idle(harness)
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText("Can't preview this image in Quick Look.").fetchSemanticsNodes().isNotEmpty()
+        }
     }
 }

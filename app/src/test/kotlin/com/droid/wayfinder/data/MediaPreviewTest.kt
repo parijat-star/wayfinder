@@ -302,13 +302,24 @@ class MediaPreviewTest {
         assertTrue(MediaPreviewSupport.isGifHeader(MediaPreviewLoader.readHeaderPrefix(regular)))
 
         val subDir = tmp.newFolder("sub")
+        assertTrue(FileInfo.isDirectoryNoFollow(subDir.path))
+        assertFalse(FileInfo.isDirectoryNoFollow(regular.path))
         assertFalse(FileInfo.isRegularFileNoFollow(subDir.path))
         assertFalse(FileInfo.isRegularFileNoFollow(File(subDir, "missing.gif").path))
 
         val sym = File(subDir, "sym.gif")
-        val symCreated = runCatching { Files.createSymbolicLink(sym.toPath(), regular.toPath()); true }.getOrDefault(false)
+        val symDir = File(subDir, "sym_dir")
+        val targetDir = tmp.newFolder("target_dir").apply {
+            File(this, "hidden_secret.jpg").writeBytes(byteArrayOf(1, 2, 3))
+        }
+        val symCreated = runCatching {
+            Files.createSymbolicLink(sym.toPath(), regular.toPath())
+            Files.createSymbolicLink(symDir.toPath(), targetDir.toPath())
+            true
+        }.getOrDefault(false)
         if (symCreated) {
             assertFalse("Symlink must be rejected by isRegularFileNoFollow", FileInfo.isRegularFileNoFollow(sym.path))
+            assertFalse("Directory symlink must be rejected by isDirectoryNoFollow", FileInfo.isDirectoryNoFollow(symDir.path))
             assertEquals(-1L, FileInfo.regularFileSizeNoFollow(sym.path))
             assertEquals(0, MediaPreviewLoader.readHeaderPrefix(sym).size)
         }
@@ -320,10 +331,16 @@ class MediaPreviewTest {
         }.getOrDefault(false)
         if (fifoCreated) {
             assertFalse("Named FIFO must be rejected without opening", FileInfo.isRegularFileNoFollow(fifo.path))
+            assertFalse(FileInfo.isDirectoryNoFollow(fifo.path))
             assertEquals(-1L, FileInfo.regularFileSizeNoFollow(fifo.path))
             // Must return immediately without blocking on open(O_RDONLY)
             assertEquals(0, MediaPreviewLoader.readHeaderPrefix(fifo).size)
         }
+
+        // RecentFiles.scan must only emit regular files and skip symlinks, symlinked dirs, and FIFOs
+        val recentSafe = File(subDir, "safe_recent.jpg").apply { writeBytes(byteArrayOf(42)) }
+        val recentNames = RecentFiles.scan(roots = listOf(subDir.path), since = 0L).map { it.name }
+        assertEquals(listOf(recentSafe.name), recentNames)
 
         // Null / empty bytes return null safely
         assertNull(MediaPreviewLoader.decodeArtworkBitmap(null))

@@ -460,6 +460,7 @@ fun AppRoot(vm: BrowserViewModel) {
             if (ctrl && !shift && k == Key.K) { vm.closePalette(); return true }
             return false
         }
+        if (st.dialog != null) return false
 
         // Quick Look overlay owns the keyboard while open.
         if (st.quickLook != null) {
@@ -566,7 +567,6 @@ fun AppRoot(vm: BrowserViewModel) {
         if (alt && !ctrl && !shift && digitIndex(k) >= 0) { vm.selectTabIndex(digitIndex(k)); return true }
         if (alt && !ctrl && k == Key.D) { vm.setAddressEditing(true); return true }
         if (k == Key.F1) { vm.showDialog(Dialog.Shortcuts); return true }
-        if (st.dialog != null) return false
 
         val showSidebarNow = st.sidebarVisible && !isCompactViewport
         val showPreviewNow = st.previewVisible && isPreviewViewport

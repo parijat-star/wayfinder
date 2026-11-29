@@ -253,7 +253,14 @@ private enum class LocalPreviewSafety {
 
 @Composable
 private fun Body(vm: BrowserViewModel, e: FileEntry) {
-    if (e.isDir && !e.isServer) { FolderPreview(vm, e); return }
+    if (e.isDir && !e.isServer) {
+        if (FsPath.isLocalFile(e.path) && (e.isLink || (e.mode != 0 && FileInfo.typeChar(e.mode) != 'd'))) {
+            Placeholder(e, stringResource(R.string.quicklook_unsafe_local_file))
+            return
+        }
+        FolderPreview(vm, e)
+        return
+    }
     if (!FsPath.isLocalFile(e.path)) {
         if ((FsPath.isSaf(e.path) || FsPath.isDoc(e.path)) &&
             (e.kind == FileKind.Image || e.kind == FileKind.Video || e.kind == FileKind.Audio)
@@ -323,27 +330,52 @@ private fun LocalDocumentMediaPreview(vm: BrowserViewModel, e: FileEntry) {
     }
 }
 
+private sealed interface FolderPreviewState {
+    data object Loading : FolderPreviewState
+    data object Blocked : FolderPreviewState
+    data class Ready(val kids: List<FileEntry>) : FolderPreviewState
+}
+
 /** Folders list their children (works for local, network and archive folders). */
 @Composable
 private fun FolderPreview(vm: BrowserViewModel, e: FileEntry) {
     val cs = MaterialTheme.colorScheme
-    val kids by produceState<List<FileEntry>?>(null, e.path) { value = sortEntries(vm.listForColumn(e.path).filter { vm.state.value.showHidden || !it.isHidden }, SortKey.Name, true) }
-    val k = kids
-    when {
-        k == null -> CircularProgressIndicator()
-        k.isEmpty() -> Placeholder(e, androidx.compose.ui.res.stringResource(R.string.quicklook_empty_folder))
-        else -> Column(Modifier.fillMaxSize()) {
-            Text(
-                androidx.compose.ui.res.stringResource(
-                    R.string.quicklook_folder_summary,
-                    icuStringResource(R.string.item_count_plural, k.size),
-                    icuStringResource(R.string.folder_count_plural, k.count { it.isDir }),
-                ),
-                Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp),
-                style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant,
-            )
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                items(k.take(2000)) { c -> ListingRow(c.icon(), c.tint(), c.name, if (c.isDir) "—" else formatSize(c.size)) }
+    val state by produceState<FolderPreviewState>(FolderPreviewState.Loading, e.path, e.modified, e.isLink, e.mode) {
+        value = withContext(Dispatchers.IO) {
+            if (FsPath.isLocalFile(e.path) && !vm.isSafeLocalDirectory(e)) {
+                FolderPreviewState.Blocked
+            } else {
+                val entries = sortEntries(
+                    vm.listForColumn(e.path).filter { vm.state.value.showHidden || !it.isHidden },
+                    SortKey.Name,
+                    true,
+                )
+                FolderPreviewState.Ready(entries)
+            }
+        }
+    }
+    when (val s = state) {
+        FolderPreviewState.Loading -> CircularProgressIndicator()
+        FolderPreviewState.Blocked -> Placeholder(e, stringResource(R.string.quicklook_unsafe_local_file))
+        is FolderPreviewState.Ready -> {
+            val k = s.kids
+            if (k.isEmpty()) {
+                Placeholder(e, stringResource(R.string.quicklook_empty_folder))
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    Text(
+                        stringResource(
+                            R.string.quicklook_folder_summary,
+                            icuStringResource(R.string.item_count_plural, k.size),
+                            icuStringResource(R.string.folder_count_plural, k.count { it.isDir }),
+                        ),
+                        Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant,
+                    )
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
+                        items(k.take(2000)) { c -> ListingRow(c.icon(), c.tint(), c.name, if (c.isDir) "—" else formatSize(c.size)) }
+                    }
+                }
             }
         }
     }

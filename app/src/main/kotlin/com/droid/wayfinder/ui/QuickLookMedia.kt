@@ -966,8 +966,9 @@ internal fun AnimatedImagePreview(
                         AnimatedDecodeState.StaticFallback
                     }
                 }
-                AnimatedDrawableResult.RejectedBounds -> AnimatedDecodeState.RejectedUnsafeOrOversized
-                AnimatedDrawableResult.Unavailable -> AnimatedDecodeState.StaticFallback
+                AnimatedDrawableResult.RejectedBounds,
+                AnimatedDrawableResult.Unavailable,
+                -> AnimatedDecodeState.RejectedUnsafeOrOversized
             }
         }
     }
