@@ -70,10 +70,23 @@ class AddressBarAutocompleteUiTest {
         h?.close()
     }
 
+    private fun awaitCondition(timeoutMs: Long = 8_000L, cond: () -> Boolean) {
+        rule.waitUntil(timeoutMillis = timeoutMs) {
+            org.robolectric.Shadows.shadowOf(Looper.getMainLooper()).idle()
+            cond()
+        }
+    }
+
     private fun idle(harness: VmHarness) {
         rule.waitForIdle()
-        harness.settle()
-        harness.until(what = "directory indexing idle") { !harness.s.directoryIndexing }
+        awaitCondition {
+            val st = harness.s
+            !st.directoryIndexing &&
+                st.ops.isEmpty() &&
+                st.tabs.none { it.loading } &&
+                st.secondary?.loading != true &&
+                !st.active.searching
+        }
         rule.waitForIdle()
     }
 
@@ -179,7 +192,7 @@ class AddressBarAutocompleteUiTest {
         assertEquals(ringtonesDir.path, harness.s.active.path)
 
         // Explicitly typing "Internal storage/Ring" is also accepted
-        harness.navigate(startDir.path)
+        harness.vm.navigate(startDir.path)
         idle(harness)
         openAddressBarWithCtrlL(harness)
         rule.onNodeWithContentDescription("Address bar").performTextInput("Internal storage/Ring")
@@ -261,7 +274,7 @@ class AddressBarAutocompleteUiTest {
         idle(harness)
 
         val otherDir = harness.dir("Pictures")
-        harness.navigate(otherDir.path)
+        harness.vm.navigate(otherDir.path)
         idle(harness)
 
         openAddressBarWithCtrlL(harness)
@@ -314,7 +327,7 @@ class AddressBarAutocompleteUiTest {
         openAddressBarWithCtrlL(harness)
         rule.onNodeWithContentDescription("Address bar")
             .performTextInput("L1/L2/L3/L4/L5/L6/Deep")
-        harness.until(what = "deep live segment indexed") {
+        awaitCondition {
             deepDir.path in harness.s.directoryIndex.entriesByPath
         }
         idle(harness)

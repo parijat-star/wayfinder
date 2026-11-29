@@ -194,7 +194,9 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     private var phoneRetryJob: Job? = null
     private var oneDriveAuthJob: Job? = null
     private var directoryIndexJob: Job? = null
+    private val directoryIndexGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var addressSegmentJob: Job? = null
+    private val addressSegmentGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var activeAddressSegmentParent: String? = null
     private val liveListedParents = LinkedHashSet<String>()
     private val privateLocalDataDirs: List<String> by lazy {
@@ -424,8 +426,10 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         phoneRetryJob = null
         oneDriveAuthJob?.cancel()
         oneDriveAuthJob = null
+        directoryIndexGen.incrementAndGet()
         directoryIndexJob?.cancel()
         directoryIndexJob = null
+        addressSegmentGen.incrementAndGet()
         addressSegmentJob?.cancel()
         addressSegmentJob = null
         phoneReceiver?.let {
@@ -1593,6 +1597,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     fun setGridSize(s: Float) { val v = s.coerceIn(80f, 280f); settings.gridSize = v; _state.update { it.copy(gridSize = v) } }
     fun setGridColumns(c: Int, page: Int) { if (c != _state.value.gridColumns || page != _state.value.pageSize) _state.update { it.copy(gridColumns = c, pageSize = page) } }
     private fun cancelAddressAutocomplete() {
+        addressSegmentGen.incrementAndGet()
         addressSegmentJob?.cancel()
         addressSegmentJob = null
         activeAddressSegmentParent = null
@@ -2848,6 +2853,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     fun refreshDirectoryIndex() {
         val snapshotState = _state.value
         val seeds = seedKnownDirectories(snapshotState)
+        val gen = directoryIndexGen.incrementAndGet()
         directoryIndexJob?.cancel()
         _state.update { s ->
             s.copy(
@@ -2859,8 +2865,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
             .map { it.path }
             .filter { FsPath.isLocalFile(it) && !isLexicalPrivateLocalPath(it) }
         val pinCandidates = snapshotState.pins
-        var launchedJob: Job? = null
-        launchedJob = viewModelScope.launch {
+        directoryIndexJob = viewModelScope.launch {
             try {
                 val (pinnedDirs, scanned) = withContext(Dispatchers.IO) {
                     val ioCtx = kotlin.coroutines.coroutineContext
@@ -2903,22 +2908,25 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                         includeHidden = true,
                         listSubdirectories = overrideFs?.let { fs -> { dirPath -> fs.list(dirPath) } },
                         onShallowPass = { shallow ->
-                            _state.update { s -> s.copy(directoryIndex = s.directoryIndex.withEntries(pinsResolved + shallow)) }
+                            if (directoryIndexGen.get() == gen) {
+                                _state.update { s -> s.copy(directoryIndex = s.directoryIndex.withEntries(pinsResolved + shallow)) }
+                            }
                         },
-                        isActive = { ioCtx.isActive },
+                        isActive = { ioCtx.isActive && directoryIndexGen.get() == gen },
                     )
                     pinsResolved to walked
                 }
-                _state.update { s ->
-                    s.copy(directoryIndex = s.directoryIndex.withEntries(pinnedDirs + scanned))
+                if (directoryIndexGen.get() == gen) {
+                    _state.update { s ->
+                        s.copy(directoryIndex = s.directoryIndex.withEntries(pinnedDirs + scanned))
+                    }
                 }
             } finally {
-                if (directoryIndexJob === launchedJob) {
+                if (directoryIndexGen.get() == gen) {
                     _state.update { it.copy(directoryIndexing = false) }
                 }
             }
         }
-        directoryIndexJob = launchedJob
     }
 
     /**
@@ -2943,11 +2951,11 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         }
         if (FsPath.isLocal(parentPath) && isLexicalPrivateLocalPath(parentPath)) return
         if (parentPath in liveListedParents || parentPath == activeAddressSegmentParent) return
+        val segGen = addressSegmentGen.incrementAndGet()
         addressSegmentJob?.cancel()
         activeAddressSegmentParent = parentPath
         val rootPathsSnap = allKnownRootPaths(sNow)
-        var jobRef: Job? = null
-        jobRef = viewModelScope.launch {
+        addressSegmentJob = viewModelScope.launch {
             try {
                 val children = withContext(Dispatchers.IO) {
                     if (FsPath.isLocal(parentPath) && isUnsafeLocalAddressTarget(parentPath, rootPathsSnap)) {
@@ -2956,20 +2964,21 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                         runCatching { repo.list(parentPath) }.getOrNull()
                     }
                 } ?: return@launch
-                if (liveListedParents.size >= 256) {
-                    liveListedParents.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
-                }
-                liveListedParents.add(parentPath)
-                _state.update { s ->
-                    s.copy(directoryIndex = s.directoryIndex.withChildDirectories(parentPath, children, allKnownRootPaths(s)))
+                if (addressSegmentGen.get() == segGen) {
+                    if (liveListedParents.size >= 256) {
+                        liveListedParents.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+                    }
+                    liveListedParents.add(parentPath)
+                    _state.update { s ->
+                        s.copy(directoryIndex = s.directoryIndex.withChildDirectories(parentPath, children, allKnownRootPaths(s)))
+                    }
                 }
             } finally {
-                if (addressSegmentJob === jobRef) {
+                if (addressSegmentGen.get() == segGen) {
                     activeAddressSegmentParent = null
                 }
             }
         }
-        addressSegmentJob = jobRef
     }
 
     /**

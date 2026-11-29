@@ -360,4 +360,23 @@ class AddressAutocompleteSecurityTest {
         assertFalse("$root/PublicDocs" in trashed.entriesByPath)
         assertFalse("$root/PublicDocs/sub" in trashed.entriesByPath)
     }
+
+    @Test
+    fun rapidConcurrentRefreshDirectoryIndexAlwaysSettlesCleanly() {
+        val harness = VmHarness().also { h = it }
+        val ringtones = harness.dir("Ringtones")
+        val workers = (1..4).map {
+            Thread {
+                repeat(15) {
+                    harness.vm.refreshDirectoryIndex()
+                }
+            }.apply { start() }
+        }
+        workers.forEach { it.join() }
+        harness.until(what = "directoryIndexing settles to false after concurrent refreshes") {
+            !harness.s.directoryIndexing
+        }
+        assertFalse(harness.s.directoryIndexing)
+        assertTrue(ringtones.path in harness.s.directoryIndex.entriesByPath)
+    }
 }
