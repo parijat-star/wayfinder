@@ -536,7 +536,14 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
             val stackFields = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 400
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        RenameMode.entries.forEach { m -> FilterChip(m == mode, { mode = m }, label = { Text(stringResource(m.labelRes), maxLines = 1, softWrap = false) }) }
+                        RenameMode.entries.forEach { m ->
+                            FilterChip(
+                                selected = m == mode,
+                                onClick = { mode = m },
+                                elevation = null,
+                                label = { Text(stringResource(m.labelRes), maxLines = 1, softWrap = false) },
+                            )
+                        }
                     }
                     when (mode) {
                         RenameMode.FindReplace -> {

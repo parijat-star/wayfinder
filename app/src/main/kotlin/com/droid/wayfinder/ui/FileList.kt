@@ -36,6 +36,7 @@ import androidx.compose.ui.draganddrop.mimeTypes
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.text.font.FontFamily
 import com.droid.wayfinder.data.FileInfo
+import com.droid.wayfinder.data.RecentsFilter
 import com.droid.wayfinder.data.SearchScope
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -223,7 +224,7 @@ private fun Pane(vm: BrowserViewModel, s: AppState, tab: TabState, right: Boolea
 
 @Composable
 private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active: Boolean) {
-    val visible = remember(tab.entries, tab.searchResults, tab.sortKey, tab.sortAsc, s.showHidden, s.marks) { tab.visible(s.showHidden) }
+    val visible = remember(tab.entries, tab.searchResults, tab.recentsFilter, tab.sortKey, tab.sortAsc, s.showHidden, s.marks) { tab.visible(s.showHidden) }
     val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
     val focusCoord = LocalFocusCoordinator.current
     val emptyPaneFocusable = active && visible.isEmpty()
@@ -268,7 +269,8 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
             when {
                 tab.viewMode == ViewMode.Columns && tab.searchResults == null && tab.error == null -> MillerColumns(vm, s, tab, visible, active)
                 tab.error != null && visible.isEmpty() -> ErrorView(vm, tab)
-                tab.loading && tab.entries.isEmpty() && tab.searchResults == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+                tab.loading && (tab.entries.isEmpty() || (tab.path == FsPath.RECENTS_ROOT && visible.isEmpty())) && tab.searchResults == null ->
+                    Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
                 visible.isEmpty() -> EmptyView(vm, s, tab)
                 else -> EntryList(vm, s, tab, visible, active)
             }
@@ -548,6 +550,15 @@ private fun EmptyView(vm: BrowserViewModel, s: AppState, tab: TabState) {
                 "Nothing matches “${tab.query}” " + (if (tab.searchFilter.scope == SearchScope.Everywhere) "on this device" else "in this folder or its subfolders") +
                     (if (tab.searchFilter.category.ordinal != 0 || tab.searchFilter.modified.ordinal != 0) " with the current filters." else "."),
             )
+            tab.path == FsPath.RECENTS_ROOT && !tab.recentsFilter.isDefault -> CenterMessage(
+                Icons.Outlined.SearchOff,
+                stringResource(R.string.empty_recents_filtered_title),
+                stringResource(R.string.empty_recents_filtered_body),
+            ) {
+                OutlinedButton({ vm.setRecentsFilter(RecentsFilter(), tab.id) }, modifier = emptyBtnMod()) {
+                    Text(stringResource(R.string.action_clear_filters))
+                }
+            }
             tab.path == FsPath.RECENTS_ROOT -> CenterMessage(Icons.Outlined.History, stringResource(R.string.empty_recents_title), "Files changed in the last 30 days appear here.")
             tab.path == FsPath.STARRED_ROOT -> CenterMessage(Icons.Outlined.StarOutline, stringResource(R.string.empty_starred_title), "Right-click a file or folder and choose “Add to Starred”.")
             tab.path == FsPath.PHONE_ROOT -> {
@@ -1340,7 +1351,7 @@ private fun GridCell(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEn
 private fun StatusBar(vm: BrowserViewModel, s: AppState) {
     val cs = MaterialTheme.colorScheme
     val tab = s.active
-    val visible = remember(tab.entries, tab.searchResults, s.showHidden) { tab.visible(s.showHidden) }
+    val visible = remember(tab.entries, tab.searchResults, tab.recentsFilter, s.showHidden) { tab.visible(s.showHidden) }
     val sel = remember(visible, tab.selection) { visible.filter { it.path in tab.selection } }
     val itemCountLabel = icuStringResource(R.string.item_count_plural, visible.size)
     val selectedCountLabel = if (sel.isNotEmpty()) icuStringResource(R.string.selected_count_plural, sel.size) else ""

@@ -1059,7 +1059,13 @@ private fun PickerBanner(vm: BrowserViewModel, s: AppState) {
             val buttons: @Composable () -> Unit = {
                 when (req.mode) {
                     com.droid.wayfinder.data.PickerMode.OpenFile -> {
-                        val pickable = remember(s.active.selection, s.active.entries) { vm.pickableSelection() }
+                        val pickable = remember(
+                            s.active.selection,
+                            s.active.entries,
+                            s.active.searchResults,
+                            s.active.recentsFilter,
+                            s.showHidden,
+                        ) { vm.pickableSelection() }
                         OutlinedButton({ vm.cancelPick() }, modifier = btnMod) { Text("Cancel", maxLines = 1, softWrap = false) }
                         Button({ vm.pickSelection() }, modifier = btnMod, enabled = pickable.isNotEmpty()) {
                             Text(if (pickable.size > 1) "Select ${pickable.size} Files" else "Select File", maxLines = 1, softWrap = false)

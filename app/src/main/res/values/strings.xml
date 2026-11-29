@@ -546,4 +546,27 @@
     <string name="action_collapse" description="Accessibility label on an expanded sidebar folder chevron icon. [CHAR_LIMIT=20]">Collapse</string>
     <string name="action_expand_folder" description="Accessibility click label and hover tooltip to expand a sidebar folder. %1$s is the folder name. [CHAR_LIMIT=45]">Expand %1$s</string>
     <string name="action_collapse_folder" description="Accessibility click label and hover tooltip to collapse a sidebar folder. %1$s is the folder name. [CHAR_LIMIT=45]">Collapse %1$s</string>
+    <string name="filter_scope_folder" description="Filter chip label in the search bar restricting results to the current folder and its subfolders. [CHAR_LIMIT=22]">This folder</string>
+    <string name="filter_scope_everywhere" description="Filter chip label in the search bar expanding search across all local storage volumes. [CHAR_LIMIT=22]">Everywhere</string>
+    <string name="filter_cat_all" description="Filter chip and dropdown option in Search and Recents showing all everyday file categories. [CHAR_LIMIT=16]">All</string>
+    <string name="filter_cat_images" description="Filter chip and dropdown option in Search and Recents showing image files. [CHAR_LIMIT=18]">Images</string>
+    <string name="filter_cat_videos" description="Filter chip and dropdown option in Search and Recents showing video files. [CHAR_LIMIT=18]">Videos</string>
+    <string name="filter_cat_audio" description="Filter chip and dropdown option in Search and Recents showing audio files. [CHAR_LIMIT=18]">Audio</string>
+    <string name="filter_cat_docs" description="Filter chip and dropdown option in Search and Recents showing PDF, document, spreadsheet, presentation, and plain-text files. [CHAR_LIMIT=18]">Docs</string>
+    <string name="filter_cat_archives" description="Filter chip and dropdown option in Search and Recents showing compressed archive files. [CHAR_LIMIT=20]">Archives</string>
+    <string name="filter_cat_code" description="Filter chip and dropdown option in Search and Recents showing source code files. [CHAR_LIMIT=18]">Code</string>
+    <string name="filter_cat_apks" description="Filter chip and dropdown option in Search and Recents showing Android APK package files. [CHAR_LIMIT=18]">APKs</string>
+    <string name="filter_cat_other" description="Filter chip and dropdown option in Search and Recents showing unclassified and extensionless files. [CHAR_LIMIT=18]">Other</string>
+    <string name="filter_date_any" description="Date-range filter dropdown option in Search showing files modified at any time. [CHAR_LIMIT=22]">Any time</string>
+    <string name="filter_date_today" description="Date-range filter dropdown option in Search and Recents showing files modified since local midnight today. [CHAR_LIMIT=20]">Today</string>
+    <string name="filter_date_week" description="Date-range filter dropdown option in Search and Recents showing files modified within the last 7 days. [CHAR_LIMIT=25]">Last 7 days</string>
+    <string name="filter_date_month" description="Date-range filter dropdown option in Search and Recents showing files modified within the last 30 days. [CHAR_LIMIT=25]">Last 30 days</string>
+    <string name="filter_date_year" description="Date-range filter dropdown option in Search showing files modified since January 1 of the current year. [CHAR_LIMIT=22]">This year</string>
+    <string name="action_clear_filters" description="Button label in the search and Recents filter bars and empty-filter state to reset active category and date filters. [CHAR_LIMIT=25]">Clear filters</string>
+    <string name="empty_recents_filtered_title" description="Centered heading shown inside Recents when active category or date filters match zero recent files. [CHAR_LIMIT=40]">No matching recent files</string>
+    <string name="empty_recents_filtered_body" description="Body text under the filtered-empty Recents heading explaining why no items are visible. [CHAR_LIMIT=75]">No files changed in this time range match the selected filter.</string>
+    <string name="palette_filter_recents" description="Command palette command title to filter the Recents view by file category. %1$s is the category label (e.g. Images, Videos). [CHAR_LIMIT=40]">Filter Recents: %1$s</string>
+    <string name="palette_filter_recents_desc" description="Command palette subtitle describing a Recents category filter command. %1$s is the category label (e.g. Images). [CHAR_LIMIT=55]">Show %1$s in Recents</string>
+    <string name="palette_clear_recents_filters" description="Command palette command title to clear active filters in the Recents view. [CHAR_LIMIT=35]">Clear Recents filters</string>
+    <string name="palette_clear_recents_filters_desc" description="Command palette subtitle describing Clear Recents filters. [CHAR_LIMIT=55]">Reset category and date filters in Recents</string>
 </resources>

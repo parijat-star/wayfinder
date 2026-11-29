@@ -105,8 +105,9 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                 }
             when (sel.size) {
                 0 -> {
+                    val itemCount = if (tab.path == FsPath.RECENTS_ROOT) tab.visible(s.showHidden).size else tab.entries.size
                     Preview(null, FsPath.name(tab.path).ifEmpty { "/" }, "Folder")
-                    Fact("Items", tab.entries.size.toString())
+                    Fact("Items", itemCount.toString())
                     Fact("Location", s.titleOf(tab.path))
                 }
                 1 -> {
@@ -142,7 +143,7 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                         }
                         if (!e.isServer && !e.isShare && !FsPath.isZip(e.path) && !inTrash) FilledTonalButton({ vm.requestRename() }, modifier = btnMod, contentPadding = btnPadding) { Text("Rename", maxLines = 1, softWrap = false) }
                     }
-                    if (!e.isDir && FsPath.isLocalFile(e.path) && (e.kind == FileKind.Text || e.kind == FileKind.Code)) TextSnippet(e)
+                    if (!e.isDir && !e.isLink && FsPath.isLocalFile(e.path) && (e.kind == FileKind.Text || e.kind == FileKind.Code)) TextSnippet(e)
                 }
                 else -> {
                     Preview(null, icuStringResource(R.string.selected_count_plural, sel.size), "Multiple")
@@ -297,6 +298,7 @@ private fun TextSnippet(e: FileEntry) {
     val cs = MaterialTheme.colorScheme
     val text by produceState<String?>(null, e.path, e.modified) {
         value = withContext(Dispatchers.IO) {
+            if (!com.droid.wayfinder.data.RecentFiles.isValidRegularFileNoFollow(e.path)) return@withContext null
             runCatching {
                 File(e.path).inputStream().use { inp ->
                     val buf = ByteArray(1200)

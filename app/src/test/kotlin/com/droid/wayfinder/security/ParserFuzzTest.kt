@@ -14,6 +14,8 @@ import com.droid.wayfinder.data.Marks
 import com.droid.wayfinder.data.MimeFilter
 import com.droid.wayfinder.data.ModifiedRange
 import com.droid.wayfinder.data.Protocol
+import com.droid.wayfinder.data.RecentFiles
+import com.droid.wayfinder.data.RecentsFilter
 import com.droid.wayfinder.data.RemoteUri
 import com.droid.wayfinder.data.RenameItem
 import com.droid.wayfinder.data.RenameRule
@@ -297,7 +299,38 @@ class ParserFuzzTest {
         val tz = TimeZone.getTimeZone(listOf("UTC", "Pacific/Kiritimati", "America/St_Johns", "Asia/Kathmandu").random(Random(now)))
         f.matches(e, now, tz)
         f.modified.since(now, tz)
+        RecentsFilter(f.category, f.modified).matches(e, now, tz)
         Calendar.getInstance() // touch
+    }
+
+    @Test
+    fun mediaStorePathGuard() = k.run(
+        "RecentFiles.isSafeMediaStorePath",
+        30_000,
+        { r ->
+            val prefix = listOf("", "/storage/emulated/0/", "/storage/emulated/10/", "/mnt/usb/", "/").random(r)
+            prefix + k.input(r, 40)
+        },
+        k.corpus + listOf(
+            "/storage/emulated/10/../etc/passwd",
+            "/storage/emulated/10/Antigravity/build/out.apk",
+            "/storage/emulated/10/.hidden/secret.jpg",
+            "/storage/emulated/10/Android/data/com.x/a.png",
+            "/storage/emulated/10/Download/ok.pdf\u0000.jpg",
+            "/storage/emulated/10/Download/classes.dex",
+        ),
+    ) { raw ->
+        val roots = listOf("/storage/emulated/10", "/mnt/usb")
+        val res = RecentFiles.isSafeMediaStorePath(raw, roots)
+        if (res != null) {
+            val (clean, matchedRoot) = res
+            assertTrue(clean.startsWith("$matchedRoot/"))
+            assertFalse(clean.contains('\u0000'))
+            val segs = clean.removePrefix("$matchedRoot/").split('/')
+            assertTrue(segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH)
+            assertTrue(segs.all { FsPath.isSafeName(it) && !it.startsWith('.') })
+            assertFalse(segs.first() == "Android")
+        }
     }
 
     // ------------------------------------------------------------------ batch rename / unique names

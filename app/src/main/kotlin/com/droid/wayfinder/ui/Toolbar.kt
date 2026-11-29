@@ -118,6 +118,7 @@ import com.droid.wayfinder.R
 import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.ModifiedRange
+import com.droid.wayfinder.data.RecentsFilter
 import com.droid.wayfinder.data.SearchCategory
 import com.droid.wayfinder.data.SearchScope
 import com.droid.wayfinder.data.SelectionToolbarState
@@ -165,10 +166,12 @@ fun Toolbar(
             contentColor = cs.onSurfaceVariant,
             disabledContentColor = cs.onSurface.copy(alpha = 0.38f),
         )
-        val selectedEntries = remember(tab.entries, tab.searchResults, tab.selection, s.showHidden) {
+        val selectedEntries = remember(tab.entries, tab.searchResults, tab.recentsFilter, tab.selection, s.showHidden) {
             if (tab.selection.isEmpty()) emptyList()
-            else (tab.searchResults ?: tab.entries).filter { (s.showHidden || !it.isHidden) && it.path in tab.selection }
+            else tab.visible(s.showHidden).filter { it.path in tab.selection }
         }
+        val showRecentsFilterRow = tab.query.isBlank() && tab.path == FsPath.RECENTS_ROOT && !showExpandedCompactAddress
+        val hasSubFilterRow = tab.query.isNotBlank() || showRecentsFilterRow
         val tabInTrash = remember(tab.path) { vm.isInTrash(tab.path) }
         val selectionActions = remember(tab.path, selectedEntries, tabInTrash) {
             selectionToolbarState(tab.path, selectedEntries, inTrash = tabInTrash)
@@ -191,7 +194,7 @@ fun Toolbar(
         }
         Column(Modifier.fillMaxWidth()) {
         if (showCompactSelectionMode) {
-            CompactSelectionBar(vm, s, selectedEntries, selectionActions, wide)
+            CompactSelectionBar(vm, s, selectedEntries, selectionActions, wide, hasSubFilterRow)
         } else {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
@@ -221,6 +224,7 @@ fun Toolbar(
                     hasDesktopCaption = hasDesktopCaption,
                     isCompactViewport = true,
                     showCompactNavItems = isNarrowCompact,
+                    hasSubFilterRow = hasSubFilterRow,
                 )
             } else if (showExpandedCompactSearch) {
                 ActionTooltip(stringResource(R.string.action_close_search)) {
@@ -258,6 +262,7 @@ fun Toolbar(
                     hasDesktopCaption = hasDesktopCaption,
                     isCompactViewport = true,
                     showCompactNavItems = isNarrowCompact,
+                    hasSubFilterRow = hasSubFilterRow,
                 )
             } else {
                 if (isCompact) {
@@ -350,11 +355,13 @@ fun Toolbar(
                     hasDesktopCaption = hasDesktopCaption,
                     isCompactViewport = isCompact,
                     showCompactNavItems = isNarrowCompact,
+                    hasSubFilterRow = hasSubFilterRow,
                 )
             }
         }
         }
         if (tab.query.isNotBlank()) SearchFilterRow(vm, tab)
+        else if (showRecentsFilterRow) RecentsFilterRow(vm, tab, wide)
         }
         if (tab.loading || tab.searching) {
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp).align(Alignment.BottomStart))
@@ -602,11 +609,52 @@ private fun SearchField(
     }
 }
 
+@androidx.annotation.StringRes
+internal fun SearchScope.labelRes(): Int = when (this) {
+    SearchScope.Folder -> R.string.filter_scope_folder
+    SearchScope.Everywhere -> R.string.filter_scope_everywhere
+}
+
+@androidx.annotation.StringRes
+internal fun SearchCategory.labelRes(): Int = when (this) {
+    SearchCategory.All -> R.string.filter_cat_all
+    SearchCategory.Images -> R.string.filter_cat_images
+    SearchCategory.Videos -> R.string.filter_cat_videos
+    SearchCategory.Audio -> R.string.filter_cat_audio
+    SearchCategory.Docs -> R.string.filter_cat_docs
+    SearchCategory.Archives -> R.string.filter_cat_archives
+    SearchCategory.Code -> R.string.filter_cat_code
+    SearchCategory.Apks -> R.string.filter_cat_apks
+    SearchCategory.Other -> R.string.filter_cat_other
+}
+
+@androidx.annotation.StringRes
+internal fun ModifiedRange.labelRes(): Int = when (this) {
+    ModifiedRange.Any -> R.string.filter_date_any
+    ModifiedRange.Today -> R.string.filter_date_today
+    ModifiedRange.Week -> R.string.filter_date_week
+    ModifiedRange.Month -> R.string.filter_date_month
+    ModifiedRange.Year -> R.string.filter_date_year
+}
+
 /** Chip row under the toolbar while searching: scope, category and modified-date filters. */
 @Composable
 private fun SearchFilterRow(vm: BrowserViewModel, tab: TabState) {
     val cs = MaterialTheme.colorScheme
     val f = tab.searchFilter
+    val focusCoord = LocalFocusCoordinator.current
+    val lastRequester = remember { FocusRequester() }
+    val showClear = f.category != SearchCategory.All || f.modified != ModifiedRange.Any
+    androidx.compose.runtime.SideEffect {
+        focusCoord.activeToolbarLastRequester = lastRequester
+    }
+    androidx.compose.runtime.DisposableEffect(lastRequester) {
+        onDispose {
+            if (focusCoord.activeToolbarLastRequester === lastRequester) {
+                focusCoord.activeToolbarLastRequester = null
+            }
+        }
+    }
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 6.dp).horizontalScroll(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -615,18 +663,28 @@ private fun SearchFilterRow(vm: BrowserViewModel, tab: TabState) {
             FilterChip(
                 selected = f.scope == sc,
                 onClick = { vm.setSearchFilter(f.copy(scope = sc)) },
-                label = { Text(sc.label) },
+                // Material 3's default FilterChip elevation applies 1.dp shadowElevation on hover
+                // even for transparent unselected chips, causing HWUI's opaque-occluder shadow
+                // cutout to draw a white inner rectangle surrounded by gray edges.
+                elevation = null,
+                label = { Text(stringResource(sc.labelRes()), maxLines = 1, softWrap = false) },
                 modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(8.dp)),
             )
         }
         VerticalDivider(Modifier.height(20.dp), color = cs.outlineVariant)
-        ChipMenu(SearchCategory.entries, f.category, { it.label }, active = f.category != SearchCategory.All) { vm.setSearchFilter(f.copy(category = it)) }
-        ChipMenu(ModifiedRange.entries, f.modified, { it.label }, active = f.modified != ModifiedRange.Any) { vm.setSearchFilter(f.copy(modified = it)) }
-        if (f.category != SearchCategory.All || f.modified != ModifiedRange.Any) {
+        ChipMenu(SearchCategory.entries, f.category, { stringResource(it.labelRes()) }, active = f.category != SearchCategory.All) { vm.setSearchFilter(f.copy(category = it)) }
+        ChipMenu(
+            options = ModifiedRange.entries,
+            selected = f.modified,
+            label = { stringResource(it.labelRes()) },
+            active = f.modified != ModifiedRange.Any,
+            focusRequester = if (!showClear) lastRequester else null,
+        ) { vm.setSearchFilter(f.copy(modified = it)) }
+        if (showClear) {
             TextButton(
                 onClick = { vm.setSearchFilter(f.copy(category = SearchCategory.All, modified = ModifiedRange.Any)) },
-                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp)),
-            ) { Text("Clear filters") }
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRequester(lastRequester).focusRing(RoundedCornerShape(20.dp)),
+            ) { Text(stringResource(R.string.action_clear_filters), maxLines = 1, softWrap = false) }
         }
         val n = tab.searchResults?.size
         if (n != null) Text(
@@ -636,16 +694,97 @@ private fun SearchFilterRow(vm: BrowserViewModel, tab: TabState) {
     }
 }
 
+/**
+ * Always-visible filter bar in the Recents view: shows inline one-tap category chips when [wide]
+ * fits the full row, and collapses categories into a single dropdown [ChipMenu] (matching
+ * [SearchFilterRow]) on narrow viewports.
+ */
 @Composable
-private fun <T> ChipMenu(options: List<T>, selected: T, label: (T) -> String, active: Boolean, onPick: (T) -> Unit) {
+private fun RecentsFilterRow(vm: BrowserViewModel, tab: TabState, wide: Dp) {
+    val cs = MaterialTheme.colorScheme
+    val rf = tab.recentsFilter
+    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
+    val collapseCategories = wide < (880f * fontScale).dp
+    val focusCoord = LocalFocusCoordinator.current
+    val lastRequester = remember { FocusRequester() }
+    val showClear = !rf.isDefault
+    androidx.compose.runtime.SideEffect {
+        focusCoord.activeToolbarLastRequester = lastRequester
+    }
+    androidx.compose.runtime.DisposableEffect(lastRequester) {
+        onDispose {
+            if (focusCoord.activeToolbarLastRequester === lastRequester) {
+                focusCoord.activeToolbarLastRequester = null
+            }
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 6.dp).horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (collapseCategories) {
+            ChipMenu(
+                options = RecentsFilter.CATEGORIES,
+                selected = rf.category,
+                label = { stringResource(it.labelRes()) },
+                active = rf.category != SearchCategory.All,
+            ) { vm.setRecentsFilter(rf.copy(category = it), tab.id) }
+        } else {
+            RecentsFilter.CATEGORIES.forEach { cat ->
+                val selected = rf.category == cat
+                FilterChip(
+                    selected = selected,
+                    onClick = {
+                        val nextCat = if (selected && cat != SearchCategory.All) SearchCategory.All else cat
+                        vm.setRecentsFilter(rf.copy(category = nextCat), tab.id)
+                    },
+                    elevation = null,
+                    label = { Text(stringResource(cat.labelRes()), maxLines = 1, softWrap = false) },
+                    leadingIcon = if (selected && cat != SearchCategory.All) {
+                        { Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) }
+                    } else null,
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(8.dp)),
+                )
+            }
+            VerticalDivider(Modifier.height(20.dp), color = cs.outlineVariant)
+        }
+        ChipMenu(
+            options = RecentsFilter.MODIFIED_RANGES,
+            selected = rf.modified,
+            label = { stringResource(it.labelRes()) },
+            active = rf.modified != ModifiedRange.Month,
+            focusRequester = if (!showClear) lastRequester else null,
+        ) { vm.setRecentsFilter(rf.copy(modified = it), tab.id) }
+        if (showClear) {
+            TextButton(
+                onClick = { vm.setRecentsFilter(RecentsFilter(), tab.id) },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRequester(lastRequester).focusRing(RoundedCornerShape(20.dp)),
+            ) { Text(stringResource(R.string.action_clear_filters), maxLines = 1, softWrap = false) }
+        }
+    }
+}
+
+@Composable
+private fun <T> ChipMenu(
+    options: List<T>,
+    selected: T,
+    label: @Composable (T) -> String,
+    active: Boolean,
+    focusRequester: FocusRequester? = null,
+    onPick: (T) -> Unit,
+) {
     var open by remember { mutableStateOf(false) }
     Box {
         FilterChip(
             selected = active,
             onClick = { open = true },
-            label = { Text(label(selected)) },
+            elevation = null,
+            label = { Text(label(selected), maxLines = 1, softWrap = false) },
             trailingIcon = { Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(18.dp)) },
-            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(8.dp)),
+            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .focusRing(RoundedCornerShape(8.dp)),
         )
         DropdownMenu(open, { open = false }) {
             options.forEach { o ->
@@ -739,6 +878,7 @@ private fun CompactSelectionBar(
     selectedEntries: List<FileEntry>,
     actions: SelectionToolbarState,
     wide: Dp,
+    hasSubFilterRow: Boolean = false,
 ) {
     val cs = MaterialTheme.colorScheme
     val colors = IconButtonDefaults.iconButtonColors(
@@ -789,7 +929,7 @@ private fun CompactSelectionBar(
             showCut = showCutInline,
             showCompress = showCompressInline,
         )
-        SelectionMoreButton(vm = vm, s = s, selectedEntries = selectedEntries, colors = colors)
+        SelectionMoreButton(vm = vm, s = s, selectedEntries = selectedEntries, colors = colors, hasSubFilterRow = hasSubFilterRow)
     }
 }
 
@@ -799,6 +939,7 @@ private fun SelectionMoreButton(
     s: AppState,
     selectedEntries: List<FileEntry>,
     colors: IconButtonColors,
+    hasSubFilterRow: Boolean = false,
 ) {
     var open by remember { mutableStateOf(false) }
     var activeItems by remember { mutableStateOf<List<MenuEntry>>(emptyList()) }
@@ -806,8 +947,10 @@ private fun SelectionMoreButton(
     val moreDesc = stringResource(R.string.action_more_options)
     val focusCoord = LocalFocusCoordinator.current
     val moreRequester = remember { FocusRequester() }
+    androidx.compose.runtime.SideEffect {
+        if (!hasSubFilterRow) focusCoord.activeToolbarLastRequester = moreRequester
+    }
     androidx.compose.runtime.DisposableEffect(moreRequester) {
-        focusCoord.activeToolbarLastRequester = moreRequester
         onDispose {
             if (focusCoord.activeToolbarLastRequester === moreRequester) {
                 focusCoord.activeToolbarLastRequester = null
@@ -1012,6 +1155,7 @@ private fun OverflowMenu(
     hasDesktopCaption: Boolean = false,
     isCompactViewport: Boolean = false,
     showCompactNavItems: Boolean = false,
+    hasSubFilterRow: Boolean = false,
 ) {
     val cs = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
@@ -1020,8 +1164,10 @@ private fun OverflowMenu(
     val moreDesc = stringResource(R.string.action_more_options)
     val focusCoord = LocalFocusCoordinator.current
     val moreRequester = remember { FocusRequester() }
+    androidx.compose.runtime.SideEffect {
+        if (!hasSubFilterRow) focusCoord.activeToolbarLastRequester = moreRequester
+    }
     androidx.compose.runtime.DisposableEffect(moreRequester) {
-        focusCoord.activeToolbarLastRequester = moreRequester
         onDispose {
             if (focusCoord.activeToolbarLastRequester === moreRequester) {
                 focusCoord.activeToolbarLastRequester = null

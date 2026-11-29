@@ -4,6 +4,8 @@
 package com.droid.wayfinder.ui
 
 import com.droid.wayfinder.data.FileEntry
+import com.droid.wayfinder.data.FsPath
+import com.droid.wayfinder.data.RecentsFilter
 import com.droid.wayfinder.data.SearchFilter
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.ViewMode
@@ -30,12 +32,19 @@ data class TabState(
     val searchResults: List<FileEntry>? = null,
     val searching: Boolean = false,
     val searchFilter: SearchFilter = SearchFilter(),
+    val recentsFilter: RecentsFilter = RecentsFilter(),
 ) {
     val canGoBack get() = back.isNotEmpty()
     val canGoForward get() = forward.isNotEmpty()
 
-    fun visible(showHidden: Boolean): List<FileEntry> =
-        sortEntries((searchResults ?: entries).filter { showHidden || !it.isHidden }, sortKey, sortAsc)
+    fun visible(showHidden: Boolean, now: Long = System.currentTimeMillis()): List<FileEntry> {
+        val base = when {
+            searchResults != null -> searchResults
+            path == FsPath.RECENTS_ROOT -> entries.filter { recentsFilter.matches(it, now) }
+            else -> entries
+        }
+        return sortEntries(base.filter { showHidden || !it.isHidden }, sortKey, sortAsc)
+    }
 
     fun navigatedTo(newPath: String): TabState =
         if (newPath == path) copy(selection = emptySet(), anchor = null, focused = null, query = "", searchResults = null)
