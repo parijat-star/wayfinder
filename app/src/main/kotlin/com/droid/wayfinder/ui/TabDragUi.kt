@@ -114,6 +114,7 @@ internal data class TabMergePreview(
 internal class TabStripDropController {
     var mergePreview by mutableStateOf<TabMergePreview?>(null)
     var stripContentOriginInRoot by mutableStateOf(Offset.Zero)
+    var stripContentWidthPx by mutableFloatStateOf(0f)
     var stripBottomInRoot by mutableFloatStateOf(0f)
     var tabWidthPx by mutableFloatStateOf(160f)
     var visibleTabCount by mutableIntStateOf(1)
@@ -126,6 +127,8 @@ internal class TabStripDropController {
             tabWidthPx = tabWidthPx,
             visibleTabCount = visibleTabCount,
             isRtl = isRtl,
+            hasPreviewSlot = mergePreview != null,
+            renderedContentWidthPx = stripContentWidthPx,
         )
 
     fun updatePreview(rootX: Float, session: TabDragSession) {
@@ -212,10 +215,11 @@ internal object InProcessTabDragBus {
         onTearToNewWindow: (dropScreenX: Int, dropScreenY: Int) -> Unit,
     ) {
         val hit = targets.values.firstOrNull { it.hits(screenPos, session) }
+        val dropped = hit != null && hit.onDropScreen(screenPos, session)
         targets.values.forEach { it.onExit() }
         hoveredWindowId = null
         activeVisual = null
-        if (hit != null && hit.onDropScreen(screenPos, session)) {
+        if (dropped) {
             return
         }
         if (session.canSpawnStandaloneWindow && TabTransferRegistry.markAwaitingNewWindow(session.sessionId)) {
@@ -525,6 +529,7 @@ internal fun Modifier.tabDragSessionHost(
             tabCount = tabCount,
             isPicker = isPicker,
             isPrimaryWindow = isPrimary,
+            ownerId = currentVm.vmOwnerId,
             onMergeTab = { transferred, insertIndex ->
                 currentVm.adoptTransferredTab(transferred, insertIndex)
             },
@@ -545,10 +550,11 @@ internal fun Modifier.tabDragSessionHost(
             },
         )
         onDispose {
+            val changingConfig = ctx.findActivity()?.isChangingConfigurations == true
             if (currentVm.registeredWindowId == windowId) {
-                currentVm.registeredWindowId = 0
+                currentVm.registeredWindowId = currentVm.vmOwnerId
             }
-            TabTransferRegistry.unregisterWindow(windowId)
+            TabTransferRegistry.unregisterWindow(windowId, promoteSuccessor = !changingConfig)
         }
     }
 
@@ -560,6 +566,7 @@ internal fun Modifier.tabDragSessionHost(
             tabCount = tabCount,
             isPicker = isPicker,
             isPrimaryWindow = isPrimary,
+            ownerId = currentVm.vmOwnerId,
         )
         onDispose { }
     }
@@ -637,13 +644,19 @@ internal fun Modifier.tabDragSessionHost(
             override fun onDrop(event: DragAndDropEvent): Boolean {
                 val de = event.toAndroidDragEvent()
                 val sid = trackedSessionId ?: resolveTabDragSessionId(de)
-                stripController.clearPreview()
                 exitedSourceWindow = false
-                val session = TabTransferRegistry.activeSession(sid) ?: return false
+                val session = TabTransferRegistry.activeSession(sid) ?: run {
+                    stripController.clearPreview()
+                    return false
+                }
 
                 if (session.sourceWindowId != windowId) {
-                    if (currentIsPicker) return false
+                    if (currentIsPicker) {
+                        stripController.clearPreview()
+                        return false
+                    }
                     val slot = stripController.computeInsertionIndex(de.x)
+                    stripController.clearPreview()
                     return TabTransferRegistry.completeMergeIntoWindow(
                         rawSessionId = session.sessionId,
                         targetWindowId = windowId,
@@ -653,10 +666,12 @@ internal fun Modifier.tabDragSessionHost(
 
                 if (!currentIsPicker && isOverSourceStrip(de.y)) {
                     val slot = stripController.computeInsertionIndex(de.x)
+                    stripController.clearPreview()
                     return TabTransferRegistry.reattachInSourceWindow(session.sessionId) {
                         currentVm.moveTabToInsertionSlot(session.sourceTabId, slot)
                     }
                 }
+                stripController.clearPreview()
 
                 bodyDropLocalPos = Offset(de.x, de.y)
                 if (Build.VERSION.SDK_INT >= 35 && session.canSpawnStandaloneWindow) {

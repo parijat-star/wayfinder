@@ -362,6 +362,7 @@ fun TitleBar(
     var stripViewportWidthPx by remember { mutableFloatStateOf(0f) }
     var stripViewportHeightPx by remember { mutableFloatStateOf(0f) }
     var stripContentOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    var stripContentWidthPx by remember { mutableFloatStateOf(0f) }
     var latestTabWidthPx by remember { mutableFloatStateOf(160f) }
 
     val currentVm by rememberUpdatedState(vm)
@@ -372,6 +373,7 @@ fun TitleBar(
         stripController.isRtl = isRtl
         stripController.tabWidthPx = latestTabWidthPx
         stripController.stripContentOriginInRoot = stripContentOriginInRoot
+        stripController.stripContentWidthPx = stripContentWidthPx
     }
 
     val onMergeDropRootX: (Float, TabDragSession) -> Boolean = { rootX, session ->
@@ -490,7 +492,12 @@ fun TitleBar(
                         .fillMaxHeight()
                         .horizontalScroll(scrollState)
                         .onGloballyPositioned { coords ->
-                            stripContentOriginInRoot = coords.positionInRoot()
+                            val pos = coords.positionInRoot()
+                            val w = coords.size.width.toFloat()
+                            stripContentOriginInRoot = pos
+                            stripContentWidthPx = w
+                            stripController.stripContentOriginInRoot = pos
+                            stripController.stripContentWidthPx = w
                         },
                     verticalAlignment = Alignment.Bottom,
                 ) {
@@ -1009,6 +1016,7 @@ private fun TabItem(
                                             snapshot = snap,
                                             canSpawnStandaloneWindow = (stNow.tabs.size > 1 || hasDualPanePartner) && stNow.picker == null,
                                             sourceDisplayId = currentDisplay,
+                                            sourceOwnerId = currentVm.vmOwnerId,
                                             onCommitSource = { currentVm.commitDetachedTab(tab.id) },
                                             onRestoreSource = { currentVm.setDetachedTab(null) },
                                         )

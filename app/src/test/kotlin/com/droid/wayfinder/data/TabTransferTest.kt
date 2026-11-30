@@ -350,4 +350,183 @@ class TabTransferTest {
         TabTransferRegistry.unregisterWindow(101)
         assertNull("Unregistering source window must purge orphaned Active sessions", TabTransferRegistry.activeSession(orphan.sessionId))
     }
+
+    @Test
+    fun round2EdgeCasesRouteTearPickerSelfDeliveryRecreateRtlPreviewAndSlowSpawnWorkCleanly() {
+        assertTrue("UNCLAIMED_TEAR_TIMEOUT_MS should provide >= 5s cold-launch margin", UNCLAIMED_TEAR_TIMEOUT_MS >= 5_000L)
+
+        // 1. RTL mergeInsertionIndex remains slot-stable when MergePreviewTab expands strip content leftward by tabW!
+        val tabW = 200f
+        // 2-tab RTL strip anchored at rightX = 1000f:
+        // Frame 1 (no preview): originX = 600f, width = 400f. Pointer at rootX = 750f -> contentX = 150f -> slot 1.
+        val slotBeforePreview = TabStripDragMath.mergeInsertionIndex(
+            pointerContentX = 750f - 600f,
+            tabWidthPx = tabW,
+            visibleTabCount = 2,
+            isRtl = true,
+            hasPreviewSlot = false,
+            renderedContentWidthPx = 400f,
+        )
+        // Frame 2 (preview rendered): originX shifts left by 200f to 400f, width grows to 600f. Same rootX = 750f -> slot 1!
+        val slotAfterPreview = TabStripDragMath.mergeInsertionIndex(
+            pointerContentX = 750f - 400f,
+            tabWidthPx = tabW,
+            visibleTabCount = 2,
+            isRtl = true,
+            hasPreviewSlot = true,
+            renderedContentWidthPx = 600f,
+        )
+        assertEquals(1, slotBeforePreview)
+        assertEquals("RTL merge insertion slot must not shift by -1 when MergePreviewTab renders", 1, slotAfterPreview)
+
+        // 2. Slow cold freeform window launch (> UNCLAIMED_TEAR_TIMEOUT_MS, <= TAB_TRANSFER_SESSION_TTL_MS):
+        // expireUnclaimedNewWindow visually restores the source tab once, yet late claimForNewWindow still adopts & commits!
+        var slowCommitted = 0
+        var slowRestored = 0
+        val slowSnap = TransferredTab(path = "/storage/emulated/0/Documents")
+        val slowSession = TabTransferRegistry.createDirectNewWindowSession(
+            snapshot = slowSnap,
+            sourceWindowId = 10,
+            sourceOwnerId = 9010,
+            sourceTabId = 42L,
+            nowMs = 1_000L,
+            onCommitSource = { slowCommitted++ },
+            onRestoreSource = { slowRestored++ },
+        )
+        assertTrue(TabTransferRegistry.expireUnclaimedNewWindow(slowSession.sessionId))
+        assertFalse("Second watchdog invocation must be a no-op", TabTransferRegistry.expireUnclaimedNewWindow(slowSession.sessionId))
+        assertEquals(1, slowRestored)
+        assertEquals(0, slowCommitted)
+        val lateClaimed = TabTransferRegistry.claimForNewWindow(
+            rawSessionId = slowSession.sessionId,
+            rawLaunchSecret = slowSession.launchSecret,
+            nowMs = 1_000L + UNCLAIMED_TEAR_TIMEOUT_MS + 1_500L,
+        )
+        assertEquals(slowSnap, lateClaimed)
+        assertEquals("Late freeform window claim within TTL must commit source removal", 1, slowCommitted)
+        assertEquals(1, slowRestored)
+
+        // 3. routeTearToExistingWindow protects picker windows & 1-tab self-delivery from data loss!
+        var pickerTestCommitted = 0
+        var pickerTestRestored = 0
+        var pickerAdopted = 0
+        val pickerSess = TabTransferRegistry.createDirectNewWindowSession(
+            snapshot = slowSnap,
+            sourceWindowId = 50,
+            sourceOwnerId = 9050,
+            sourceTabId = 1L,
+            nowMs = 2_000L,
+            onCommitSource = { pickerTestCommitted++ },
+            onRestoreSource = { pickerTestRestored++ },
+        )
+        // Forged secret must be ignored without cancelling or restoring.
+        assertFalse(
+            TabTransferRegistry.routeTearToExistingWindow(
+                rawSessionId = pickerSess.sessionId,
+                rawLaunchSecret = "00000000000000000000000000000000",
+                targetWindowId = 99,
+                targetIsPicker = true,
+                nowMs = 2_100L,
+                onAdopt = { pickerAdopted++; true },
+            ),
+        )
+        assertEquals(0, pickerTestRestored)
+        // Genuine secret routed to a picker window restores source tab immediately without committing!
+        assertTrue(
+            TabTransferRegistry.routeTearToExistingWindow(
+                rawSessionId = pickerSess.sessionId,
+                rawLaunchSecret = pickerSess.launchSecret,
+                targetWindowId = 99,
+                targetIsPicker = true,
+                nowMs = 2_200L,
+                onAdopt = { pickerAdopted++; false },
+            ),
+        )
+        assertEquals(0, pickerAdopted)
+        assertEquals(0, pickerTestCommitted)
+        assertEquals(1, pickerTestRestored)
+
+        // Self-delivery back to originating 1-tab source window cancels & restores in-place!
+        var selfCommitted = 0
+        var selfRestored = 0
+        val selfSess = TabTransferRegistry.createDirectNewWindowSession(
+            snapshot = slowSnap,
+            sourceWindowId = 77,
+            sourceOwnerId = 9077,
+            sourceTabId = 1L,
+            nowMs = 3_000L,
+            onCommitSource = { selfCommitted++ },
+            onRestoreSource = { selfRestored++ },
+        )
+        assertTrue(
+            TabTransferRegistry.routeTearToExistingWindow(
+                rawSessionId = selfSess.sessionId,
+                rawLaunchSecret = selfSess.launchSecret,
+                targetWindowId = 77,
+                targetOwnerId = 9077,
+                targetIsPicker = false,
+                nowMs = 3_100L,
+                onAdopt = { error("Self-delivery must not call onAdopt") },
+            ),
+        )
+        assertEquals(0, selfCommitted)
+        assertEquals(1, selfRestored)
+
+        // 4. Transient Activity recreation (promoteSuccessor = false + same ownerId) never promotes secondary or demotes primary!
+        var secPromoted = 0
+        var priDemoted = 0
+        TabTransferRegistry.registerWindow(
+            windowId = 1001,
+            displayId = 0,
+            title = "Primary",
+            tabCount = 2,
+            isPicker = false,
+            isPrimaryWindow = true,
+            ownerId = 5001,
+            onMergeTab = { _, _ -> true },
+            onDemoteToSecondary = { priDemoted++ },
+        )
+        TabTransferRegistry.registerWindow(
+            windowId = 2001,
+            displayId = 0,
+            title = "Secondary",
+            tabCount = 1,
+            isPicker = false,
+            isPrimaryWindow = false,
+            ownerId = 5002,
+            onMergeTab = { _, _ -> true },
+            onPromoteToPrimary = { secPromoted++ },
+        )
+        // Order A: old Activity unregisters with promoteSuccessor = false, then recreated Activity registers with same ownerId.
+        TabTransferRegistry.unregisterWindow(1001, promoteSuccessor = false)
+        assertEquals("Config change must NOT promote secondary window", 0, secPromoted)
+        TabTransferRegistry.registerWindow(
+            windowId = 1002,
+            displayId = 0,
+            title = "Primary",
+            tabCount = 2,
+            isPicker = false,
+            isPrimaryWindow = true,
+            ownerId = 5001,
+            onMergeTab = { _, _ -> true },
+            onDemoteToSecondary = { priDemoted++ },
+        )
+        assertEquals("Recreated primary window must NOT be demoted", 0, priDemoted)
+
+        // Order B: recreated Activity registers BEFORE old Activity's onDispose runs!
+        TabTransferRegistry.registerWindow(
+            windowId = 1003,
+            displayId = 0,
+            title = "Primary",
+            tabCount = 2,
+            isPicker = false,
+            isPrimaryWindow = true,
+            ownerId = 5001,
+            onMergeTab = { _, _ -> true },
+            onDemoteToSecondary = { priDemoted++ },
+        )
+        TabTransferRegistry.unregisterWindow(1002, promoteSuccessor = false)
+        assertEquals(0, priDemoted)
+        assertEquals(0, secPromoted)
+    }
 }

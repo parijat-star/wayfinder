@@ -560,7 +560,7 @@ fun AppRoot(vm: BrowserViewModel) {
             when {
                 k == Key.T && !shift -> { vm.newTab(); return true }
                 k == Key.T && shift -> { vm.reopenClosedTab(); return true }
-                k == Key.W -> { vm.closeTab(st.activeId); return true }
+                k == Key.W -> { vm.closeTab(st.active.id); return true }
                 k == Key.Tab -> { vm.cycleTab(if (shift) -1 else 1); return true }
                 k == Key.PageDown && shift -> { vm.moveTabBy(st.activeId, if (isRtl) -1 else 1); return true }
                 k == Key.PageUp && shift -> { vm.moveTabBy(st.activeId, if (isRtl) 1 else -1); return true }

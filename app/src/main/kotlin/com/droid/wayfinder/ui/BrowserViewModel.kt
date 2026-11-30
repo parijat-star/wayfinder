@@ -130,7 +130,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private val startPath: String? = (handle.get<Any>(EXTRA_PATH) as? String)?.takeIf { it.isNotBlank() && !it.contains('\u0000') }
     private val initialTearSessionId: String? = (handle.get<Any>(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID) as? String)
     private val initialTearLaunchSecret: String? = (handle.get<Any>(com.droid.wayfinder.data.EXTRA_TEAR_LAUNCH_SECRET) as? String)
-    internal var registeredWindowId: Int = 0
+    internal val vmOwnerId: Int = System.identityHashCode(this)
+    internal var registeredWindowId: Int = vmOwnerId
     private val picker: PickerRequest? = if (handle.get<Any>(EXTRA_PICKER) as? Boolean == true) {
         val rawMode = handle.get<Any>(EXTRA_PICKER_MODE) as? String
         val mode = runCatching { com.droid.wayfinder.data.PickerMode.valueOf(rawMode.orEmpty()) }
@@ -1438,6 +1439,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (inStrip) setDetachedTab(id)
         val session = com.droid.wayfinder.data.TabTransferRegistry.createDirectNewWindowSession(
             snapshot = snap,
+            sourceWindowId = registeredWindowId,
+            sourceOwnerId = vmOwnerId,
+            sourceTabId = id,
             onCommitSource = { commitDetachedTab(id) },
             onRestoreSource = { if (inStrip) setDetachedTab(null) },
         )

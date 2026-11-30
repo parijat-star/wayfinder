@@ -888,4 +888,185 @@ class TabTearingAndMovingUiTest {
         assertEquals(listOf(rtl1.path), mergedViaKeyboardSubmenu)
         assertEquals(listOf(rtl0.path, rtl2.path), hRtl.s.tabs.map { it.path })
     }
+
+    @Test
+    fun round2PickerSelfDeliveryRecreateRtlMergeSlotAndDualPaneCtrlWWorkCleanly() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        ConnectedDisplays.overrideForTest = {
+            listOf(
+                DisplayTarget(Display.DEFAULT_DISPLAY, "Built-in", 2560, 1600, 2.0f, isDefault = true),
+                DisplayTarget(2, "External", 1920, 1080, 1.0f, isDefault = false),
+            )
+        }
+
+        // 1a. Picker window receiving onNewIntent NEVER drops the source tab!
+        val hMulti = newHarness(mapOf(BrowserViewModel.EXTRA_NEW_WINDOW to true))
+        val pKeep = hMulti.dir("KeepOnPickerCap")
+        val pTear = hMulti.dir("TearOnPickerCap")
+        hMulti.navigate(pKeep.path)
+        hMulti.vm.newTab(pTear.path, activate = true)
+        idle(hMulti)
+
+        val hPicker = newHarness(mapOf(BrowserViewModel.EXTRA_PICKER to true))
+        idle(hPicker)
+
+        hMulti.events.clear()
+        assertTrue(hMulti.vm.moveTabToNewWindow(hMulti.s.activeId))
+        val pickerTearEv = hMulti.events.filterIsInstance<UiEvent.LaunchTransferredTabWindow>().single()
+        assertEquals(1, hMulti.s.visibleTabs.size)
+
+        val pickerCapIntent = buildTransferredTabWindowIntent(ctx, pickerTearEv.sessionId, pickerTearEv.launchSecret)
+        assertTrue(MainActivity.routeNewIntent(ctx, pickerCapIntent, hPicker.vm))
+        idle(hMulti, hPicker)
+        assertNull("Source tab must be restored immediately when onNewIntent hits a picker window", hMulti.s.detachedTabId)
+        assertEquals(listOf(pKeep.path, pTear.path), hMulti.s.tabs.map { it.path })
+
+        // 1b. 1-tab source window self-delivery on moveTabToDisplay restores tab in-place WITHOUT emitting Finish!
+        val hSingle = newHarness(mapOf(BrowserViewModel.EXTRA_NEW_WINDOW to true))
+        val dSolo = hSingle.dir("SoloDisplayTab")
+        hSingle.navigate(dSolo.path)
+        idle(hSingle)
+
+        hSingle.events.clear()
+        assertTrue(hSingle.vm.moveTabToDisplay(hSingle.s.activeId, targetDisplayId = 2))
+        val selfTearEv = hSingle.events.filterIsInstance<UiEvent.LaunchTransferredTabWindow>().single()
+        val selfIntent = buildTransferredTabWindowIntent(ctx, selfTearEv.sessionId, selfTearEv.launchSecret)
+        assertTrue(MainActivity.routeNewIntent(ctx, selfIntent, hSingle.vm))
+        idle(hSingle)
+        assertFalse("Self-delivery on 1-tab window must NEVER finish the window", hSingle.events.any { it is UiEvent.Finish })
+        assertNull(hSingle.s.detachedTabId)
+        assertEquals(listOf(dSolo.path), hSingle.s.tabs.map { it.path })
+
+        // 2. Dual-pane Ctrl+W closes the active right pane rather than the unfocused left tab, AND
+        //    RTL cross-window merge preview + drop stays locked at slot 1 without shifting when MergePreviewTab renders!
+        val hRtlHost = newHarness()
+        val dRtlA = hRtlHost.dir("RtlAlpha")
+        val dRtlB = hRtlHost.dir("RtlBeta")
+        val dDualRight = hRtlHost.dir("RtlRightPane")
+        hRtlHost.file("RtlRightPane/right_doc.txt", "abc")
+        hRtlHost.navigate(dRtlA.path)
+        hRtlHost.vm.newTab(dRtlB.path, activate = false)
+        hRtlHost.vm.toggleDualPane()
+        hRtlHost.vm.activatePane(right = true)
+        hRtlHost.navigate(dDualRight.path)
+        idle(hRtlHost)
+        assertTrue(hRtlHost.s.dualPane && hRtlHost.s.rightActive)
+
+        val hSec = newHarness(
+            mapOf(
+                BrowserViewModel.EXTRA_NEW_WINDOW to true,
+                BrowserViewModel.EXTRA_PATH to dSolo.path,
+            ),
+        )
+        val dRtlIncoming = hSec.dir("RtlIncoming")
+        hSec.vm.newTab(dRtlIncoming.path, activate = true)
+        idle(hSec)
+
+        var hostView: View? = null
+        val mountRtlHost = androidx.compose.runtime.mutableStateOf(true)
+        val mountSec = androidx.compose.runtime.mutableStateOf(false)
+        rule.setContent {
+            hostView = LocalView.current
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                WayfinderTheme(false) {
+                    Row(Modifier.fillMaxSize()) {
+                        if (mountRtlHost.value) {
+                            Box(Modifier.weight(1f).fillMaxHeight()) { AppRoot(hRtlHost.vm) }
+                        }
+                        if (mountSec.value) {
+                            Box(Modifier.weight(1f).fillMaxHeight()) { AppRoot(hSec.vm) }
+                        }
+                    }
+                }
+            }
+        }
+        idle(hRtlHost)
+
+        // Focus the right dual-pane item and press Ctrl+W -> must close right pane and keep both RtlAlpha & RtlBeta!
+        rule.onNodeWithText("right_doc.txt").performClick()
+        idle(hRtlHost)
+        assertTrue(hRtlHost.s.rightActive)
+        rule.onNodeWithText("right_doc.txt").performKeyInput {
+            withKeyDown(Key.CtrlLeft) {
+                pressKey(Key.W)
+            }
+        }
+        idle(hRtlHost)
+        assertFalse(
+            "Ctrl+W with rightActive must close dual-pane right pane (rightActive=${hRtlHost.s.rightActive}, tabs=${hRtlHost.s.tabs.map { it.path }})",
+            hRtlHost.s.dualPane,
+        )
+        assertEquals(listOf(dRtlA.path, dRtlB.path), hRtlHost.s.tabs.map { it.path })
+
+        mountSec.value = true
+        idle(hRtlHost, hSec)
+
+        // Simulate Activity configuration recreation on Primary hRtlHost while Secondary hSec stays mounted:
+        rule.activity.let { act ->
+            val f = android.app.Activity::class.java.getDeclaredField("mChangingConfigurations")
+            f.isAccessible = true
+            f.setBoolean(act, true)
+            mountRtlHost.value = false
+            rule.waitForIdle()
+            assertFalse("Secondary window must NOT promote to primary during config change", !hSec.s.secondaryWindow)
+            assertEquals(listOf(dRtlA.path, dRtlB.path), Settings(hRtlHost.app).tabs)
+            f.setBoolean(act, false)
+            mountRtlHost.value = true
+            rule.waitForIdle()
+        }
+        idle(hRtlHost, hSec)
+        assertFalse("Recreated primary window must remain primary", hRtlHost.s.secondaryWindow)
+        assertTrue("Secondary window must remain secondary", hSec.s.secondaryWindow)
+        assertEquals(listOf(dRtlA.path, dRtlB.path), Settings(hRtlHost.app).tabs)
+
+        // Test RTL cross-window merge slot stability across multiple ACTION_DRAG_LOCATION frames + ACTION_DROP:
+        // In RTL, RtlAlpha (index 0) is to the RIGHT of RtlBeta (index 1). Boundary between them targets slot 1!
+        val alphaBounds = rule.onAllNodes(hasText("RtlAlpha"))[0].fetchSemanticsNode().boundsInRoot
+        val betaBounds = rule.onAllNodes(hasText("RtlBeta"))[0].fetchSemanticsNode().boundsInRoot
+        assertTrue("In RTL, index 0 (${alphaBounds.left}) must sit right of index 1 (${betaBounds.left})", alphaBounds.left > betaBounds.left)
+        val boundaryX = (betaBounds.right + alphaBounds.left) * 0.5f
+
+        val incId = hSec.s.tabs.first { it.path == dRtlIncoming.path }.id
+        val incSnap = hSec.vm.snapshotTabForTransfer(incId, willDrainWindow = false)!!
+        hSec.vm.setDetachedTab(incId)
+        val rtlDragSession = TabTransferRegistry.startDragSession(
+            sourceWindowId = 999_777,
+            sourceTabId = incId,
+            tabTitle = "RtlIncoming",
+            snapshot = incSnap,
+            canSpawnStandaloneWindow = true,
+            sourceDisplayId = Display.DEFAULT_DISPLAY,
+            onCommitSource = { hSec.vm.commitDetachedTab(incId) },
+            onRestoreSource = { hSec.vm.setDetachedTab(null) },
+        )
+        val desc = buildTabClipDescription(rtlDragSession.sessionId)
+        val clip = ClipData(desc, ClipData.Item(null as CharSequence?))
+        val view = hostView!!
+
+        // Frame 1: ACTION_DRAG_STARTED + first ACTION_DRAG_LOCATION spawns MergePreviewTab
+        rule.runOnUiThread {
+            assertTrue(view.dispatchDragEvent(obtainCrossActivityDragEvent(DragEvent.ACTION_DRAG_STARTED, 0f, 0f, desc, null)))
+            view.dispatchDragEvent(obtainCrossActivityDragEvent(DragEvent.ACTION_DRAG_LOCATION, boundaryX, 200f, desc, null))
+        }
+        rule.waitForIdle()
+        assertTrue(rule.onAllNodesWithTag(MERGE_PREVIEW_TAB_TAG).fetchSemanticsNodes().isNotEmpty())
+
+        // Frame 2: Second ACTION_DRAG_LOCATION at the EXACT SAME boundaryX AFTER MergePreviewTab expanded Row leftward + ACTION_DROP!
+        var rtlDropped = false
+        rule.runOnUiThread {
+            view.dispatchDragEvent(obtainCrossActivityDragEvent(DragEvent.ACTION_DRAG_LOCATION, boundaryX, 200f, desc, null))
+        }
+        rule.waitForIdle()
+        rule.runOnUiThread {
+            rtlDropped = view.dispatchDragEvent(obtainCrossActivityDragEvent(DragEvent.ACTION_DROP, boundaryX, 200f, desc, clip))
+            view.dispatchDragEvent(obtainCrossActivityDragEvent(DragEvent.ACTION_DRAG_ENDED, 0f, 0f, null, null, result = rtlDropped))
+        }
+        idle(hRtlHost, hSec)
+        assertTrue(rtlDropped)
+        assertEquals(
+            "RTL cross-window merge at slot 1 boundary must insert between RtlAlpha and RtlBeta without shifting to slot 0",
+            listOf(dRtlA.path, dRtlIncoming.path, dRtlB.path),
+            hRtlHost.s.tabs.map { it.path },
+        )
+    }
 }

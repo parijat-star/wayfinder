@@ -26,7 +26,7 @@ const val MIME_WAYFINDER_TAB = "application/vnd.com.droid.wayfinder.tab"
 const val EXTRA_TEAR_SESSION_ID = "com.droid.wayfinder.extra.TEAR_SESSION_ID"
 const val EXTRA_TEAR_LAUNCH_SECRET = "com.droid.wayfinder.extra.TEAR_LAUNCH_SECRET"
 const val TAB_TRANSFER_SESSION_TTL_MS = 15_000L
-const val UNCLAIMED_TEAR_TIMEOUT_MS = 2_500L
+const val UNCLAIMED_TEAR_TIMEOUT_MS = 6_000L
 
 /** Connected logical display eligible to host an independent Wayfinder window. */
 data class DisplayTarget(
@@ -165,15 +165,26 @@ object TabStripDragMath {
 
     /**
      * Computes the insertion slot (`0..visibleTabCount`) when hovering a detached tab over a window's tab strip.
+     *
+     * In [isRtl], rendering a live preview tab inside a right-aligned strip expands the content `Row` leftward by
+     * one tab width; passing [renderedContentWidthPx] (or [hasPreviewSlot]) keeps the RTL strip's right-edge origin
+     * invariant so the preview never jumps by one slot after appearing.
      */
     fun mergeInsertionIndex(
         pointerContentX: Float,
         tabWidthPx: Float,
         visibleTabCount: Int,
         isRtl: Boolean,
+        hasPreviewSlot: Boolean = false,
+        renderedContentWidthPx: Float = Float.NaN,
     ): Int {
         if (visibleTabCount <= 0 || !tabWidthPx.isFinite() || tabWidthPx <= 0f || !pointerContentX.isFinite()) return 0
-        val totalW = visibleTabCount * tabWidthPx
+        val fallbackSlots = if (isRtl && hasPreviewSlot) visibleTabCount + 1 else visibleTabCount
+        val totalW = if (renderedContentWidthPx.isFinite() && renderedContentWidthPx > 0f) {
+            renderedContentWidthPx
+        } else {
+            fallbackSlots * tabWidthPx
+        }
         if (!totalW.isFinite() || totalW <= 0f) return 0
         val effectiveX = if (isRtl) (totalW - pointerContentX) else pointerContentX
         val raw = (effectiveX / tabWidthPx) + 0.5f
@@ -317,6 +328,7 @@ class TabDragSession internal constructor(
     val sessionId: String,
     val launchSecret: String,
     val sourceWindowId: Int,
+    val sourceOwnerId: Int,
     val sourceTabId: Long,
     val tabTitle: String,
     val snapshot: TransferredTab,
@@ -336,6 +348,7 @@ class TabDragSession internal constructor(
 
     internal var status: Status = Status.Active
     internal var sourceCommitted: Boolean = false
+    internal var sourceRestoredAfterTimeout: Boolean = false
     internal var awaitingSinceMs: Long = 0L
 }
 
@@ -346,6 +359,7 @@ class TabDragSession internal constructor(
 object TabTransferRegistry {
     private class RegisteredWindow(
         val windowId: Int,
+        var ownerId: Int,
         var displayId: Int,
         var title: String,
         var tabCount: Int,
@@ -428,7 +442,7 @@ object TabTransferRegistry {
             if (nowMs - refMs > TAB_TRANSFER_SESSION_TTL_MS) {
                 s.status = TabDragSession.Status.Cancelled
                 it.remove()
-                if (!s.sourceCommitted) {
+                if (!s.sourceCommitted && !s.sourceRestoredAfterTimeout) {
                     restoresOut += s.onRestoreSource
                 }
             }
@@ -445,19 +459,23 @@ object TabTransferRegistry {
         }
     }
 
-    /** Restores the source tab if an [TabDragSession.Status.AwaitingNewWindow] session went unclaimed. */
+    /**
+     * Visually un-hides the source tab if an [TabDragSession.Status.AwaitingNewWindow] session has not been claimed
+     * within [UNCLAIMED_TEAR_TIMEOUT_MS] (e.g. swallowed by an external drop target), while keeping the session
+     * claimable until [TAB_TRANSFER_SESSION_TTL_MS] so slow cold freeform window creation still adopts the tab.
+     */
     fun expireUnclaimedNewWindow(rawSessionId: String?): Boolean {
         val restore = synchronized(this) {
             val id = sanitizeSessionId(rawSessionId) ?: return false
             val s = sessions[id] ?: return false
             if (s.status != TabDragSession.Status.AwaitingNewWindow) return false
-            s.status = TabDragSession.Status.Cancelled
-            sessions.remove(id)
+            if (s.sourceCommitted || s.sourceRestoredAfterTimeout) return false
+            s.sourceRestoredAfterTimeout = true
             bumpLocked()
-            if (!s.sourceCommitted) s.onRestoreSource else null
+            s.onRestoreSource
         }
-        restore?.invoke()
-        return restore != null
+        restore.invoke()
+        return true
     }
 
     fun registerWindow(
@@ -467,6 +485,7 @@ object TabTransferRegistry {
         tabCount: Int,
         isPicker: Boolean,
         isPrimaryWindow: Boolean,
+        ownerId: Int = windowId,
         onMergeTab: (TransferredTab, Int?) -> Boolean,
         onBringToFront: () -> Unit = {},
         onPromoteToPrimary: () -> Unit = {},
@@ -476,8 +495,23 @@ object TabTransferRegistry {
         synchronized(this) {
             val existing = windows[windowId]
             val seq = existing?.lastFocusedSeq ?: ++focusClock
+            // Evict any stale registration belonging to the same surviving BrowserViewModel (e.g. during Activity.recreate()).
+            if (ownerId != 0) {
+                val staleIt = windows.entries.iterator()
+                while (staleIt.hasNext()) {
+                    val entry = staleIt.next().value
+                    if (entry.windowId != windowId && entry.ownerId == ownerId) {
+                        staleIt.remove()
+                    }
+                }
+            }
             val otherPrimaryExists = !isPicker && isPrimaryWindow &&
-                windows.values.any { it.windowId != windowId && !it.isPicker && it.isPrimaryWindow }
+                windows.values.any {
+                    it.windowId != windowId &&
+                        (ownerId == 0 || it.ownerId != ownerId) &&
+                        !it.isPicker &&
+                        it.isPrimaryWindow
+                }
             val effectivePrimary = if (otherPrimaryExists) {
                 demoteSelf = true
                 false
@@ -486,6 +520,7 @@ object TabTransferRegistry {
             }
             windows[windowId] = RegisteredWindow(
                 windowId = windowId,
+                ownerId = ownerId,
                 displayId = displayId,
                 title = title,
                 tabCount = tabCount,
@@ -511,12 +546,19 @@ object TabTransferRegistry {
         tabCount: Int,
         isPicker: Boolean,
         isPrimaryWindow: Boolean,
+        ownerId: Int = windowId,
     ) {
         var demoteCb: (() -> Unit)? = null
         synchronized(this) {
             val w = windows[windowId] ?: return
+            w.ownerId = ownerId
             val otherPrimaryExists = !isPicker && isPrimaryWindow &&
-                windows.values.any { it.windowId != windowId && !it.isPicker && it.isPrimaryWindow }
+                windows.values.any {
+                    it.windowId != windowId &&
+                        (ownerId == 0 || it.ownerId != ownerId) &&
+                        !it.isPicker &&
+                        it.isPrimaryWindow
+                }
             val effectivePrimary = if (otherPrimaryExists) {
                 demoteCb = w.onDemoteToSecondary
                 false
@@ -595,7 +637,7 @@ object TabTransferRegistry {
         bumpLocked()
     }
 
-    fun unregisterWindow(windowId: Int) {
+    fun unregisterWindow(windowId: Int, promoteSuccessor: Boolean = true) {
         var promoteCallback: (() -> Unit)? = null
         synchronized(this) {
             val removed = windows.remove(windowId)
@@ -606,14 +648,18 @@ object TabTransferRegistry {
                     if (s.status == TabDragSession.Status.Active) {
                         s.status = TabDragSession.Status.Cancelled
                         it.remove()
-                    } else {
-                        // Detach callbacks to the destroyed window while allowing in-flight tear claims to succeed.
+                    } else if (promoteSuccessor) {
+                        // Detach callbacks to a permanently destroyed window while allowing in-flight tear claims to succeed.
+                        // When promoteSuccessor is false (transient Activity configuration recreation), BrowserViewModel survives.
                         s.onCommitSource = {}
                         s.onRestoreSource = {}
                     }
                 }
             }
-            if (removed?.isPrimaryWindow == true && windows.values.none { !it.isPicker && it.isPrimaryWindow }) {
+            if (promoteSuccessor &&
+                removed?.isPrimaryWindow == true &&
+                windows.values.none { !it.isPicker && it.isPrimaryWindow }
+            ) {
                 val successor = windows.values
                     .filter { !it.isPicker }
                     .maxByOrNull { it.lastFocusedSeq }
@@ -664,6 +710,7 @@ object TabTransferRegistry {
         snapshot: TransferredTab,
         canSpawnStandaloneWindow: Boolean,
         sourceDisplayId: Int,
+        sourceOwnerId: Int = sourceWindowId,
         nowMs: Long = System.currentTimeMillis(),
         onCommitSource: () -> Unit,
         onRestoreSource: () -> Unit,
@@ -675,6 +722,7 @@ object TabTransferRegistry {
                 sessionId = newRandomHex128(),
                 launchSecret = newRandomHex128(),
                 sourceWindowId = sourceWindowId,
+                sourceOwnerId = sourceOwnerId,
                 sourceTabId = sourceTabId,
                 tabTitle = tabTitle,
                 snapshot = snapshot,
@@ -799,6 +847,9 @@ object TabTransferRegistry {
     /** Creates an awaiting-new-window session for menu/shortcut actions ("Move tab to new window" / "Move to display"). */
     fun createDirectNewWindowSession(
         snapshot: TransferredTab,
+        sourceWindowId: Int = 0,
+        sourceOwnerId: Int = sourceWindowId,
+        sourceTabId: Long = -1L,
         nowMs: Long = System.currentTimeMillis(),
         onCommitSource: () -> Unit = {},
         onRestoreSource: () -> Unit = {},
@@ -811,8 +862,9 @@ object TabTransferRegistry {
             val s = TabDragSession(
                 sessionId = id,
                 launchSecret = secret,
-                sourceWindowId = 0,
-                sourceTabId = -1L,
+                sourceWindowId = sourceWindowId,
+                sourceOwnerId = sourceOwnerId,
+                sourceTabId = sourceTabId,
                 tabTitle = FsPath.name(snapshot.path),
                 snapshot = snapshot,
                 canSpawnStandaloneWindow = true,
@@ -834,7 +886,7 @@ object TabTransferRegistry {
     }
 
     /**
-     * Atomically claims a [TransferredTab] once for a newly launched [MainActivity] (or `onNewIntent`) after
+     * Atomically claims a [TransferredTab] once for a newly launched [MainActivity] after
      * constant-time verification of [rawLaunchSecret], committing tab removal in the source window.
      */
     fun claimForNewWindow(
@@ -869,21 +921,99 @@ object TabTransferRegistry {
         return snapshot
     }
 
+    /**
+     * Routes a tear launch intent delivered to an already-running [MainActivity] via `onNewIntent`
+     * (e.g. when Android hits its multi-instance window cap):
+     *  - Rejects invalid session IDs or forged [rawLaunchSecret]s in constant time without mutating state.
+     *  - If [targetIsPicker] is true or [targetWindowId]/[targetOwnerId] matches the originating window
+     *    (self-delivery back to the source window), cancels the session and restores the source tab in-place
+     *    so picker windows never drop tabs and 1-tab source windows never emit `UiEvent.Finish`.
+     *  - Otherwise runs [onAdopt] first and commits removal from the source window only after [onAdopt] succeeds.
+     */
+    fun routeTearToExistingWindow(
+        rawSessionId: String?,
+        rawLaunchSecret: String?,
+        targetWindowId: Int,
+        targetOwnerId: Int = targetWindowId,
+        targetIsPicker: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+        onAdopt: (TransferredTab) -> Boolean,
+    ): Boolean {
+        val expiredRestores = ArrayList<() -> Unit>()
+        var restoreSelfOrPicker: (() -> Unit)? = null
+        var claimPair: Pair<TabDragSession, Boolean>? = null
+
+        synchronized(this) {
+            pruneExpiredLocked(nowMs, expiredRestores)
+            val id = sanitizeSessionId(rawSessionId) ?: return@synchronized
+            val s = sessions[id] ?: return@synchronized
+            if (!isMatchingSecret(rawLaunchSecret, s.launchSecret)) return@synchronized
+            if (s.status != TabDragSession.Status.AwaitingNewWindow && s.status != TabDragSession.Status.Active) {
+                return@synchronized
+            }
+            val selfDelivery = (targetWindowId != 0 && s.sourceWindowId == targetWindowId) ||
+                (targetOwnerId != 0 && s.sourceOwnerId == targetOwnerId)
+            if (targetIsPicker || selfDelivery) {
+                s.status = TabDragSession.Status.Cancelled
+                sessions.remove(id)
+                bumpLocked()
+                restoreSelfOrPicker = if (!s.sourceCommitted && !s.sourceRestoredAfterTimeout) {
+                    s.onRestoreSource
+                } else {
+                    {}
+                }
+                return@synchronized
+            }
+            if (s.status == TabDragSession.Status.Active && !s.canSpawnStandaloneWindow) {
+                return@synchronized
+            }
+            s.status = TabDragSession.Status.ClaimedByNewWindow
+            val needsCommit = !s.sourceCommitted
+            s.sourceCommitted = true
+            sessions.remove(id)
+            bumpLocked()
+            claimPair = s to needsCommit
+        }
+
+        expiredRestores.forEach { it.invoke() }
+
+        val immediateRestore = restoreSelfOrPicker
+        if (immediateRestore != null) {
+            immediateRestore.invoke()
+            return true
+        }
+
+        val (session, needsCommit) = claimPair ?: return false
+        val adopted = onAdopt(session.snapshot)
+        if (!adopted) {
+            if (!session.sourceRestoredAfterTimeout) {
+                session.onRestoreSource()
+            }
+            return false
+        }
+        if (needsCommit) {
+            session.onCommitSource()
+        }
+        return true
+    }
+
     /** Cancels an active or unclaimed awaiting-new-window session, restoring the tab to its source window. */
     fun cancelSession(rawSessionId: String?): Boolean {
+        var didCancel = false
         val restore = synchronized(this) {
             val id = sanitizeSessionId(rawSessionId) ?: return false
             val s = sessions[id] ?: return false
             if (s.status != TabDragSession.Status.Active && s.status != TabDragSession.Status.AwaitingNewWindow) {
                 return false
             }
+            didCancel = true
             s.status = TabDragSession.Status.Cancelled
             sessions.remove(id)
             bumpLocked()
-            if (!s.sourceCommitted) s.onRestoreSource else null
+            if (!s.sourceCommitted && !s.sourceRestoredAfterTimeout) s.onRestoreSource else null
         }
         restore?.invoke()
-        return restore != null
+        return didCancel
     }
 
     fun cancelDragSession(rawSessionId: String?): Boolean = cancelSession(rawSessionId)
