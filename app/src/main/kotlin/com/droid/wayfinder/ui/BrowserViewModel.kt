@@ -205,6 +205,10 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         // Downloaded network files / extracted archive entries may be sensitive: don't keep them around forever.
         viewModelScope.launch(Dispatchers.IO) { cleanCaches() }
         syncPersistedSafMounts()
+        if (openStartInNewTab || (startPath != null && !secondaryWindow && picker == null)) {
+            handle.remove<Any>(EXTRA_OPEN_IN_NEW_TAB)
+            handle.remove<Any>(EXTRA_PATH)
+        }
         val roots = loadRoots()
         val pins = settings.pins ?: defaultPins(roots)
         val savedTabs = settings.tabs.filter {

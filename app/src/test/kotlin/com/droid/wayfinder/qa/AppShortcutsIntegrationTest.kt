@@ -57,6 +57,7 @@ class AppShortcutsIntegrationTest {
         MainActivity.hasAccessOverride = { true }
         val app = ApplicationProvider.getApplicationContext<Application>()
         ShortcutManagerCompat.removeAllDynamicShortcuts(app)
+        AppShortcutSync.clearCachedStateForTests()
     }
 
     @After
@@ -454,6 +455,209 @@ class AppShortcutsIntegrationTest {
             val l2 = min(fg.luminance(), bg.luminance())
             val ratio = (l1 + 0.05f) / (l2 + 0.05f)
             assertTrue("${fgFile.name} contrast $ratio must be >= 3.0", ratio >= 3.0f)
+        }
+    }
+
+    @Test
+    fun coldStartShortcutClearsSavedStateHandleSoRecreationDoesNotDuplicateOrResurrectTab() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val root = Environment.getExternalStorageDirectory().apply { mkdirs() }
+        val dirs = createStandardDirs(root)
+        val downloadsDir = dirs[0]
+        val docsDir = dirs[1]
+        val picturesDir = dirs[2]
+
+        val settings = Settings(app)
+        settings.tabs = listOf(downloadsDir.path, picturesDir.path)
+        settings.activeTab = 0
+        settings.pins = dirs.map { it.path }
+
+        val initialHandle = SavedStateHandle(
+            mapOf(
+                BrowserViewModel.EXTRA_PATH to docsDir.path,
+                BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB to true,
+            ),
+        )
+        val vm1 = BrowserViewModel(app, initialHandle)
+        assertEquals(
+            listOf(downloadsDir.path, picturesDir.path, docsDir.path),
+            vm1.state.value.tabs.map { it.path },
+        )
+        assertFalse("EXTRA_PATH must be cleared after initial consumption", initialHandle.contains(BrowserViewModel.EXTRA_PATH))
+        assertFalse(
+            "EXTRA_OPEN_IN_NEW_TAB must be cleared after initial consumption",
+            initialHandle.contains(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB),
+        )
+
+        // Case 1: Recreate from saved SavedStateHandle while all 3 tabs are open -> must NOT duplicate Documents.
+        val savedAfterOpen = initialHandle.savedStateProvider().saveState()
+        val defaultArgsWithStaleShortcut = android.os.Bundle().apply {
+            putString(BrowserViewModel.EXTRA_PATH, docsDir.path)
+            putBoolean(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, true)
+        }
+        val restoredHandle1 = SavedStateHandle.createHandle(savedAfterOpen, defaultArgsWithStaleShortcut)
+        val vm2 = BrowserViewModel(app, restoredHandle1)
+        assertEquals(
+            "Recreation after process death or locale change must not duplicate shortcut tab",
+            listOf(downloadsDir.path, picturesDir.path, docsDir.path),
+            vm2.state.value.tabs.map { it.path },
+        )
+
+        // Case 2: Close Documents tab, save state, and recreate -> must NOT resurrect closed shortcut tab.
+        vm2.closeTab(vm2.state.value.activeId)
+        assertEquals(listOf(downloadsDir.path, picturesDir.path), vm2.state.value.tabs.map { it.path })
+        val savedAfterClose = restoredHandle1.savedStateProvider().saveState()
+        val restoredHandle2 = SavedStateHandle.createHandle(savedAfterClose, defaultArgsWithStaleShortcut)
+        val vm3 = BrowserViewModel(app, restoredHandle2)
+        assertEquals(
+            "Closed shortcut tab must not be resurrected upon ViewModel recreation",
+            listOf(downloadsDir.path, picturesDir.path),
+            vm3.state.value.tabs.map { it.path },
+        )
+    }
+
+    @Test
+    fun disabledHomeScreenPinnedShortcutsReenableAfterTrashUndoAndServerReconnect() {
+        val root = Environment.getExternalStorageDirectory().apply { mkdirs() }
+        createStandardDirs(root)
+        val topFolder = File(root, "TopPinnedFolder").apply { mkdirs() }
+        val unpinnedHomeFolder = File(root, "UnpinnedHomeFolder").apply { mkdirs() }
+
+        val harness = VmHarness().also { h = it }
+        val sm = harness.app.getSystemService(android.content.pm.ShortcutManager::class.java)
+        shadowOf(sm).setIsRequestPinShortcutSupported(true)
+
+        // Pin both folders in sidebar so they publish as dynamic shortcuts, pin both to home screen,
+        // then unpin UnpinnedHomeFolder from the sidebar so it lies outside activeById.
+        harness.vm.pin(topFolder.path)
+        harness.vm.pin(unpinnedHomeFolder.path)
+        repeat(8) { harness.vm.movePin(unpinnedHomeFolder.path, -1) }
+        repeat(8) { harness.vm.movePin(topFolder.path, -1) }
+
+        harness.until(what = "both custom folders published") {
+            val labels = ShortcutManagerCompat.getDynamicShortcuts(harness.app).map { it.shortLabel.toString() }
+            "TopPinnedFolder" in labels && "UnpinnedHomeFolder" in labels
+        }
+        val topShortcut = ShortcutManagerCompat.getDynamicShortcuts(harness.app)
+            .first { it.shortLabel.toString() == "TopPinnedFolder" }
+        val unpinnedShortcut = ShortcutManagerCompat.getDynamicShortcuts(harness.app)
+            .first { it.shortLabel.toString() == "UnpinnedHomeFolder" }
+        assertTrue(ShortcutManagerCompat.requestPinShortcut(harness.app, topShortcut, null))
+        assertTrue(ShortcutManagerCompat.requestPinShortcut(harness.app, unpinnedShortcut, null))
+
+        harness.vm.unpin(unpinnedHomeFolder.path)
+        harness.until(what = "UnpinnedHomeFolder removed from dynamic shortcuts") {
+            ShortcutManagerCompat.getDynamicShortcuts(harness.app).none { it.id == unpinnedShortcut.id }
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        fun isDisabledInShadow(shortcutId: String): Boolean {
+            val field = org.robolectric.shadows.ShadowShortcutManager::class.java
+                .getDeclaredField("disabledPinnedShortcuts")
+                .apply { isAccessible = true }
+            val disabledMap = field.get(null) as Map<String, *>
+            return shortcutId in disabledMap
+        }
+
+        // Move both folders to Trash -> both home-screen pinned shortcuts must disable.
+        harness.navigate(root.path)
+        harness.vm.setSelection(setOf(topFolder.path, unpinnedHomeFolder.path))
+        harness.vm.requestDelete(permanent = false)
+        harness.settle()
+        harness.until(what = "both trashed home-screen shortcuts disabled") {
+            isDisabledInShadow(topShortcut.id) && isDisabledInShadow(unpinnedShortcut.id)
+        }
+
+        // Undo Trash -> both home-screen pinned shortcuts (inside and outside activeById) must re-enable!
+        harness.vm.undo()
+        harness.settle()
+        harness.until(what = "both restored home-screen shortcuts re-enabled") {
+            !isDisabledInShadow(topShortcut.id) && !isDisabledInShadow(unpinnedShortcut.id)
+        }
+        assertEquals(topFolder.path, AppShortcutSync.resolveIncomingShortcut(harness.app, topShortcut.intent))
+        assertEquals(unpinnedHomeFolder.path, AppShortcutSync.resolveIncomingShortcut(harness.app, unpinnedShortcut.intent))
+
+        // Also verify SMB share disconnect -> disabled -> reconnect -> re-enabled.
+        val serverStore = ServerStore(harness.app)
+        val smbServer = SavedServer(
+            key = "10.20.30.55",
+            user = "guest",
+            domain = "",
+            hasPassword = false,
+            protocol = Protocol.SMB,
+            host = "10.20.30.55",
+            path = "projects",
+            guest = true,
+            mounted = true,
+        )
+        serverStore.save(smbServer, SmbCred("", "", ""), remember = false)
+        harness.vm.pin(smbServer.rootPath)
+        repeat(10) { harness.vm.movePin(smbServer.rootPath, -1) }
+        harness.until(what = "SMB share published") {
+            ShortcutManagerCompat.getDynamicShortcuts(harness.app).any { it.shortLabel.toString() == "projects" }
+        }
+        val smbShortcut = ShortcutManagerCompat.getDynamicShortcuts(harness.app)
+            .first { it.shortLabel.toString() == "projects" }
+        assertTrue(ShortcutManagerCompat.requestPinShortcut(harness.app, smbShortcut, null))
+
+        serverStore.setMounted(smbServer.key, false)
+        harness.vm.refreshAll()
+        harness.until(what = "disconnected SMB pinned shortcut disabled") {
+            isDisabledInShadow(smbShortcut.id)
+        }
+
+        serverStore.setMounted(smbServer.key, true)
+        harness.vm.refreshAll()
+        harness.until(what = "reconnected SMB pinned shortcut re-enabled") {
+            !isDisabledInShadow(smbShortcut.id)
+        }
+        assertEquals(smbServer.rootPath, AppShortcutSync.resolveIncomingShortcut(harness.app, smbShortcut.intent))
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun disallowMountPhysicalMediaBlocksNonPrimaryStorageVolumeShortcuts() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val primaryRoot = Environment.getExternalStorageDirectory().apply { mkdirs() }
+        val primaryDownloads = File(primaryRoot, "Download").apply { mkdirs() }
+        val usbDir = Files.createTempDirectory("wf-usb-vol-").toFile()
+        val usbPhotos = File(usbDir, "Photos").apply { mkdirs() }
+
+        val sm = app.getSystemService(android.os.storage.StorageManager::class.java)
+        val um = app.getSystemService(android.os.UserManager::class.java)
+        val userHandle = android.os.Process.myUserHandle()
+        val usbVolume = org.robolectric.shadows.StorageVolumeBuilder(
+            "usb-1",
+            usbDir,
+            "USB Drive",
+            userHandle,
+            Environment.MEDIA_MOUNTED,
+        ).setIsPrimary(false).setIsRemovable(true).build()
+        shadowOf(sm).addStorageVolume(usbVolume)
+
+        try {
+            shadowOf(um).setUserRestriction(userHandle, android.os.UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA, false)
+            assertTrue(usbDir.path in AppShortcutSync.allowedLocalStorageRoots(app, primaryRoot.path))
+            assertEquals(usbPhotos.path, AppShortcutSync.resolveIncomingShortcut(app, signedShortcutIntent(app, usbPhotos.path)))
+
+            shadowOf(um).setUserRestriction(userHandle, android.os.UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA, true)
+            assertFalse(
+                "Removable volume must be excluded when DISALLOW_MOUNT_PHYSICAL_MEDIA is active",
+                usbDir.path in AppShortcutSync.allowedLocalStorageRoots(app, primaryRoot.path),
+            )
+            assertNull(
+                "Removable volume shortcut must be rejected when DISALLOW_MOUNT_PHYSICAL_MEDIA is active",
+                AppShortcutSync.resolveIncomingShortcut(app, signedShortcutIntent(app, usbPhotos.path)),
+            )
+            assertEquals(
+                "Primary storage shortcuts must remain allowed",
+                primaryDownloads.path,
+                AppShortcutSync.resolveIncomingShortcut(app, signedShortcutIntent(app, primaryDownloads.path)),
+            )
+        } finally {
+            shadowOf(um).setUserRestriction(userHandle, android.os.UserManager.DISALLOW_MOUNT_PHYSICAL_MEDIA, false)
+            shadowOf(sm).resetStorageVolumeList()
+            usbDir.deleteRecursively()
         }
     }
 }

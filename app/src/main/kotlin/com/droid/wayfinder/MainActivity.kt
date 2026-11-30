@@ -114,7 +114,11 @@ class MainActivity : ComponentActivity() {
                 if (granted) {
                     val vm: BrowserViewModel by viewModels()
                     vmOrNull = vm
-                    androidx.compose.runtime.LaunchedEffect(Unit) {
+                    androidx.compose.runtime.LaunchedEffect(vm) {
+                        if (intent?.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT) {
+                            intent?.removeExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB)
+                            intent?.removeExtra(BrowserViewModel.EXTRA_PATH)
+                        }
                         if (hasAccessOverride == null) {
                             vm.maybeShowDefaultHandlerPrompt()
                         }

@@ -15,6 +15,7 @@ import com.droid.wayfinder.data.AppShortcutSpec
 import com.droid.wayfinder.data.AppShortcuts
 import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FsPath
+import com.droid.wayfinder.data.GooglebookEcosystem
 import com.droid.wayfinder.data.OneDriveAccountStore
 import com.droid.wayfinder.data.RemoteUri
 import com.droid.wayfinder.data.ServerStore
@@ -22,6 +23,7 @@ import com.droid.wayfinder.data.Settings
 import com.droid.wayfinder.data.ShortcutIconKind
 import com.droid.wayfinder.data.StandardFolderLabels
 import java.io.File
+import java.util.Collections
 
 /**
  * Android framework bridge for Wayfinder's dynamic app shortcuts (`ShortcutManagerCompat`).
@@ -29,6 +31,15 @@ import java.io.File
  * home-screen pinned shortcuts, and authenticates/validates incoming [AppShortcuts.ACTION_OPEN_SHORTCUT] intents.
  */
 object AppShortcutSync {
+    /**
+     * Tracks pinned shortcut IDs disabled in this process so re-enabling works reliably even on
+     * test shadows (`ShadowShortcutManager`) that do not flip `ShortcutInfo.isEnabled` on `disableShortcuts`.
+     */
+    private val disabledShortcutIds: MutableSet<String> = Collections.synchronizedSet(HashSet())
+
+    internal fun clearCachedStateForTests() {
+        disabledShortcutIds.clear()
+    }
 
     fun maxShortcutCount(context: Context): Int = runCatching {
         ShortcutManagerCompat.getMaxShortcutCountPerActivity(context)
@@ -139,17 +150,29 @@ object AppShortcutSync {
         val pinned = queryPinnedShortcuts(context)
         if (pinned.isEmpty()) return
 
+        val reenableIds = ArrayList<String>()
         val updates = ArrayList<ShortcutInfoCompat>()
         val staleIds = ArrayList<String>()
         for (existing in pinned) {
+            val wasDisabled = !existing.isEnabled || existing.id in disabledShortcutIds
             val updated = activeById[existing.id]
             if (updated != null) {
+                if (wasDisabled) reenableIds += existing.id
                 updates += updated
-            } else if (existing.isEnabled && existing.intent?.action == AppShortcuts.ACTION_OPEN_SHORTCUT) {
-                if (resolveIncomingShortcut(context, existing.intent) == null) {
+            } else if (existing.intent?.action == AppShortcuts.ACTION_OPEN_SHORTCUT) {
+                val resolves = resolveIncomingShortcut(context, existing.intent) != null
+                if (resolves) {
+                    if (wasDisabled) reenableIds += existing.id
+                } else if (existing.isEnabled || existing.id !in disabledShortcutIds) {
                     staleIds += existing.id
                 }
             }
+        }
+        if (reenableIds.isNotEmpty()) {
+            runCatching {
+                context.getSystemService(android.content.pm.ShortcutManager::class.java)?.enableShortcuts(reenableIds)
+            }
+            disabledShortcutIds.removeAll(reenableIds.toSet())
         }
         if (updates.isNotEmpty()) {
             runCatching { ShortcutManagerCompat.updateShortcuts(context, updates) }
@@ -157,6 +180,7 @@ object AppShortcutSync {
         if (staleIds.isNotEmpty()) {
             val msg = context.getString(R.string.shortcut_disabled_unavailable)
             runCatching { ShortcutManagerCompat.disableShortcuts(context, staleIds, msg) }
+            disabledShortcutIds.addAll(staleIds)
         }
     }
 
@@ -170,7 +194,7 @@ object AppShortcutSync {
         val normalizedTargets = paths.map { FsPath.normalize(it) }
         val directIds = normalizedTargets.mapTo(HashSet()) { AppShortcuts.shortcutId(it, secretKey) }
         val toDisable = pinned.filter { sc ->
-            if (!sc.isEnabled) return@filter false
+            if (!sc.isEnabled && sc.id in disabledShortcutIds) return@filter false
             if (sc.id in directIds) return@filter true
             val scPath = runCatching { sc.intent?.getStringExtra(AppShortcuts.EXTRA_SHORTCUT_PATH) }
                 .getOrNull()?.takeIf { it.isNotBlank() }?.let { FsPath.normalize(it) }
@@ -180,6 +204,7 @@ object AppShortcutSync {
         if (toDisable.isNotEmpty()) {
             val msg = context.getString(R.string.shortcut_disabled_unavailable)
             runCatching { ShortcutManagerCompat.disableShortcuts(context, toDisable, msg) }
+            disabledShortcutIds.addAll(toDisable)
         }
     }
 
@@ -198,9 +223,11 @@ object AppShortcutSync {
         if (primaryStorageRoot.isNotBlank()) {
             roots += FsPath.normalize(primaryStorageRoot)
         }
+        val disallowPhysicalMedia = GooglebookEcosystem.isPhysicalMediaMountDisallowed(context)
         runCatching {
             val sm = context.getSystemService(StorageManager::class.java)
             sm?.storageVolumes?.forEach { vol ->
+                if (disallowPhysicalMedia && !vol.isPrimary) return@forEach
                 val state = vol.state
                 if (state == Environment.MEDIA_MOUNTED || state == Environment.MEDIA_MOUNTED_READ_ONLY) {
                     vol.directory?.path?.takeIf { it.isNotBlank() }?.let { roots += FsPath.normalize(it) }
