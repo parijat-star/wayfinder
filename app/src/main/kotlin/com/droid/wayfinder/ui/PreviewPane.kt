@@ -3,6 +3,8 @@
 
 package com.droid.wayfinder.ui
 
+import android.net.Uri
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,6 +61,8 @@ import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import com.droid.wayfinder.R
@@ -67,6 +71,7 @@ import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FileKind
 import com.droid.wayfinder.data.FsPath
+import com.droid.wayfinder.data.MediaPreviewLoader
 import com.droid.wayfinder.data.formatSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -148,7 +153,7 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                         }
                         if (!e.isServer && !e.isShare && !FsPath.isZip(e.path) && !inTrash) FilledTonalButton({ vm.requestRename() }, modifier = btnMod, contentPadding = btnPadding) { Text("Rename", maxLines = 1, softWrap = false) }
                     }
-                    if (!e.isDir && FsPath.isLocalFile(e.path) && (e.kind == FileKind.Text || e.kind == FileKind.Code)) TextSnippet(e)
+                    if (!e.isDir && !e.isLink && FsPath.isLocalFile(e.path) && (e.kind == FileKind.Text || e.kind == FileKind.Code)) TextSnippet(vm, e)
                 }
                 else -> {
                     Preview(null, icuStringResource(R.string.selected_count_plural, sel.size), "Multiple")
@@ -172,15 +177,51 @@ private fun Preview(
     vm: BrowserViewModel? = null,
 ) {
     val cs = MaterialTheme.colorScheme
+    val ctx = LocalContext.current
+    val canQuickLook = entry != null && vm != null && !entry.isServer && !entry.isShare
+    val quickLookLabel = stringResource(R.string.action_quick_look)
+    val audioArt by produceState<ImageBitmap?>(null, entry?.path, entry?.modified, entry?.isLink, entry?.mode) {
+        value = if (
+            entry != null &&
+            vm != null &&
+            !entry.isDir &&
+            !entry.isLink &&
+            entry.kind == FileKind.Audio &&
+            FsPath.isLocalFile(entry.path)
+        ) {
+            withContext(Dispatchers.IO) {
+                if (!vm.isSafeLocalRegularFile(entry)) return@withContext null
+                val meta = MediaPreviewLoader.extractFallbackAudioMetadata(ctx, Uri.fromFile(File(entry.path)))
+                MediaPreviewLoader.decodeArtworkBitmap(meta.artworkBytes, maxEdgePx = 480)?.asImageBitmap()
+            }
+        } else {
+            null
+        }
+    }
     Box(
-        Modifier.padding(top = 12.dp).fillMaxWidth().aspectRatio(1.5f).clip(RoundedCornerShape(16.dp)).background(cs.surfaceContainerLow),
+        Modifier.padding(top = 12.dp).fillMaxWidth().aspectRatio(1.5f)
+            .clip(RoundedCornerShape(16.dp)).background(cs.surfaceContainerLow)
+            .then(
+                if (canQuickLook) {
+                    Modifier.focusRing(RoundedCornerShape(16.dp))
+                        .clickable(role = Role.Button, onClickLabel = quickLookLabel) { vm.toggleQuickLook() }
+                } else {
+                    Modifier
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         if (entry != null && vm != null && vm.canThumbnail(entry)) {
             // Local and network/cloud (SMB, NAS, WebDAV, FTP, SAF) images and videos.
             EntryThumbnail(vm, entry, sizePx = 720, iconSize = 64.dp, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else if (audioArt != null) {
+            Image(
+                bitmap = audioArt!!,
+                contentDescription = stringResource(R.string.quicklook_album_art),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
         } else if (imagePath != null) {
-            val ctx = LocalContext.current
             AsyncImage(
                 remember(imagePath) { ImageRequest.Builder(ctx).data(File(imagePath)).size(720).build() },
                 name, Modifier.fillMaxSize(), contentScale = ContentScale.Crop,
@@ -299,10 +340,11 @@ private fun MarksEditor(vm: BrowserViewModel, s: AppState, e: FileEntry) {
 
 /** First lines of a text/code file. */
 @Composable
-private fun TextSnippet(e: FileEntry) {
+private fun TextSnippet(vm: BrowserViewModel, e: FileEntry) {
     val cs = MaterialTheme.colorScheme
-    val text by produceState<String?>(null, e.path, e.modified) {
+    val text by produceState<String?>(null, e.path, e.modified, e.isLink, e.mode) {
         value = withContext(Dispatchers.IO) {
+            if (!vm.isSafeLocalRegularFile(e)) return@withContext null
             runCatching {
                 File(e.path).inputStream().use { inp ->
                     val buf = ByteArray(1200)
