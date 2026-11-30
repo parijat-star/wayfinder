@@ -47,7 +47,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,9 +58,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -69,6 +76,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import com.droid.wayfinder.data.ApkFormatters
+import com.droid.wayfinder.data.ApkInfo
+import com.droid.wayfinder.data.ApkSignatureStatus
 import com.droid.wayfinder.data.Conflict
 import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FsPath
@@ -174,61 +184,132 @@ private fun NameDialog(
     )
 }
 
+private val PROPERTIES_LABEL_WIDTH = 116.dp
+private const val PROPERTIES_STACK_WIDTH_THRESHOLD_DP = 380f
+private const val PROPERTIES_STACK_FONT_SCALE_THRESHOLD = 1.2f
+
+internal fun shouldStackPropertiesRows(availableWidthDp: Float, fontScale: Float): Boolean =
+    availableWidthDp < PROPERTIES_STACK_WIDTH_THRESHOLD_DP || fontScale > PROPERTIES_STACK_FONT_SCALE_THRESHOLD
+
+internal fun propertiesValueTextStyle(base: TextStyle, mono: Boolean): TextStyle =
+    if (mono) base.copy(fontFamily = FontFamily.Monospace, textDirection = TextDirection.Ltr) else base
+
+private val LocalPropertiesStacked = compositionLocalOf { false }
+
 @Composable
 private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () -> Unit, onCopy: (text: String, what: String) -> Unit) {
     val e = d.entries
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth(),
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
         title = { Text(if (e.size == 1) e[0].name else formatItemCount(e.size)) },
         text = {
-            Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (e.size == 1) {
-                    val shownPath = if (FsPath.isDoc(e[0].path) || FsPath.isPhone(e[0].path)) s.displayPath(e[0].path, "/") else e[0].path
-                    Row2("Name", e[0].name)
-                    Row2("Kind", e[0].typeLabel)
-                    Row2("Path", shownPath, mono = true) { onCopy(shownPath, "Path") }
-                    Row2("Modified", formatDateFull(e[0].modified))
-                }
-                Row2(stringResource(R.string.properties_size_label), d.bytes?.let { "${formatSize(it)} (${icuStringResource(R.string.byte_count_plural, it)})" } ?: stringResource(R.string.properties_calculating))
-                d.items?.let { if (e.size > 1 || e[0].isDir) Row2(stringResource(R.string.properties_files_label), formatLocalizedNumber(it.toLong())) }
-                if (e.size > 1) Row2(
-                    stringResource(R.string.properties_contains_label),
-                    stringResource(
-                        R.string.properties_contains_format,
-                        icuStringResource(R.string.folder_count_plural, e.count { it.isDir }),
-                        icuStringResource(R.string.file_count_plural, e.count { !it.isDir }),
-                    ),
-                )
-                d.posix?.let { p ->
-                    Text("POSIX", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    Row2(stringResource(R.string.properties_permissions_label), "${FileInfo.posixString(p.mode)}  (${FileInfo.octal(p.mode)})", mono = true)
-                    Row2(stringResource(R.string.properties_inode_label), p.inode.toString(), mono = true)
-                    Row2(stringResource(R.string.properties_links_label), p.links.toString(), mono = true)
-                    Row2(stringResource(R.string.properties_owner_label), "uid ${p.uid}  •  gid ${p.gid}", mono = true)
-                }
-                d.space?.let { sp ->
-                    Row2(stringResource(R.string.properties_volume_label), stringResource(R.string.properties_volume_free_of_total, formatSize(sp.free), formatSize(sp.total)))
-                }
-                if (d.mediaLoading || d.mediaInfo != null || d.mediaError != null) {
-                    MediaPropertiesSection(d.mediaInfo, d.mediaLoading, d.mediaError, onCopy)
-                }
-                if (d.imageLoading || d.imageInfo != null || d.imageError != null) {
-                    ImagePropertiesSection(d.imageInfo, d.imageLoading, d.imageError, onCopy)
-                }
-                if (d.checksums != null || d.hashProgress != null) {
-                    Text(stringResource(R.string.properties_checksums_section), Modifier.padding(top = 8.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    d.hashProgress?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    d.checksums?.let { c ->
-                        Row2("SHA-256", c.sha256, mono = true) { onCopy(c.sha256, "SHA-256") }
-                        Row2("CRC32", c.crc32, mono = true) { onCopy(c.crc32, "CRC32") }
+            val fontScale = LocalDensity.current.fontScale
+            val propScroll = rememberScrollState()
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val stacked = shouldStackPropertiesRows(maxWidth.value, fontScale)
+                CompositionLocalProvider(LocalPropertiesStacked provides stacked) {
+                    Column(
+                        Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(propScroll),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (e.size == 1) {
+                            Row2(stringResource(R.string.properties_name_label), e[0].name)
+                            Row2(stringResource(R.string.properties_kind_label), e[0].typeLabel)
+                            Row2(stringResource(R.string.properties_modified_label), formatDateFull(e[0].modified))
+                        }
+                        Row2(stringResource(R.string.properties_size_label), d.bytes?.let { "${formatSize(it)} (${icuStringResource(R.string.byte_count_plural, it)})" } ?: stringResource(R.string.properties_calculating))
+                        d.items?.let { if (e.size > 1 || e[0].isDir) Row2(stringResource(R.string.properties_files_label), formatLocalizedNumber(it.toLong())) }
+                        if (e.size > 1) Row2(
+                            stringResource(R.string.properties_contains_label),
+                            stringResource(
+                                R.string.properties_contains_format,
+                                icuStringResource(R.string.folder_count_plural, e.count { it.isDir }),
+                                icuStringResource(R.string.file_count_plural, e.count { !it.isDir }),
+                            ),
+                        )
+                        d.space?.let { sp ->
+                            Row2(stringResource(R.string.properties_volume_label), stringResource(R.string.properties_volume_free_of_total, formatSize(sp.free), formatSize(sp.total)))
+                        }
+                        if (e.size == 1) {
+                            val shownPath = if (FsPath.isDoc(e[0].path) || FsPath.isPhone(e[0].path)) s.displayPath(e[0].path, "/") else e[0].path
+                            val pathLabel = stringResource(R.string.properties_path_label)
+                            Row2(pathLabel, shownPath, mono = true) { onCopy(shownPath, pathLabel) }
+                        }
+                        d.posix?.let { p ->
+                            PropertiesSectionHeader(stringResource(R.string.properties_posix_section))
+                            Row2(stringResource(R.string.properties_permissions_label), "${FileInfo.posixString(p.mode)}  (${FileInfo.octal(p.mode)})", mono = true)
+                            Row2(stringResource(R.string.properties_inode_label), p.inode.toString(), mono = true)
+                            Row2(stringResource(R.string.properties_links_label), p.links.toString(), mono = true)
+                            Row2(stringResource(R.string.properties_owner_label), "uid ${p.uid}  •  gid ${p.gid}", mono = true)
+                        }
+                        if (d.mediaLoading || d.mediaInfo != null || d.mediaError != null) {
+                            MediaPropertiesSection(d.mediaInfo, d.mediaLoading, d.mediaError, onCopy)
+                        }
+                        if (d.imageLoading || d.imageInfo != null || d.imageError != null) {
+                            ImagePropertiesSection(d.imageInfo, d.imageLoading, d.imageError, onCopy)
+                        }
+                        if (d.apkLoading || d.apkInfo != null || d.apkError != null) {
+                            ApkPropertiesSection(d.apkInfo, d.apkLoading, d.apkError, onCopy)
+                        }
+                        if (d.checksums != null || d.hashProgress != null) {
+                            PropertiesSectionHeader(stringResource(R.string.properties_checksums_section))
+                            d.hashProgress?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            d.checksums?.let { c ->
+                                Row2("SHA-256", c.sha256, mono = true) { onCopy(c.sha256, "SHA-256") }
+                                Row2("CRC32", c.crc32, mono = true) { onCopy(c.crc32, "CRC32") }
+                            }
+                        }
                     }
+                    VerticalScrollbar(propScroll, Modifier.align(Alignment.CenterEnd), tag = "propertiesDialog")
                 }
             }
         },
         confirmButton = { TextButton(onDismiss) { Text(stringResource(R.string.action_close)) } },
     )
+}
+
+@Composable
+private fun PropertiesSectionHeader(
+    title: String,
+    copyDescription: String? = null,
+    onCopy: (() -> Unit)? = null,
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        androidx.compose.material3.HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+        )
+        if (onCopy != null && copyDescription != null) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    title,
+                    Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                ActionTooltip(copyDescription) {
+                    IconButton(
+                        onClick = onCopy,
+                        modifier = Modifier.size(48.dp).focusRing(androidx.compose.foundation.shape.CircleShape),
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, copyDescription, Modifier.size(16.dp))
+                    }
+                }
+            }
+        } else {
+            Text(
+                title,
+                Modifier.padding(top = 12.dp, bottom = 4.dp).semantics { heading() },
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
 }
 
 @Composable
@@ -239,24 +320,15 @@ private fun MediaPropertiesSection(
     onCopy: (text: String, what: String) -> Unit,
 ) {
     val sectionTitle = stringResource(R.string.properties_media_section)
-    Row(
-        Modifier.fillMaxWidth().padding(top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(sectionTitle, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        if (info != null) {
-            val copyDesc = stringResource(R.string.properties_media_copy)
-            ActionTooltip(copyDesc) {
-                IconButton(
-                    onClick = { onCopy(MediaFormatters.formatSummary(info), sectionTitle) },
-                    modifier = Modifier.size(48.dp).focusRing(androidx.compose.foundation.shape.CircleShape),
-                ) {
-                    Icon(Icons.Outlined.ContentCopy, copyDesc, Modifier.size(16.dp))
-                }
-            }
-        }
-    }
+    PropertiesSectionHeader(
+        title = sectionTitle,
+        copyDescription = if (info != null) stringResource(R.string.properties_media_copy) else null,
+        onCopy = if (info != null) {
+            { onCopy(MediaFormatters.formatSummary(info), sectionTitle) }
+        } else {
+            null
+        },
+    )
     if (loading) {
         Text(stringResource(R.string.properties_media_inspecting), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
@@ -327,24 +399,15 @@ private fun ImagePropertiesSection(
     onCopy: (text: String, what: String) -> Unit,
 ) {
     val sectionTitle = stringResource(R.string.properties_image_section)
-    Row(
-        Modifier.fillMaxWidth().padding(top = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(sectionTitle, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-        if (info != null) {
-            val copyDesc = stringResource(R.string.properties_image_copy)
-            ActionTooltip(copyDesc) {
-                IconButton(
-                    onClick = { onCopy(ImageFormatters.formatSummary(info), sectionTitle) },
-                    modifier = Modifier.size(48.dp).focusRing(androidx.compose.foundation.shape.CircleShape),
-                ) {
-                    Icon(Icons.Outlined.ContentCopy, copyDesc, Modifier.size(16.dp))
-                }
-            }
-        }
-    }
+    PropertiesSectionHeader(
+        title = sectionTitle,
+        copyDescription = if (info != null) stringResource(R.string.properties_image_copy) else null,
+        onCopy = if (info != null) {
+            { onCopy(ImageFormatters.formatSummary(info), sectionTitle) }
+        } else {
+            null
+        },
+    )
     if (loading) {
         Text(stringResource(R.string.properties_image_inspecting), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
@@ -384,22 +447,140 @@ private fun ImagePropertiesSection(
 }
 
 @Composable
-private fun Row2(label: String, value: String, mono: Boolean = false, onCopy: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, Modifier.widthIn(min = 76.dp, max = 92.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-        androidx.compose.foundation.text.selection.SelectionContainer(Modifier.weight(1f)) {
-            Text(value, style = MaterialTheme.typography.bodyMedium, fontFamily = if (mono) FontFamily.Monospace else null)
+private fun ApkPropertiesSection(
+    info: ApkInfo?,
+    loading: Boolean,
+    error: String?,
+    onCopy: (text: String, what: String) -> Unit,
+) {
+    val sectionTitle = stringResource(R.string.properties_apk_section)
+    PropertiesSectionHeader(
+        title = sectionTitle,
+        copyDescription = if (info != null) stringResource(R.string.properties_apk_copy) else null,
+        onCopy = if (info != null) {
+            { onCopy(ApkFormatters.formatSummary(info), sectionTitle) }
+        } else {
+            null
+        },
+    )
+    if (loading) {
+        Text(stringResource(R.string.properties_apk_inspecting), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    if (error != null) {
+        Text(error, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+    if (info == null) return
+
+    info.appName?.let { Row2(stringResource(R.string.properties_apk_app_label), it) }
+    ApkFormatters.formatVersion(info.versionName, info.versionCode)?.let {
+        Row2(stringResource(R.string.properties_apk_version_label), it, mono = true)
+    }
+    ApkFormatters.formatSdk(info.targetSdk)?.let {
+        Row2(stringResource(R.string.properties_apk_target_sdk_label), it, mono = true)
+    }
+    ApkFormatters.formatSdk(info.minSdk)?.let {
+        Row2(stringResource(R.string.properties_apk_min_sdk_label), it, mono = true)
+    }
+    ApkFormatters.formatAbis(info.supportedAbis, info.zipInspected, info.zipTruncated)?.let {
+        Row2(stringResource(R.string.properties_apk_abis_label), it, mono = true)
+    }
+    if (info.signatureStatus == ApkSignatureStatus.LegacyV1JarOnly) {
+        Row2(stringResource(R.string.properties_apk_signature_label), stringResource(R.string.properties_apk_legacy_v1))
+    } else if (info.certificates.isEmpty() && info.signatureStatus == ApkSignatureStatus.UnsignedOrUnverified) {
+        Row2(stringResource(R.string.properties_apk_signature_label), stringResource(R.string.properties_apk_unsigned))
+    }
+    info.packageName?.let { pkg ->
+        val label = stringResource(R.string.properties_apk_package_label)
+        Row2(label, pkg, mono = true) { onCopy(pkg, label) }
+    }
+    if (info.certificates.isNotEmpty()) {
+        val multiCert = info.certificates.size > 1
+        info.certificates.forEachIndexed { idx, cert ->
+            val certLabel = if (multiCert) {
+                stringResource(R.string.properties_apk_cert_sha256_indexed_label, idx + 1)
+            } else {
+                stringResource(R.string.properties_apk_cert_sha256_label)
+            }
+            Row2(certLabel, cert.sha256Fingerprint, mono = true) { onCopy(cert.sha256Fingerprint, certLabel) }
+            cert.subject?.let { subj ->
+                val signerLabel = if (multiCert) {
+                    stringResource(R.string.properties_apk_signer_indexed_label, idx + 1)
+                } else {
+                    stringResource(R.string.properties_apk_signer_label)
+                }
+                Row2(signerLabel, subj, mono = true) { onCopy(subj, signerLabel) }
+            }
         }
-        if (onCopy != null) {
-            val copyLabel = "Copy $label"
-            ActionTooltip(copyLabel) {
-                IconButton(
-                    onClick = onCopy,
-                    modifier = Modifier.size(48.dp).focusRing(androidx.compose.foundation.shape.CircleShape),
+    }
+}
+
+@Composable
+private fun Row2(label: String, value: String, mono: Boolean = false, onCopy: (() -> Unit)? = null) {
+    if (onCopy != null) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                label,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Outlined.ContentCopy, copyLabel, Modifier.size(16.dp))
+                    androidx.compose.foundation.text.selection.SelectionContainer(
+                        Modifier.weight(1f).padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+                    ) {
+                        Text(
+                            value,
+                            style = propertiesValueTextStyle(MaterialTheme.typography.bodySmall, mono),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    val copyLabel = stringResource(R.string.properties_copy_field, label)
+                    ActionTooltip(copyLabel) {
+                        IconButton(
+                            onClick = onCopy,
+                            modifier = Modifier.size(48.dp).focusRing(androidx.compose.foundation.shape.CircleShape),
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, copyLabel, Modifier.size(16.dp))
+                        }
+                    }
                 }
             }
+        }
+        return
+    }
+    val valueStyle = propertiesValueTextStyle(MaterialTheme.typography.bodyMedium, mono)
+    if (LocalPropertiesStacked.current) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            androidx.compose.foundation.text.selection.SelectionContainer(Modifier.fillMaxWidth()) {
+                Text(value, style = valueStyle)
+            }
+        }
+        return
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            label,
+            Modifier.width(PROPERTIES_LABEL_WIDTH),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        androidx.compose.foundation.text.selection.SelectionContainer(Modifier.weight(1f)) {
+            Text(value, style = valueStyle)
         }
     }
 }

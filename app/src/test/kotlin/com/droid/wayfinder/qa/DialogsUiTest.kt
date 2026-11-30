@@ -5,21 +5,27 @@ package com.droid.wayfinder.qa
 
 import android.app.DownloadManager
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.data.ConnectConfig
 import com.droid.wayfinder.data.Protocol
@@ -269,6 +275,143 @@ class DialogsUiTest {
         rule.onNodeWithText("Artist").assertDoesNotExist()
         rule.onNodeWithText("Copyright").assertDoesNotExist()
         rule.onNodeWithText("Location").assertDoesNotExist()
+        rule.onNodeWithText("Close").performClick(); idle()
+        assertNull(h.s.dialog)
+    }
+
+    @Test fun propertiesDialogAlignsLabelsUniformlyAndKeeps48dpCopyTargets() {
+        launch {
+            file("docs/sample.bin", "payload")
+            navigate(pathOf("docs")); select("docs/sample.bin")
+        }
+        val entry = h.s.active.entries.single { it.name == "sample.bin" }
+        val sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+        h.vm.showDialog(
+            Dialog.Properties(
+                entries = listOf(entry),
+                bytes = 7L,
+                checksums = com.droid.wayfinder.data.Checksums(sha256 = sha, crc32 = "352441c2"),
+                imageInfo = com.droid.wayfinder.data.ImageInfo(
+                    exposureBias = "+0.3 EV",
+                    whiteBalance = "Auto",
+                    location = "37.42200° N, 122.08400° W",
+                ),
+            ),
+        ); idle()
+
+        // Non-copyable rows use a fixed label column width so values share the exact same left X.
+        val sizeValBounds = rule.onNodeWithText("7 B (7 bytes)").fetchSemanticsNode().boundsInRoot
+        val wbValBounds = rule.onNodeWithText("Auto").fetchSemanticsNode().boundsInRoot
+        val ebValBounds = rule.onNodeWithText("+0.3 EV").fetchSemanticsNode().boundsInRoot
+        assertEquals(sizeValBounds.left, wbValBounds.left, 1f)
+        assertEquals(sizeValBounds.left, ebValBounds.left, 1f)
+
+        // Section headers expose TalkBack heading semantics; mono values force TextDirection.Ltr.
+        for (headingText in listOf("Image & EXIF", "Checksums")) {
+            val headingNode = rule.onNodeWithText(headingText).fetchSemanticsNode()
+            assertTrue(
+                "Expected $headingText to expose SemanticsProperties.Heading",
+                androidx.compose.ui.semantics.SemanticsProperties.Heading in headingNode.config,
+            )
+        }
+        val monoLayouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        val fetched = rule.onNodeWithText("+0.3 EV").fetchSemanticsNode()
+            .config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult)
+            ?.action?.invoke(monoLayouts)
+        assertEquals(true, fetched)
+        assertEquals(
+            androidx.compose.ui.text.style.TextDirection.Ltr,
+            monoLayouts.single().layoutInput.style.textDirection,
+        )
+
+        // Copyable rows and section headers preserve >= 48dp touch targets and emit CopyText.
+        for (desc in listOf("Copy Path", "Copy Location", "Copy SHA-256", "Copy CRC32", "Copy EXIF info")) {
+            rule.onNodeWithContentDescription(desc)
+                .assertWidthIsAtLeast(48.dp)
+                .assertHeightIsAtLeast(48.dp)
+        }
+        rule.onNodeWithContentDescription("Copy SHA-256").performClick(); idle()
+        val copied = h.events.filterIsInstance<UiEvent.CopyText>().last()
+        assertEquals("SHA-256", copied.what)
+        assertEquals(sha, copied.text)
+
+        rule.onNodeWithText("Close").performClick(); idle()
+        assertNull(h.s.dialog)
+    }
+
+    @Test fun propertiesDialogDisplaysApkMetadataAndSigningCertificate() {
+        launch {
+            file("apps/sample.apk", "not-a-real-apk")
+            navigate(pathOf("apps")); select("apps/sample.apk")
+        }
+        // Corrupt/non-APK file degrades gracefully without crashing.
+        h.vm.showProperties()
+        h.until(what = "apk unavailable") {
+            val p = h.s.dialog as? Dialog.Properties
+            p != null && !p.apkLoading && p.apkError != null
+        }; idle()
+        rule.onNodeWithText("Android Package").assertExists()
+        rule.onNodeWithText("APK metadata unavailable").assertExists()
+
+        // Populated ApkInfo renders package, SDKs, ABIs, signing cert SHA-256, and signer subject.
+        val entry = h.s.active.entries.single { it.name == "sample.apk" }
+        val certSha = "AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99"
+        h.vm.showDialog(
+            Dialog.Properties(
+                entries = listOf(entry),
+                apkInfo = com.droid.wayfinder.data.ApkInfo(
+                    appName = "Sample App",
+                    packageName = "com.example.sample",
+                    versionName = "2.1.0",
+                    versionCode = 42L,
+                    minSdk = 30,
+                    targetSdk = 36,
+                    supportedAbis = listOf("arm64-v8a", "x86_64"),
+                    zipInspected = true,
+                    certificates = listOf(com.droid.wayfinder.data.ApkCertificateInfo(certSha, "CN=Sample Dev")),
+                    signatureStatus = com.droid.wayfinder.data.ApkSignatureStatus.Verified,
+                ),
+            ),
+        ); idle()
+        rule.onNodeWithText("Android Package").assertExists()
+        assertTrue(
+            androidx.compose.ui.semantics.SemanticsProperties.Heading in
+                rule.onNodeWithText("Android Package").fetchSemanticsNode().config,
+        )
+        rule.onNodeWithText("Sample App").assertExists()
+        rule.onNodeWithText("com.example.sample").assertExists()
+        rule.onNodeWithText("2.1.0 (42)").assertExists()
+        rule.onNodeWithText("API 36 (Android 16)").assertExists()
+        rule.onNodeWithText("API 30 (Android 11)").assertExists()
+        rule.onNodeWithText("arm64-v8a, x86_64").assertExists()
+        rule.onNodeWithText("Cert SHA-256").assertExists()
+        rule.onNodeWithText(certSha).assertExists()
+        rule.onNodeWithText("CN=Sample Dev").assertExists()
+        rule.onNodeWithContentDescription("Copy Signer").performScrollTo().performClick(); idle()
+        val copiedSigner = h.events.filterIsInstance<UiEvent.CopyText>().last()
+        assertEquals("Signer", copiedSigner.what)
+        assertEquals("CN=Sample Dev", copiedSigner.text)
+        rule.onNodeWithText("Unsigned or unverified").assertDoesNotExist()
+        rule.onNodeWithText("Legacy v1 (JAR only)").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Copy APK info").performScrollTo().performClick(); idle()
+        val copied = h.events.filterIsInstance<UiEvent.CopyText>().last()
+        assertEquals("Android Package", copied.what)
+        assertTrue(copied.text.contains("Package: com.example.sample"))
+        assertTrue(copied.text.contains("Cert SHA-256: $certSha"))
+
+        // Legacy v1 JAR-only signed APK surfaces the explicit warning row alongside certificate info.
+        h.vm.showDialog(
+            Dialog.Properties(
+                entries = listOf(entry),
+                apkInfo = com.droid.wayfinder.data.ApkInfo(
+                    packageName = "com.example.legacy",
+                    targetSdk = 28,
+                    certificates = listOf(com.droid.wayfinder.data.ApkCertificateInfo(certSha, "CN=Legacy Dev")),
+                    signatureStatus = com.droid.wayfinder.data.ApkSignatureStatus.LegacyV1JarOnly,
+                ),
+            ),
+        ); idle()
+        rule.onNodeWithText("Legacy v1 (JAR only)").assertExists()
         rule.onNodeWithText("Close").performClick(); idle()
         assertNull(h.s.dialog)
     }

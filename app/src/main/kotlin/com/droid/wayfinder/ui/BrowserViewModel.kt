@@ -195,6 +195,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     private var hashJob: Job? = null
     private var mediaJob: Job? = null
     private var imageJob: Job? = null
+    private var apkJob: Job? = null
     private var recentsCache: Pair<Long, List<FileEntry>>? = null
     private var phoneReceiver: BroadcastReceiver? = null
     private var packageReceiver: BroadcastReceiver? = null
@@ -1559,6 +1560,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
             hashJob?.cancel(); hashJob = null
             mediaJob?.cancel(); mediaJob = null
             imageJob?.cancel(); imageJob = null
+            apkJob?.cancel(); apkJob = null
         }
         val cur = _state.value.dialog
         if (d != null && d !is Dialog.Settings && cur is Dialog.Settings) {
@@ -2528,6 +2530,43 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                             patch { it.copy(imageLoading = false, imageError = str(com.droid.wayfinder.R.string.properties_image_unavailable)) }
                         }
                     }
+                } else if (com.droid.wayfinder.data.ApkInspector.isInspectableApk(single)) {
+                    if (single.isLink) {
+                        patch { it.copy(apkLoading = false, apkError = str(com.droid.wayfinder.R.string.properties_apk_unavailable)) }
+                    } else if (!FsPath.isLocalFile(single.path) && !FsPath.isSaf(single.path) && !FsPath.isDoc(single.path)) {
+                        patch { it.copy(apkLoading = false, apkError = str(com.droid.wayfinder.R.string.properties_apk_local_only)) }
+                    } else {
+                        patch { it.copy(apkLoading = true, apkError = null) }
+                        apkJob?.cancel()
+                        apkJob = viewModelScope.launch {
+                            try {
+                                val (info, err) = withContext(Dispatchers.IO) {
+                                    if (FsPath.isLocalFile(single.path)) {
+                                        if (isUnsafeToExpose(single.path)) {
+                                            null to str(com.droid.wayfinder.R.string.properties_apk_unavailable)
+                                        } else {
+                                            val parsed = com.droid.wayfinder.data.ApkInspector.inspectFile(app, File(single.path))
+                                            parsed to (if (parsed == null) str(com.droid.wayfinder.R.string.properties_apk_unavailable) else null)
+                                        }
+                                    } else if (!isLocalDocumentEntry(single)) {
+                                        null to str(com.droid.wayfinder.R.string.properties_apk_local_only)
+                                    } else {
+                                        val parsed = com.droid.wayfinder.data.ApkInspector.inspectStagedStream(
+                                            context = app,
+                                            openInput = { repo.fs(single.path).openInput(single.path) },
+                                        )
+                                        parsed to (if (parsed == null) str(com.droid.wayfinder.R.string.properties_apk_unavailable) else null)
+                                    }
+                                }
+                                patch { it.copy(apkInfo = info, apkLoading = false, apkError = err) }
+                            } catch (e: CancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                patch { it.copy(apkLoading = false, apkError = str(com.droid.wayfinder.R.string.properties_apk_unavailable)) }
+                            } catch (_: Exception) {
+                                patch { it.copy(apkLoading = false, apkError = str(com.droid.wayfinder.R.string.properties_apk_unavailable)) }
+                            }
+                        }
+                    }
                 }
                 patch { it.copy(hashProgress = "Computing SHA-256 & CRC32…") }
                 hashJob?.cancel()
@@ -2594,6 +2633,30 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                 openInput = { repo.fs(entry.path).openInput(entry.path) },
             )
         }
+    }
+
+    private fun isLocalDocumentEntry(entry: FileEntry): Boolean {
+        val contentUri = when {
+            FsPath.isSaf(entry.path) -> saf.documentUriOf(entry.path)
+            FsPath.isDoc(entry.path) -> com.droid.wayfinder.data.SystemDocumentsBridge.toDocumentsContractUri(entry.path, tree = false)
+            else -> null
+        }
+        return contentUri != null && com.droid.wayfinder.data.ImageInspector.isLocalDocumentAuthority(contentUri.authority)
+    }
+
+    private suspend fun inspectApkEntry(entry: FileEntry): com.droid.wayfinder.data.ApkInfo? {
+        if (entry.isLink) return null
+        if (FsPath.isLocalFile(entry.path)) {
+            if (isUnsafeToExpose(entry.path)) return null
+            return com.droid.wayfinder.data.ApkInspector.inspectFile(app, File(entry.path))
+        }
+        if (isLocalDocumentEntry(entry)) {
+            return com.droid.wayfinder.data.ApkInspector.inspectStagedStream(
+                context = app,
+                openInput = { repo.fs(entry.path).openInput(entry.path) },
+            )
+        }
+        return null
     }
 
     // ---------------------------------------------------------------- import (drop from other apps)
