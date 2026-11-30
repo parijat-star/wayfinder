@@ -166,7 +166,7 @@ fun Toolbar(
             contentColor = cs.onSurfaceVariant,
             disabledContentColor = cs.onSurface.copy(alpha = 0.38f),
         )
-        val selectedEntries = remember(tab.entries, tab.searchResults, tab.recentsFilter, tab.selection, s.showHidden) {
+        val selectedEntries = remember(tab.entries, tab.searchResults, tab.recentsFilter, tab.recentsNowMs, tab.selection, s.showHidden) {
             if (tab.selection.isEmpty()) emptyList()
             else tab.visible(s.showHidden).filter { it.path in tab.selection }
         }
@@ -643,14 +643,20 @@ private fun SearchFilterRow(vm: BrowserViewModel, tab: TabState) {
     val cs = MaterialTheme.colorScheme
     val f = tab.searchFilter
     val focusCoord = LocalFocusCoordinator.current
-    val lastRequester = remember { FocusRequester() }
+    val modifiedRequester = remember { FocusRequester() }
+    val clearRequester = remember { FocusRequester() }
+    var clearFocused by remember { mutableStateOf(false) }
     val showClear = f.category != SearchCategory.All || f.modified != ModifiedRange.Any
+    val effectiveLastRequester = if (showClear) clearRequester else modifiedRequester
     androidx.compose.runtime.SideEffect {
-        focusCoord.activeToolbarLastRequester = lastRequester
+        focusCoord.activeToolbarLastRequester = effectiveLastRequester
     }
-    androidx.compose.runtime.DisposableEffect(lastRequester) {
+    androidx.compose.runtime.DisposableEffect(modifiedRequester, clearRequester) {
         onDispose {
-            if (focusCoord.activeToolbarLastRequester === lastRequester) {
+            if (
+                focusCoord.activeToolbarLastRequester === modifiedRequester ||
+                focusCoord.activeToolbarLastRequester === clearRequester
+            ) {
                 focusCoord.activeToolbarLastRequester = null
             }
         }
@@ -678,12 +684,19 @@ private fun SearchFilterRow(vm: BrowserViewModel, tab: TabState) {
             selected = f.modified,
             label = { stringResource(it.labelRes()) },
             active = f.modified != ModifiedRange.Any,
-            focusRequester = if (!showClear) lastRequester else null,
+            focusRequester = modifiedRequester,
         ) { vm.setSearchFilter(f.copy(modified = it)) }
         if (showClear) {
             TextButton(
-                onClick = { vm.setSearchFilter(f.copy(category = SearchCategory.All, modified = ModifiedRange.Any)) },
-                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRequester(lastRequester).focusRing(RoundedCornerShape(20.dp)),
+                onClick = {
+                    val restoreFocus = clearFocused
+                    if (restoreFocus) runCatching { modifiedRequester.requestFocus() }
+                    vm.setSearchFilter(f.copy(category = SearchCategory.All, modified = ModifiedRange.Any))
+                },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .focusRequester(clearRequester)
+                    .onFocusChanged { clearFocused = it.isFocused }
+                    .focusRing(RoundedCornerShape(20.dp)),
             ) { Text(stringResource(R.string.action_clear_filters), maxLines = 1, softWrap = false) }
         }
         val n = tab.searchResults?.size
@@ -694,26 +707,34 @@ private fun SearchFilterRow(vm: BrowserViewModel, tab: TabState) {
     }
 }
 
+internal const val RECENTS_INLINE_CATEGORY_MIN_WIDTH_DP = 1020f
+
 /**
  * Always-visible filter bar in the Recents view: shows inline one-tap category chips when [wide]
  * fits the full row, and collapses categories into a single dropdown [ChipMenu] (matching
- * [SearchFilterRow]) on narrow viewports.
+ * [SearchFilterRow]) on narrow viewports or enlarged font scales.
  */
 @Composable
 private fun RecentsFilterRow(vm: BrowserViewModel, tab: TabState, wide: Dp) {
     val cs = MaterialTheme.colorScheme
     val rf = tab.recentsFilter
-    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
-    val collapseCategories = wide < (880f * fontScale).dp
+    val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 2.0f)
+    val collapseCategories = wide < (RECENTS_INLINE_CATEGORY_MIN_WIDTH_DP * fontScale).dp
     val focusCoord = LocalFocusCoordinator.current
-    val lastRequester = remember { FocusRequester() }
+    val modifiedRequester = remember { FocusRequester() }
+    val clearRequester = remember { FocusRequester() }
+    var clearFocused by remember { mutableStateOf(false) }
     val showClear = !rf.isDefault
+    val effectiveLastRequester = if (showClear) clearRequester else modifiedRequester
     androidx.compose.runtime.SideEffect {
-        focusCoord.activeToolbarLastRequester = lastRequester
+        focusCoord.activeToolbarLastRequester = effectiveLastRequester
     }
-    androidx.compose.runtime.DisposableEffect(lastRequester) {
+    androidx.compose.runtime.DisposableEffect(modifiedRequester, clearRequester) {
         onDispose {
-            if (focusCoord.activeToolbarLastRequester === lastRequester) {
+            if (
+                focusCoord.activeToolbarLastRequester === modifiedRequester ||
+                focusCoord.activeToolbarLastRequester === clearRequester
+            ) {
                 focusCoord.activeToolbarLastRequester = null
             }
         }
@@ -754,12 +775,19 @@ private fun RecentsFilterRow(vm: BrowserViewModel, tab: TabState, wide: Dp) {
             selected = rf.modified,
             label = { stringResource(it.labelRes()) },
             active = rf.modified != ModifiedRange.Month,
-            focusRequester = if (!showClear) lastRequester else null,
+            focusRequester = modifiedRequester,
         ) { vm.setRecentsFilter(rf.copy(modified = it), tab.id) }
         if (showClear) {
             TextButton(
-                onClick = { vm.setRecentsFilter(RecentsFilter(), tab.id) },
-                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRequester(lastRequester).focusRing(RoundedCornerShape(20.dp)),
+                onClick = {
+                    val restoreFocus = clearFocused
+                    if (restoreFocus) runCatching { modifiedRequester.requestFocus() }
+                    vm.setRecentsFilter(RecentsFilter(), tab.id)
+                },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .focusRequester(clearRequester)
+                    .onFocusChanged { clearFocused = it.isFocused }
+                    .focusRing(RoundedCornerShape(20.dp)),
             ) { Text(stringResource(R.string.action_clear_filters), maxLines = 1, softWrap = false) }
         }
     }
@@ -774,23 +802,53 @@ private fun <T> ChipMenu(
     focusRequester: FocusRequester? = null,
     onPick: (T) -> Unit,
 ) {
+    val cs = MaterialTheme.colorScheme
     var open by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val chipShape = RoundedCornerShape(8.dp)
+    val baseBg = if (active) cs.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent
+    val labelColor = if (active) cs.onSecondaryContainer else cs.onSurfaceVariant
     Box {
-        FilterChip(
-            selected = active,
-            onClick = { open = true },
-            elevation = null,
-            label = { Text(label(selected), maxLines = 1, softWrap = false) },
-            trailingIcon = { Icon(Icons.Outlined.ArrowDropDown, null, Modifier.size(18.dp)) },
+        Box(
             modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-                .focusRing(RoundedCornerShape(8.dp)),
-        )
+                .focusRing(chipShape)
+                .semantics { role = Role.DropdownList }
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.DropdownList,
+                ) { open = true },
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                Modifier.heightIn(min = 32.dp)
+                    .clip(chipShape)
+                    .background(baseBg)
+                    .then(
+                        if (hovered) Modifier.background(labelColor.copy(alpha = 0.08f))
+                        else Modifier,
+                    )
+                    .then(
+                        if (!active) Modifier.border(1.dp, cs.outlineVariant, chipShape)
+                        else Modifier,
+                    )
+                    .padding(start = 16.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(label(selected), style = MaterialTheme.typography.labelLarge, color = labelColor, maxLines = 1, softWrap = false)
+                Icon(Icons.Outlined.ArrowDropDown, null, Modifier.padding(start = 8.dp).size(18.dp), tint = labelColor)
+            }
+        }
         DropdownMenu(open, { open = false }) {
             options.forEach { o ->
+                val isSelected = o == selected
                 DropdownMenuItem(
-                    { Text(label(o)) }, { open = false; onPick(o) },
-                    leadingIcon = { if (o == selected) Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) else Box(Modifier.size(18.dp)) },
+                    text = { Text(label(o)) },
+                    onClick = { open = false; onPick(o) },
+                    modifier = Modifier.semantics { this.selected = isSelected },
+                    leadingIcon = { if (isSelected) Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) else Box(Modifier.size(18.dp)) },
                 )
             }
         }

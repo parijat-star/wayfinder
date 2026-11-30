@@ -300,13 +300,65 @@ class RecentFilesAndFilterTest {
             since = nowMs - 86_400_000L,
         )
         assertEquals(listOf("legit.pdf"), mediaResults.map { it.name })
+        assertTrue("queryMediaStore must populate POSIX mode bits", mediaResults.single().mode != 0)
+        assertTrue(FileInfo.posixString(mediaResults.single().mode).startsWith("-"))
+
+        // Symlinked root itself must be rejected via NOFOLLOW_LINKS in both queryMediaStore and scan:
+        val rootSymlink = File(tmp.root, "symlink_root_mount")
+        java.nio.file.Files.createSymbolicLink(rootSymlink.toPath(), outside.toPath())
+        assertTrue(
+            "Symlinked root must be rejected in queryMediaStore",
+            RecentFiles.queryMediaStore(ctx, listOf(rootSymlink.path), since = 0L).isEmpty(),
+        )
+        assertTrue(
+            "Symlinked root must be rejected in scan",
+            RecentFiles.scan(listOf(rootSymlink.path), since = 0L, perCategory = true).isEmpty(),
+        )
+        assertTrue(
+            "Private app dirs must be rejected in scan too",
+            RecentFiles.scan(listOf(privateDir.path), since = 0L, perCategory = true, privateDirs = listOf(privateDir.path)).isEmpty(),
+        )
+
+        // Case-insensitive Android/ directory at root (android/, ANDROID/) must be blocked on FUSE/FAT/exFAT:
+        File(root, "android/data/com.example/leak.pdf").apply { parentFile?.mkdirs(); writeText("x"); setLastModified(nowMs) }
+        File(root, "ANDROID/obb/com.example/blob.pdf").apply { parentFile?.mkdirs(); writeText("x"); setLastModified(nowMs) }
+        assertNull(RecentFiles.isSafeMediaStorePath("${root.path}/android/data/com.example/leak.pdf", listOf(root.path)))
+        assertNull(RecentFiles.isSafeMediaStorePath("${root.path}/ANDROID/obb/com.example/blob.pdf", listOf(root.path)))
+        assertNull(RecentFiles.isSafeMediaStorePath("/data/data/com.droid.wayfinder/shared_prefs/x.pdf", listOf("/data/data")))
 
         val scanResults = RecentFiles.scan(
-            roots = listOf(root.path),
+            roots = listOf(root.path, "/proc", "/sys", "/dev"),
             since = nowMs - 86_400_000L,
             perCategory = true,
+            privateDirs = listOf(privateDir.path),
         )
         assertEquals(listOf("legit.pdf"), scanResults.map { it.name })
+        assertTrue("scan must populate POSIX mode bits", scanResults.single().mode != 0)
+        assertTrue(FileInfo.posixString(scanResults.single().mode).startsWith("-"))
+
+        // Pre-cancelled CancellationSignal must abort queryMediaStore immediately:
+        val canceled = android.os.CancellationSignal().apply { cancel() }
+        assertTrue(RecentFiles.queryMediaStore(ctx, listOf(root.path), since = 0L, cancellationSignal = canceled).isEmpty())
+
+        // SQL selection pushes directory & build/hidden subtree exclusions into SQLite:
+        val (sql, sqlArgs) = RecentFiles.buildMediaStoreSelection("1000", listOf("/storage/emulated/0"))
+        assertTrue(sql.contains(MediaStore.Files.FileColumns.MIME_TYPE))
+        assertTrue(sqlArgs.contains(DocumentsContract.Document.MIME_TYPE_DIR))
+        assertTrue(sqlArgs.contains("%/Android/%"))
+        assertTrue(sqlArgs.contains("%/node_modules/%"))
+        assertTrue(sqlArgs.contains("%/build/%"))
+        assertTrue(sqlArgs.contains("%/.%"))
+
+        // TabState.visible() is pure using TabState.recentsNowMs without System.currentTimeMillis():
+        val tenDaysMs = 10L * 86_400_000L
+        val tabSnap = com.droid.wayfinder.ui.TabState(
+            id = 1L,
+            path = FsPath.RECENTS_ROOT,
+            entries = listOf(FileEntry("/s/old.pdf", "old.pdf", false, modified = fixedNow - tenDaysMs)),
+            recentsFilter = RecentsFilter(category = SearchCategory.Docs, modified = ModifiedRange.Week),
+            recentsNowMs = fixedNow,
+        )
+        assertTrue("10-day-old file is hidden under Week relative to pure recentsNowMs", tabSnap.visible(showHidden = false).isEmpty())
     }
 
     @Test

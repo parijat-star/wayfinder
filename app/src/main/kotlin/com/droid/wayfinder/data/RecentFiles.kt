@@ -15,6 +15,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.PosixFilePermission
 import java.util.EnumMap
 import java.util.Locale
 import java.util.PriorityQueue
@@ -55,10 +56,34 @@ object RecentFiles {
         "idsig",
     )
 
+    internal val FORBIDDEN_SYSTEM_PREFIXES: List<String> = listOf(
+        "/data/data",
+        "/data/user",
+        "/data/user_de",
+        "/data/system",
+        "/data/misc",
+        "/proc",
+        "/sys",
+        "/dev",
+        "/system",
+        "/vendor",
+        "/apex",
+        "/etc",
+    )
+
+    private inline fun <T> tryOrNull(block: () -> T): T? =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+
     internal fun isExcludedBuildDir(name: String, parentDir: File?): Boolean {
         if (name in EXCLUDED_BUILD_DIRS) return true
         if (name == "target" && parentDir != null) {
-            val p = parentDir.toPath()
+            val p = tryOrNull { parentDir.toPath() } ?: return false
             if (lstatExists(p.resolve("Cargo.toml")) || lstatExists(p.resolve("pom.xml"))) return true
         }
         return false
@@ -72,53 +97,87 @@ object RecentFiles {
     }
 
     private fun lstatExists(path: Path): Boolean =
-        runCatching { Files.exists(path, LinkOption.NOFOLLOW_LINKS) }.getOrDefault(false)
+        tryOrNull { Files.exists(path, LinkOption.NOFOLLOW_LINKS) } ?: false
 
     /** True when [path] is an existing regular file and NOT a symbolic link, directory, FIFO, socket, or device node. */
     fun isValidRegularFileNoFollow(path: String): Boolean =
         readRegularFileAttrsNoFollow(path) != null
 
     private fun readRegularFileAttrsNoFollow(path: String): BasicFileAttributes? =
-        runCatching {
+        tryOrNull {
             val attrs = Files.readAttributes(Paths.get(path), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
             if (attrs.isRegularFile && !attrs.isSymbolicLink) attrs else null
-        }.getOrNull()
+        }
+
+    private fun posixModeNoFollow(path: String, nioPath: Path): Int {
+        val osMode = FileInfo.mode(path)
+        if (osMode != 0) return osMode
+        val perms = tryOrNull { Files.getPosixFilePermissions(nioPath, LinkOption.NOFOLLOW_LINKS) } ?: return 0
+        var bits = 0x8000 // S_IFREG
+        if (PosixFilePermission.OWNER_READ in perms) bits = bits or 0x100
+        if (PosixFilePermission.OWNER_WRITE in perms) bits = bits or 0x080
+        if (PosixFilePermission.OWNER_EXECUTE in perms) bits = bits or 0x040
+        if (PosixFilePermission.GROUP_READ in perms) bits = bits or 0x020
+        if (PosixFilePermission.GROUP_WRITE in perms) bits = bits or 0x010
+        if (PosixFilePermission.GROUP_EXECUTE in perms) bits = bits or 0x008
+        if (PosixFilePermission.OTHERS_READ in perms) bits = bits or 0x004
+        if (PosixFilePermission.OTHERS_WRITE in perms) bits = bits or 0x002
+        if (PosixFilePermission.OTHERS_EXECUTE in perms) bits = bits or 0x001
+        return bits
+    }
 
     /** O(1) `NOFOLLOW_LINKS` dentry check for `.nomedia` or Python `pyvenv.cfg` markers inside [dir]. */
     private fun hasDirExclusionMarkerFast(dir: File): Boolean {
-        val p = runCatching { dir.toPath() }.getOrNull() ?: return false
+        val p = tryOrNull { dir.toPath() } ?: return false
         return lstatExists(p.resolve(".nomedia")) ||
             lstatExists(p.resolve(".NOMEDIA")) ||
             lstatExists(p.resolve(".NoMedia")) ||
             lstatExists(p.resolve("pyvenv.cfg"))
     }
 
+    private fun isForbiddenOrPrivate(path: String, privateDirs: List<String>): Boolean {
+        if (path == "/") return true
+        if (FORBIDDEN_SYSTEM_PREFIXES.any { FsPath.isWithin(it, path) }) return true
+        if (privateDirs.any { FsPath.isWithin(it, path) }) return true
+        return false
+    }
+
     /** Checks only the root directory itself (never parent OS/temp directories above the mounted root). */
     private fun isRootExcluded(root: File, skip: (File) -> Boolean, privateDirs: List<String> = emptyList()): Boolean {
         val path = root.path
-        if (privateDirs.any { priv -> FsPath.isWithin(priv, path) }) return true
-        val canonical = runCatching { root.canonicalPath }.getOrNull()
-        if (canonical != null && privateDirs.any { priv -> FsPath.isWithin(priv, canonical) }) return true
+        if (isForbiddenOrPrivate(path, privateDirs)) return true
+        val canonical = tryOrNull { root.canonicalPath }
+        if (canonical != null && isForbiddenOrPrivate(canonical, privateDirs)) return true
         return skip(root) || hasDirExclusionMarkerFast(root)
     }
 
-    private fun privateAppDirs(context: Context): List<String> = buildList {
+    private fun validateLocalRootDir(rawRoot: String, skip: (File) -> Boolean, privateDirs: List<String>): File? {
+        if (!FsPath.isLocalFile(rawRoot) || rawRoot.contains('\u0000')) return null
+        val norm = File(rawRoot).path.trimEnd('/').ifEmpty { "/" }
+        if (norm == "/") return null
+        val rf = File(norm)
+        val nioPath = tryOrNull { rf.toPath() } ?: return null
+        val isRealDir = tryOrNull {
+            Files.isDirectory(nioPath, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(nioPath)
+        } ?: false
+        if (!isRealDir) return null
+        if (isRootExcluded(rf, skip, privateDirs)) return null
+        return rf
+    }
+
+    internal fun privateAppDirs(context: Context): List<String> = buildList {
         context.applicationInfo?.dataDir?.takeIf { it.isNotBlank() }?.let { d ->
             add(d)
-            runCatching { File(d).canonicalPath }.getOrNull()?.let { add(it) }
+            tryOrNull { File(d).canonicalPath }?.let { add(it) }
         }
-        runCatching { context.createDeviceProtectedStorageContext().dataDir }
-            .getOrNull()
+        tryOrNull { context.createDeviceProtectedStorageContext().dataDir }
             ?.path
             ?.takeIf { it.isNotBlank() }
             ?.let { d ->
                 add(d)
-                runCatching { File(d).canonicalPath }.getOrNull()?.let { add(it) }
+                tryOrNull { File(d).canonicalPath }?.let { add(it) }
             }
     }.distinct()
-
-    private fun isWithinAny(roots: List<String>, path: String): Boolean =
-        roots.any { root -> FsPath.isWithin(root, path) }
 
     private fun isAncestorExcluded(
         dirPath: String,
@@ -145,30 +204,57 @@ object RecentFiles {
 
     /**
      * Validates an untrusted `_data` path from [MediaStore] against [normalizedRoots], rejecting NUL bytes,
-     * relative paths, traversal segments (`.` / `..`), hidden dot segments, root `Android/`, build folders,
-     * and compiler intermediate files. Returns `(cleanPath, matchedRoot)` or `null`.
+     * relative paths, traversal segments (`.` / `..`), hidden dot segments, system prefixes, case-insensitive
+     * root `Android/`, build folders, and compiler intermediate files. Returns `(cleanPath, matchedRoot)` or `null`.
      */
     fun isSafeMediaStorePath(rawPath: String?, normalizedRoots: List<String>): Pair<String, String>? {
         if (rawPath.isNullOrBlank() || !rawPath.startsWith('/') || rawPath.length > MAX_PATH_CHARS || rawPath.contains('\u0000')) {
             return null
         }
         val clean = rawPath.trimEnd('/').ifEmpty { "/" }
+        if (FORBIDDEN_SYSTEM_PREFIXES.any { FsPath.isWithin(it, clean) }) return null
         val matchedRoot = normalizedRoots
             .sortedByDescending { it.length }
             .firstOrNull { root ->
-                if (root == "/") clean.length > 1 else clean.startsWith("$root/")
+                if (root == "/") false else clean.startsWith("$root/")
             } ?: return null
-        val rel = if (matchedRoot == "/") clean.removePrefix("/") else clean.removePrefix("$matchedRoot/")
+        val rel = clean.removePrefix("$matchedRoot/")
         if (rel.isEmpty()) return null
         val segs = rel.split('/')
         if (segs.size > FsPath.MAX_DEPTH) return null
         if (segs.any { !FsPath.isSafeName(it) || it.startsWith('.') }) return null
-        if (segs.first() == "Android") return null
+        if (segs.first().equals("Android", ignoreCase = true)) return null
         for (i in 0 until segs.lastIndex) {
             if (segs[i] in EXCLUDED_BUILD_DIRS) return null
         }
         if (isExcludedArtifactFile(segs.last())) return null
         return clean to matchedRoot
+    }
+
+    internal fun buildMediaStoreSelection(sinceSec: String, normalizedRoots: List<String>): Pair<String, Array<String>> {
+        val clauses = ArrayList<String>(8)
+        val args = ArrayList<String>(9)
+        clauses += "${MediaStore.Files.FileColumns.DATE_MODIFIED} >= ?"
+        args += sinceSec
+        clauses += "(${MediaStore.Files.FileColumns.MIME_TYPE} IS NULL OR " +
+            "(${MediaStore.Files.FileColumns.MIME_TYPE} != ? AND ${MediaStore.Files.FileColumns.MIME_TYPE} != ?))"
+        args += DocumentsContract.Document.MIME_TYPE_DIR
+        args += "resource/folder"
+        val subtreePatterns = listOf(
+            "/Android/" to "%/Android/%",
+            "/node_modules/" to "%/node_modules/%",
+            "/build/" to "%/build/%",
+            "/CMakeFiles/" to "%/CMakeFiles/%",
+            "/DerivedData/" to "%/DerivedData/%",
+            "/." to "%/.%",
+        )
+        for ((core, likePattern) in subtreePatterns) {
+            if (normalizedRoots.none { it.contains(core, ignoreCase = true) }) {
+                clauses += "${MediaStore.Files.FileColumns.DATA} NOT LIKE ?"
+                args += likePattern
+            }
+        }
+        return clauses.joinToString(" AND ") to args.toTypedArray()
     }
 
     private fun pushBounded(queue: PriorityQueue<FileEntry>, entry: FileEntry, limit: Int) {
@@ -200,18 +286,15 @@ object RecentFiles {
         isActive: () -> Boolean = { true },
         cancellationSignal: CancellationSignal? = null,
     ): List<FileEntry> {
-        if (limit <= 0 || maxRows <= 0 || roots.isEmpty() || !isActive()) return emptyList()
+        fun keepGoing(): Boolean = isActive() && cancellationSignal?.isCanceled != true
+        if (limit <= 0 || maxRows <= 0 || roots.isEmpty() || !keepGoing()) return emptyList()
         val privateDirs = privateAppDirs(context)
         val normalizedRoots = roots.mapNotNull { r ->
-            if (!FsPath.isLocalFile(r) || r.contains('\u0000')) return@mapNotNull null
-            val f = File(r)
-            if (!f.isDirectory) return@mapNotNull null
-            val norm = f.path.trimEnd('/').ifEmpty { "/" }
-            if (isRootExcluded(f, skip, privateDirs)) null else norm
+            validateLocalRootDir(r, skip, privateDirs)?.path
         }.distinct()
         if (normalizedRoots.isEmpty()) return emptyList()
 
-        val uri = runCatching { MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL) }.getOrNull() ?: return emptyList()
+        val uri = tryOrNull { MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL) } ?: return emptyList()
         val projection = arrayOf(
             MediaStore.Files.FileColumns.DATA,
             MediaStore.Files.FileColumns.DISPLAY_NAME,
@@ -220,9 +303,10 @@ object RecentFiles {
             MediaStore.Files.FileColumns.MIME_TYPE,
         )
         val sinceSec = (since.coerceAtLeast(0L) / 1000L).toString()
+        val (sqlSelection, sqlArgs) = buildMediaStoreSelection(sinceSec, normalizedRoots)
         val queryArgs = Bundle().apply {
-            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Files.FileColumns.DATE_MODIFIED} >= ?")
-            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(sinceSec))
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, sqlSelection)
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, sqlArgs)
             putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaStore.Files.FileColumns.DATE_MODIFIED))
             putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
             putInt(ContentResolver.QUERY_ARG_LIMIT, maxRows)
@@ -239,13 +323,13 @@ object RecentFiles {
                 val modIdx = c.getColumnIndex(MediaStore.Files.FileColumns.DATE_MODIFIED)
                 val mimeIdx = c.getColumnIndex(MediaStore.Files.FileColumns.MIME_TYPE)
                 var rows = 0
-                while (rows < maxRows && isActive() && c.moveToNext()) {
+                while (rows < maxRows && keepGoing() && c.moveToNext()) {
                     rows++
                     val mime = if (mimeIdx >= 0 && !c.isNull(mimeIdx)) c.getString(mimeIdx) else null
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR || mime == "resource/folder") continue
                     val rawPath = if (!c.isNull(dataIdx)) c.getString(dataIdx) else null
                     val (cleanPath, matchedRoot) = isSafeMediaStorePath(rawPath, normalizedRoots) ?: continue
-                    if (isWithinAny(privateDirs, cleanPath) || !seenPaths.add(cleanPath)) continue
+                    if (isForbiddenOrPrivate(cleanPath, privateDirs) || !seenPaths.add(cleanPath)) continue
                     val rawMod = if (modIdx >= 0 && !c.isNull(modIdx)) c.getLong(modIdx) else 0L
                     if (rawMod <= 0L) continue
                     val modMs = if (rawMod > 100_000_000_000L) rawMod else rawMod * 1000L
@@ -260,23 +344,33 @@ object RecentFiles {
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             // Provider unavailable or OperationCanceledException on cancellationSignal.cancel().
-            if (!isActive()) return emptyList()
+            if (!keepGoing()) return emptyList()
         }
 
         val verified = ArrayList<FileEntry>()
         for (q in buckets.values) {
             for (candidate in q) {
-                if (!isActive()) return emptyList()
-                val attrs = readRegularFileAttrsNoFollow(candidate.path) ?: continue
+                if (!keepGoing()) return emptyList()
+                val nioPath = tryOrNull { Paths.get(candidate.path) } ?: continue
+                val attrs = tryOrNull {
+                    val a = Files.readAttributes(nioPath, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                    if (a.isRegularFile && !a.isSymbolicLink) a else null
+                } ?: continue
                 val f = File(candidate.path)
                 if (skip(f)) continue
-                val canonical = runCatching { f.canonicalPath }.getOrNull()
-                if (canonical != null && isWithinAny(privateDirs, canonical)) continue
+                val canonical = tryOrNull { f.canonicalPath }
+                if (canonical != null && isForbiddenOrPrivate(canonical, privateDirs)) continue
                 val actualMod = attrs.lastModifiedTime().toMillis().takeIf { it > 0L } ?: candidate.modified
                 if (actualMod < since) continue
-                verified.add(candidate.copy(size = attrs.size().coerceAtLeast(0L), modified = actualMod))
+                verified.add(
+                    candidate.copy(
+                        size = attrs.size().coerceAtLeast(0L),
+                        modified = actualMod,
+                        mode = posixModeNoFollow(candidate.path, nioPath),
+                    ),
+                )
             }
         }
         return verified.sortedByDescending { it.modified }
@@ -322,6 +416,7 @@ object RecentFiles {
         limit: Int = 200,
         maxDirs: Int = 20_000,
         perCategory: Boolean = false,
+        privateDirs: List<String> = emptyList(),
         skip: (File) -> Boolean = { false },
         isActive: () -> Boolean = { true },
     ): List<FileEntry> {
@@ -333,10 +428,7 @@ object RecentFiles {
         val visitedDirs = HashSet<String>()
         val seenFiles = HashSet<String>()
         for (r in roots) {
-            if (!FsPath.isLocalFile(r) || r.contains('\u0000')) continue
-            val rf = File(r)
-            if (!rf.isDirectory) continue
-            if (isRootExcluded(rf, skip)) continue
+            val rf = validateLocalRootDir(r, skip, privateDirs) ?: continue
             if (visitedDirs.add(rf.path)) {
                 rootSet.add(rf.path)
                 queue.add(QueuedDir(rf, depth = 0))
@@ -353,16 +445,16 @@ object RecentFiles {
                 val name = childPath.fileName?.toString() ?: continue
                 if (!FsPath.isSafeName(name) || name.startsWith(".")) continue
                 val fullPath = childPath.toString()
-                if (fullPath.length > MAX_PATH_CHARS) continue
+                if (fullPath.length > MAX_PATH_CHARS || isForbiddenOrPrivate(fullPath, privateDirs)) continue
                 val attrs = try {
                     Files.readAttributes(childPath, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-                } catch (_: Throwable) {
+                } catch (_: Exception) {
                     continue
                 }
                 if (attrs.isSymbolicLink) continue
                 if (attrs.isDirectory) {
                     if (depth + 1 >= FsPath.MAX_DEPTH) continue
-                    if (isRootDir && name == "Android") continue
+                    if (isRootDir && name.equals("Android", ignoreCase = true)) continue
                     if (isExcludedBuildDir(name, dir)) continue
                     val childFile = childPath.toFile()
                     if (!skip(childFile) && visitedDirs.add(childFile.path)) {
@@ -382,7 +474,18 @@ object RecentFiles {
                 if (targetQueue.size >= limit && m <= targetQueue.peek()!!.modified) continue
                 val childFile = File(fullPath)
                 if (skip(childFile) || !seenFiles.add(fullPath)) continue
-                targetQueue.add(FileEntry(fullPath, name, false, size = attrs.size().coerceAtLeast(0L), modified = m))
+                val canonical = tryOrNull { childFile.canonicalPath }
+                if (canonical != null && isForbiddenOrPrivate(canonical, privateDirs)) continue
+                targetQueue.add(
+                    FileEntry(
+                        path = fullPath,
+                        name = name,
+                        isDir = false,
+                        size = attrs.size().coerceAtLeast(0L),
+                        modified = m,
+                        mode = posixModeNoFollow(fullPath, childPath),
+                    ),
+                )
                 if (targetQueue.size > limit) targetQueue.poll()
             }
         }
@@ -411,7 +514,7 @@ object RecentFiles {
                 }
                 out
             }
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
             val kids = dir.listFiles() ?: return null
             if (kids.any { it.name.equals(".nomedia", ignoreCase = true) || it.name == "pyvenv.cfg" }) null
             else kids.map { it.toPath() }

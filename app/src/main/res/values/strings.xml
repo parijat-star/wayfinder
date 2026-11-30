@@ -564,7 +564,7 @@
     <string name="filter_date_year" description="Date-range filter dropdown option in Search showing files modified since January 1 of the current year. [CHAR_LIMIT=22]">This year</string>
     <string name="action_clear_filters" description="Button label in the search and Recents filter bars and empty-filter state to reset active category and date filters. [CHAR_LIMIT=25]">Clear filters</string>
     <string name="empty_recents_filtered_title" description="Centered heading shown inside Recents when active category or date filters match zero recent files. [CHAR_LIMIT=40]">No matching recent files</string>
-    <string name="empty_recents_filtered_body" description="Body text under the filtered-empty Recents heading explaining why no items are visible. [CHAR_LIMIT=75]">No files changed in this time range match the selected filter.</string>
+    <string name="empty_recents_filtered_body" description="Body text under the filtered-empty Recents heading explaining why no items are visible. [CHAR_LIMIT=95]">No files changed in this time range match the selected filter.</string>
     <string name="palette_filter_recents" description="Command palette command title to filter the Recents view by file category. %1$s is the category label (e.g. Images, Videos). [CHAR_LIMIT=40]">Filter Recents: %1$s</string>
     <string name="palette_filter_recents_desc" description="Command palette subtitle describing a Recents category filter command. %1$s is the category label (e.g. Images). [CHAR_LIMIT=55]">Show %1$s in Recents</string>
     <string name="palette_clear_recents_filters" description="Command palette command title to clear active filters in the Recents view. [CHAR_LIMIT=35]">Clear Recents filters</string>

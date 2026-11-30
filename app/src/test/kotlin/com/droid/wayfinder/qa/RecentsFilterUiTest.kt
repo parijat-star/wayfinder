@@ -156,7 +156,19 @@ class RecentsFilterUiTest {
         assertTrue("Navigating to Recents must keep recentsCache warm", harness.vm.hasCachedRecents())
         idle(harness)
 
-        // Keyboard path: in Grid view, Shift+Tab from Recents file list reaches the active 'Clear filters' button, and Enter clears it:
+        // ChipMenu trigger uses Role.DropdownList (never Role.Checkbox / ToggleableState):
+        val dateChipSemantics = rule.onNodeWithText("Last 30 days").fetchSemanticsNode().config
+        assertEquals(
+            androidx.compose.ui.semantics.Role.DropdownList,
+            dateChipSemantics[androidx.compose.ui.semantics.SemanticsProperties.Role],
+        )
+        assertFalse(
+            "ChipMenu trigger must not expose ToggleableState",
+            androidx.compose.ui.semantics.SemanticsProperties.ToggleableState in dateChipSemantics,
+        )
+
+        // Keyboard path: in Grid view, Shift+Tab from Recents file list reaches the active 'Clear filters' button,
+        // and Enter clears it while transferring focus onto the 'Last 30 days' ModifiedRange chip:
         harness.vm.setViewMode(com.droid.wayfinder.data.ViewMode.Grid)
         idle(harness)
         rule.onNode(isFocused()).performKeyInput {
@@ -166,6 +178,42 @@ class RecentsFilterUiTest {
         rule.onNode(isFocused()).performKeyInput { pressKey(Key.Enter) }
         idle(harness)
         assertTrue("Keyboard Enter on 'Clear filters' resets RecentsFilter", harness.s.active.recentsFilter.isDefault)
+        assertTrue(
+            "Focus must transfer to ModifiedRange chip rather than dropping when 'Clear filters' unmounts",
+            isFocused().matches(rule.onNodeWithText("Last 30 days").fetchSemanticsNode()),
+        )
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w920dp-h800dp-land-xhdpi")
+    fun medium920dpViewportAlsoCollapsesCategoriesIntoDropdownMenu() {
+        val harness = VmHarness().also { h = it }
+        harness.file("Pictures/photo.jpg", "jpg")
+        harness.navigate(FsPath.RECENTS_ROOT)
+
+        rule.setContent {
+            WayfinderTheme(false) {
+                AppRoot(harness.vm)
+            }
+        }
+        idle(harness)
+
+        // At 920dp (< 1020dp threshold), categories collapse into the single 'All' dropdown so 'Last 30 days' never clips:
+        rule.onNodeWithText("All").assertIsDisplayed()
+        rule.onNodeWithText("Last 30 days").assertIsDisplayed()
+        assertEquals(0, rule.onAllNodes(androidx.compose.ui.test.hasText("Images")).fetchSemanticsNodes().size)
+
+        // Opening the dropdown exposes Selected semantics on the active option:
+        rule.onNodeWithText("All").performClick()
+        idle(harness)
+        val menuAllNodes = rule.onAllNodes(androidx.compose.ui.test.hasText("All")).fetchSemanticsNodes()
+        assertTrue(
+            "Selected DropdownMenuItem must expose SemanticsProperties.Selected = true",
+            menuAllNodes.any {
+                it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Selected) &&
+                    it.config[androidx.compose.ui.semantics.SemanticsProperties.Selected]
+            },
+        )
     }
 
     @Test
@@ -244,5 +292,65 @@ class RecentsFilterUiTest {
 
         assertEquals(SearchCategory.Videos, harness.s.mainTab.recentsFilter.category)
         assertEquals(SearchCategory.Docs, harness.s.secondary!!.recentsFilter.category)
+    }
+
+    @Test
+    fun selectionPrunedAcrossSearchAndHiddenToggleAndExpiredCacheOrLastDeletedFileRefreshesCleanly() {
+        val harness = VmHarness().also { h = it }
+        val sunset = harness.file("Pictures/sunset.jpg", "jpg")
+        val guide = harness.file("Download/guide.pdf", "pdf")
+        val dotFile = harness.file("Download/.secret.txt", "hidden")
+        harness.navigate(FsPath.RECENTS_ROOT)
+
+        rule.setContent {
+            WayfinderTheme(false) {
+                AppRoot(harness.vm)
+            }
+        }
+        idle(harness)
+
+        // 1. Selecting sunset.jpg in Recents and running an Everywhere search for "guide" prunes sunset.jpg:
+        harness.vm.click(sunset.path, ctrl = false, shift = false)
+        assertEquals(setOf(sunset.path), harness.s.active.selection)
+        harness.vm.setSearchFilter(com.droid.wayfinder.data.SearchFilter(scope = com.droid.wayfinder.data.SearchScope.Everywhere))
+        harness.vm.setQuery("guide")
+        idle(harness)
+        assertTrue("Prior Recents selection must be pruned when search excludes it", harness.s.active.selection.isEmpty())
+
+        // 2. Selecting guide.pdf in search results and narrowing SearchFilter to Images prunes guide.pdf:
+        harness.vm.click(guide.path, ctrl = false, shift = false)
+        assertEquals(setOf(guide.path), harness.s.active.selection)
+        harness.vm.setSearchFilter(
+            com.droid.wayfinder.data.SearchFilter(
+                scope = com.droid.wayfinder.data.SearchScope.Everywhere,
+                category = SearchCategory.Images,
+            ),
+        )
+        idle(harness)
+        assertTrue("Filtered-out search selection must be pruned", harness.s.active.selection.isEmpty())
+        harness.vm.setQuery("")
+        idle(harness)
+
+        // 3. Selecting a dotfile with showHidden=true and toggling hidden off prunes the dotfile selection:
+        harness.navigate(harness.pathOf("Download"))
+        harness.vm.toggleHidden() // showHidden = true
+        idle(harness)
+        harness.vm.click(dotFile.path, ctrl = false, shift = false)
+        assertEquals(setOf(dotFile.path), harness.s.active.selection)
+        harness.vm.toggleHidden() // showHidden = false
+        idle(harness)
+        assertTrue("Hidden selection must be pruned when showHidden is turned off", harness.s.active.selection.isEmpty())
+
+        // 4. Expired recentsCache (> 60s TTL) is treated as stale, and deleting all files clears Recents entries:
+        harness.vm.putRecentsCacheForTest(System.currentTimeMillis() - 120_000L, harness.s.active.entries)
+        assertFalse("Expired recentsCache (> 60s) must not report warm", harness.vm.hasCachedRecents())
+
+        sunset.delete()
+        guide.delete()
+        dotFile.delete()
+        harness.navigate(FsPath.RECENTS_ROOT)
+        harness.vm.refresh()
+        idle(harness)
+        assertTrue("Deleting all files must clear Recents entries completely", harness.s.active.entries.isEmpty())
     }
 }

@@ -33,14 +33,16 @@ data class TabState(
     val searching: Boolean = false,
     val searchFilter: SearchFilter = SearchFilter(),
     val recentsFilter: RecentsFilter = RecentsFilter(),
+    val recentsNowMs: Long = 0L,
 ) {
     val canGoBack get() = back.isNotEmpty()
     val canGoForward get() = forward.isNotEmpty()
 
-    fun visible(showHidden: Boolean, now: Long = System.currentTimeMillis()): List<FileEntry> {
+    fun visible(showHidden: Boolean, now: Long = recentsNowMs): List<FileEntry> {
+        val effectiveNow = if (now != 0L) now else entries.maxOfOrNull { it.modified } ?: 0L
         val base = when {
             searchResults != null -> searchResults
-            path == FsPath.RECENTS_ROOT -> entries.filter { recentsFilter.matches(it, now) }
+            path == FsPath.RECENTS_ROOT -> entries.filter { recentsFilter.matches(it, effectiveNow) }
             else -> entries
         }
         return sortEntries(base.filter { showHidden || !it.isHidden }, sortKey, sortAsc)

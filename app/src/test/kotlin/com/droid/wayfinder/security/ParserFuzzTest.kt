@@ -316,20 +316,24 @@ class ParserFuzzTest {
             "/storage/emulated/10/Antigravity/build/out.apk",
             "/storage/emulated/10/.hidden/secret.jpg",
             "/storage/emulated/10/Android/data/com.x/a.png",
+            "/storage/emulated/10/android/data/com.x/a.png",
+            "/storage/emulated/10/ANDROID/obb/com.x/main.obb",
+            "/data/data/com.droid.wayfinder/shared_prefs/s.xml",
             "/storage/emulated/10/Download/ok.pdf\u0000.jpg",
             "/storage/emulated/10/Download/classes.dex",
         ),
     ) { raw ->
-        val roots = listOf("/storage/emulated/10", "/mnt/usb")
+        val roots = listOf("/storage/emulated/10", "/mnt/usb", "/data/data")
         val res = RecentFiles.isSafeMediaStorePath(raw, roots)
         if (res != null) {
             val (clean, matchedRoot) = res
             assertTrue(clean.startsWith("$matchedRoot/"))
             assertFalse(clean.contains('\u0000'))
+            assertFalse(RecentFiles.FORBIDDEN_SYSTEM_PREFIXES.any { FsPath.isWithin(it, clean) })
             val segs = clean.removePrefix("$matchedRoot/").split('/')
             assertTrue(segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH)
             assertTrue(segs.all { FsPath.isSafeName(it) && !it.startsWith('.') })
-            assertFalse(segs.first() == "Android")
+            assertFalse(segs.first().equals("Android", ignoreCase = true))
         }
     }
 

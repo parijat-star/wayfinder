@@ -119,6 +119,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         const val EXTRA_PICKER_MODE = "com.droid.wayfinder.extra.PICKER_MODE"
         const val EXTRA_PICKER_TITLE = "com.droid.wayfinder.extra.PICKER_TITLE"
         private const val RECENT_DAYS = 30
+        internal const val RECENTS_CACHE_TTL_MS = 60_000L
         internal const val THUMBS_DIR = "thumbs"
         internal const val REMOTE_THUMB_MAX_IMAGE_BYTES = 40L * 1024 * 1024
         internal const val REMOTE_THUMB_VIDEO_PREFIX_BYTES = 16L * 1024 * 1024
@@ -185,6 +186,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     private var mediaJob: Job? = null
     private var imageJob: Job? = null
     private var recentsCache: Pair<Long, List<FileEntry>>? = null
+    private val recentsGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private var phoneReceiver: BroadcastReceiver? = null
     private var packageReceiver: BroadcastReceiver? = null
     private var rootsObserver: android.database.ContentObserver? = null
@@ -633,6 +635,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     private fun newTabState(path: String) = TabState(
         id = nextTabId++, path = FsPath.normalize(path),
         viewMode = settings.viewMode, sortKey = settings.sortKey, sortAsc = settings.sortAsc,
+        recentsNowMs = System.currentTimeMillis(),
     )
 
     /** Saved (mounted) servers and SAF mounts for the sidebar's "Network & cloud" section. */
@@ -800,7 +803,24 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         }
     }
 
-    internal fun hasCachedRecents(): Boolean = recentsCache != null
+    internal fun hasCachedRecents(now: Long = System.currentTimeMillis()): Boolean =
+        freshCachedRecents(now) != null
+
+    private fun freshCachedRecents(now: Long = System.currentTimeMillis()): List<FileEntry>? =
+        recentsCache?.takeIf { now - it.first < RECENTS_CACHE_TTL_MS }?.second
+
+    private fun invalidateRecentsCache() {
+        recentsGeneration.incrementAndGet()
+        recentsCache = null
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun putRecentsCacheForTest(timestampMs: Long, entries: List<FileEntry>) {
+        recentsCache = timestampMs to entries
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun bumpRecentsGenerationForTest(): Long = recentsGeneration.incrementAndGet()
 
     private fun applyLoadedEntries(
         t: TabState,
@@ -809,11 +829,17 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         stillLoading: Boolean,
         keepSelection: Boolean,
         select: String?,
+        nowMs: Long = System.currentTimeMillis(),
     ): TabState {
         if (t.path != expectedPath) return t
-        val base = t.copy(entries = list, loading = stillLoading, error = null)
+        val base = t.copy(
+            entries = list,
+            loading = stillLoading,
+            error = null,
+            recentsNowMs = if (expectedPath == FsPath.RECENTS_ROOT) nowMs else t.recentsNowMs,
+        )
         val validPaths = if (expectedPath == FsPath.RECENTS_ROOT) {
-            base.visible(hidden).mapTo(HashSet()) { it.path }
+            base.visible(hidden, nowMs).mapTo(HashSet()) { it.path }
         } else {
             list.mapTo(HashSet()) { it.path }
         }
@@ -835,6 +861,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         val handle = ctx[Job]?.invokeOnCompletion { err ->
             if (err != null) signal.cancel()
         }
+        if (!ctx.isActive) signal.cancel()
         return try {
             RecentFiles.queryMediaStore(
                 context = app,
@@ -852,19 +879,21 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
 
     /**
      * Loads `recents://` with a 3-tier fast path:
-     *  1. Warm [recentsCache] renders cached entries immediately on the main thread (0 ms, no blank state).
-     *  2. Cold cache queries [android.provider.MediaStore] first (~10 ms) to display indexed files right away.
+     *  1. Warm [recentsCache] (within [RECENTS_CACHE_TTL_MS]) renders cached entries immediately on the main thread.
+     *  2. Cold/expired cache queries [android.provider.MediaStore] first (~10 ms) and prunes deleted items right away.
      *  3. Runs a pruned single-syscall NIO scan on IO to merge any unindexed POSIX / Linux VM files.
      */
     private fun loadRecents(id: Long, keepSelection: Boolean = false, select: String? = null) {
-        val cached = recentsCache?.second
+        val initialNow = System.currentTimeMillis()
+        val cached = freshCachedRecents(initialNow)
+        val gen = recentsGeneration.get()
         updateTab(id) { cur ->
             if (cached != null && cur.entries.isEmpty()) {
-                applyLoadedEntries(cur, FsPath.RECENTS_ROOT, cached, stillLoading = true, keepSelection = keepSelection, select = select)
+                applyLoadedEntries(cur, FsPath.RECENTS_ROOT, cached, stillLoading = true, keepSelection = keepSelection, select = select, nowMs = initialNow)
             } else if (keepSelection) {
-                cur.copy(loading = true, error = null)
+                cur.copy(loading = true, error = null, recentsNowMs = initialNow)
             } else {
-                cur.copy(loading = true, error = null, selection = emptySet(), focused = null, anchor = null)
+                cur.copy(loading = true, error = null, selection = emptySet(), focused = null, anchor = null, recentsNowMs = initialNow)
             }
         }
         loadJobs[id] = viewModelScope.launch {
@@ -872,19 +901,28 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                 val now = System.currentTimeMillis()
                 val since = now - RECENT_DAYS * 24L * 3600 * 1000
                 val rootPaths = roots().map { it.path }.filter { FsPath.isLocalFile(it) }
+                val privateDirs = RecentFiles.privateAppDirs(app)
                 val trashDir = File(primary, ".Wayfinder-Trash").path
-                val skipFn: (File) -> Boolean = { it.path == trashDir }
+                val skipFn: (File) -> Boolean = { FsPath.isWithin(trashDir, it.path) }
 
-                val mediaEntries = if (cached == null) {
+                val prevEntries = _state.value.tabById(id)?.entries.orEmpty()
+                val (mediaEntries, tier2Entries) = if (cached == null) {
                     withContext(Dispatchers.IO) {
-                        queryMediaStoreCancellable(rootPaths, since, skipFn)
+                        val media = queryMediaStoreCancellable(rootPaths, since, skipFn)
+                        val surviving = if (prevEntries.isEmpty()) {
+                            emptyList()
+                        } else {
+                            prevEntries.filter { RecentFiles.isValidRegularFileNoFollow(it.path) && !skipFn(File(it.path)) }
+                        }
+                        media to RecentFiles.merge(surviving, media, limitPerCategory = 200)
                     }
                 } else {
-                    emptyList()
+                    emptyList<FileEntry>() to emptyList()
                 }
-                if (mediaEntries.isNotEmpty()) {
+                if (cached == null && (tier2Entries.isNotEmpty() || prevEntries.isNotEmpty())) {
+                    val midNow = System.currentTimeMillis()
                     updateTab(id) { cur ->
-                        applyLoadedEntries(cur, FsPath.RECENTS_ROOT, mediaEntries, stillLoading = true, keepSelection = true, select = select)
+                        applyLoadedEntries(cur, FsPath.RECENTS_ROOT, tier2Entries, stillLoading = true, keepSelection = true, select = select, nowMs = midNow)
                     }
                 }
 
@@ -900,12 +938,16 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                         since = since,
                         limit = 200,
                         perCategory = true,
+                        privateDirs = privateDirs,
                         skip = skipFn,
                         isActive = { ctx.isActive },
                     )
                     RecentFiles.merge(baseMedia, scanned, limitPerCategory = 200)
                 }
-                recentsCache = System.currentTimeMillis() to merged
+                val endNow = System.currentTimeMillis()
+                if (recentsGeneration.get() == gen) {
+                    recentsCache = endNow to merged
+                }
                 updateTab(id) { cur ->
                     applyLoadedEntries(
                         cur,
@@ -914,6 +956,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                         stillLoading = false,
                         keepSelection = true,
                         select = select,
+                        nowMs = endNow,
                     )
                 }
             } catch (e: CancellationException) {
@@ -1022,18 +1065,32 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     /** Recently modified files across all storage roots (hybrid MediaStore + pruned scan, cached for a short while). */
     private suspend fun recents(fresh: Boolean): List<FileEntry> {
         val now = System.currentTimeMillis()
-        recentsCache?.takeIf { !fresh && now - it.first < 60_000 }?.let { (_, list) ->
-            return list.filter { RecentFiles.isValidRegularFileNoFollow(it.path) }
+        if (!fresh) {
+            freshCachedRecents(now)?.let { list ->
+                return list.filter { RecentFiles.isValidRegularFileNoFollow(it.path) }
+            }
         }
+        val gen = recentsGeneration.get()
         val ctx = kotlin.coroutines.coroutineContext
         val trashDir = File(primary, ".Wayfinder-Trash").path
         val since = now - RECENT_DAYS * 24L * 3600 * 1000
         val rootPaths = roots().map { it.path }.filter { FsPath.isLocalFile(it) }
-        val skipFn: (File) -> Boolean = { it.path == trashDir }
+        val privateDirs = RecentFiles.privateAppDirs(app)
+        val skipFn: (File) -> Boolean = { FsPath.isWithin(trashDir, it.path) }
         val media = queryMediaStoreCancellable(rootPaths, since, skipFn)
-        val scanned = RecentFiles.scan(rootPaths, since, limit = 200, perCategory = true, skip = skipFn, isActive = { ctx.isActive })
+        val scanned = RecentFiles.scan(
+            roots = rootPaths,
+            since = since,
+            limit = 200,
+            perCategory = true,
+            privateDirs = privateDirs,
+            skip = skipFn,
+            isActive = { ctx.isActive },
+        )
         val list = RecentFiles.merge(media, scanned, limitPerCategory = 200)
-        recentsCache = now to list
+        if (recentsGeneration.get() == gen) {
+            recentsCache = System.currentTimeMillis() to list
+        }
         return list
     }
 
@@ -1052,7 +1109,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     fun refresh() {
         val t = tab
         if (t.path == FsPath.SMB_ROOT) discovery.scan(force = true)
-        if (t.path == FsPath.RECENTS_ROOT) recentsCache = null
+        if (t.path == FsPath.RECENTS_ROOT) invalidateRecentsCache()
         refreshPhoneStatus()
         load(t.id, keepSelection = true)
         _state.update { s -> s.copy(tree = s.tree.copy(children = s.tree.children.filterKeys { k -> k in s.tree.expanded })) }
@@ -1060,12 +1117,15 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     }
 
     fun refreshAll() {
-        recentsCache = null
+        invalidateRecentsCache()
         refreshMounts()
         PhoneDetector.warmConnectedClassicProfiles(app) { refreshPhoneStatus() }
         refreshPhoneStatus()
         val s = _state.value
-        s.tabs.filter { it.id != s.activeId }.forEach { stale += it.id }
+        s.tabs.filter { it.id != s.activeId && (!s.dualPane || it.id != s.secondary?.id) }.forEach {
+            loadJobs.remove(it.id)?.cancel()
+            stale += it.id
+        }
         load(s.activeId, keepSelection = true)
         if (s.dualPane) s.secondary?.let { load(it.id, keepSelection = true) }
         s.tree.expanded.forEach { ensureChildren(it, force = true) }
@@ -1597,7 +1657,25 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         updateTab(t.id) { it.copy(sortKey = key, sortAsc = a) }
     }
 
-    fun toggleHidden() { settings.showHidden = !hidden; _state.update { it.copy(showHidden = !it.showHidden) } }
+    fun toggleHidden() {
+        val next = !hidden
+        settings.showHidden = next
+        val now = System.currentTimeMillis()
+        _state.update { s ->
+            val tabs = s.tabs.map { if (next) it else pruneTabToVisible(it, next, if (it.recentsNowMs != 0L) it.recentsNowMs else now) }
+            val sec = s.secondary?.let { if (next) it else pruneTabToVisible(it, next, if (it.recentsNowMs != 0L) it.recentsNowMs else now) }
+            val activeAfter = (if (s.rightActive && s.dualPane) sec else null)
+                ?: tabs.firstOrNull { it.id == s.activeId }
+                ?: tabs.first()
+            val visibleActive = activeAfter.visible(next, if (activeAfter.recentsNowMs != 0L) activeAfter.recentsNowMs else now).mapTo(HashSet()) { it.path }
+            s.copy(
+                showHidden = next,
+                tabs = tabs,
+                secondary = sec,
+                quickLook = s.quickLook?.takeIf { it in visibleActive },
+            )
+        }
+    }
     fun toggleSidebar() { settings.sidebarVisible = !_state.value.sidebarVisible; _state.update { it.copy(sidebarVisible = !it.sidebarVisible) } }
     fun setCompactSidebarOpen(open: Boolean) {
         if (_state.value.compactSidebarOpen != open) {
@@ -1857,28 +1935,28 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
 
     // ---------------------------------------------------------------- search
 
-    /** Changes the search scope/category/date filters and re-runs the current search. */
-    fun setSearchFilter(f: SearchFilter) {
-        updateTab(tab.id) { it.copy(searchFilter = f) }
-        setQuery(tab.query)
+    private fun pruneTabToVisible(cur: TabState, showHidden: Boolean, nowMs: Long): TabState {
+        val visiblePaths = cur.visible(showHidden, nowMs).mapTo(HashSet()) { it.path }
+        return cur.copy(
+            selection = cur.selection.filterTo(HashSet()) { it in visiblePaths },
+            focused = cur.focused?.takeIf { it in visiblePaths },
+            anchor = cur.anchor?.takeIf { it in visiblePaths },
+        )
     }
 
-    /** Updates the category / date filter in the Recents view, pruning selection and Quick Look to items that remain visible. */
-    fun setRecentsFilter(f: RecentsFilter, tabId: Long = tab.id) {
+    private fun updateTabPruningVisible(tabId: Long, transform: (TabState, Long) -> TabState) {
         val now = System.currentTimeMillis()
         _state.update { s ->
             var nextQuickLook = s.quickLook
             fun applyTo(cur: TabState): TabState {
-                val updated = cur.copy(recentsFilter = f)
-                val visiblePaths = updated.visible(s.showHidden, now).mapTo(HashSet()) { it.path }
-                if (cur.id == s.active.id && nextQuickLook != null && nextQuickLook !in visiblePaths) {
-                    nextQuickLook = null
+                val updated = transform(cur, now)
+                val effNow = if (updated.recentsNowMs != 0L) updated.recentsNowMs else now
+                val pruned = pruneTabToVisible(updated, s.showHidden, effNow)
+                if (cur.id == s.active.id && nextQuickLook != null) {
+                    val visiblePaths = pruned.visible(s.showHidden, effNow).mapTo(HashSet()) { it.path }
+                    if (nextQuickLook !in visiblePaths) nextQuickLook = null
                 }
-                return updated.copy(
-                    selection = updated.selection.filterTo(HashSet()) { it in visiblePaths },
-                    focused = updated.focused?.takeIf { it in visiblePaths },
-                    anchor = updated.anchor?.takeIf { it in visiblePaths },
-                )
+                return pruned
             }
             s.copy(
                 tabs = s.tabs.map { if (it.id == tabId) applyTo(it) else it },
@@ -1888,19 +1966,42 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         }
     }
 
+    /** Changes the search scope/category/date filters and re-runs the current search. */
+    fun setSearchFilter(f: SearchFilter) {
+        updateTab(tab.id) { it.copy(searchFilter = f) }
+        setQuery(tab.query)
+    }
+
+    /** Updates the category / date filter in the Recents view, pruning selection and Quick Look to items that remain visible. */
+    fun setRecentsFilter(f: RecentsFilter, tabId: Long = tab.id) {
+        updateTabPruningVisible(tabId) { cur, now ->
+            cur.copy(recentsFilter = f, recentsNowMs = now)
+        }
+    }
+
     fun setQuery(q: String) {
         searchJob?.cancel()
         val id = tab.id
         val root = tab.path
         val filter = tab.searchFilter
-        updateTab(id) { it.copy(query = q, searchResults = if (q.isBlank()) null else it.searchResults, searching = q.isNotBlank()) }
         // "Everywhere" walks every storage volume; "This folder" walks the current folder (not virtual views).
         val starts = when {
             filter.scope == SearchScope.Everywhere -> roots().map { it.path }
             FsPath.isVirtual(root) -> emptyList()
             else -> listOf(root)
         }
-        if (q.isBlank() || starts.isEmpty()) { updateTab(id) { it.copy(searching = false, searchResults = if (q.isBlank()) null else emptyList()) }; return }
+        if (q.isBlank() || starts.isEmpty()) {
+            updateTabPruningVisible(id) { cur, now ->
+                cur.copy(
+                    query = q,
+                    searching = false,
+                    searchResults = if (q.isBlank()) null else emptyList(),
+                    recentsNowMs = if (cur.path == FsPath.RECENTS_ROOT) now else cur.recentsNowMs,
+                )
+            }
+            return
+        }
+        updateTab(id) { it.copy(query = q, searchResults = it.searchResults ?: emptyList(), searching = true) }
         val needle = foldForSearch(q.trim())
         val now = System.currentTimeMillis()
         searchJob = viewModelScope.launch(Dispatchers.IO) {
@@ -1919,16 +2020,18 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                         if (e.isDir && !e.isLink && (hidden || !e.isHidden) && seen.add(e.path)) queue.add(e.path)
                         if (GooglebookEcosystem.matchesSearchQuery(e, needle) && filter.matches(e, now)) found += e
                     }
-                    val now = System.currentTimeMillis()
-                    if (now - lastPush > 150) {
-                        lastPush = now
+                    val tick = System.currentTimeMillis()
+                    if (tick - lastPush > 150) {
+                        lastPush = tick
                         val snapshot = found.toList()
                         updateTab(id) { if (it.query == q) it.copy(searchResults = snapshot) else it }
                     }
                 }
             } finally {
                 val snapshot = found.toList()
-                updateTab(id) { if (it.query == q) it.copy(searchResults = snapshot, searching = false) else it }
+                updateTabPruningVisible(id) { cur, _ ->
+                    if (cur.query == q) cur.copy(searchResults = snapshot, searching = false) else cur
+                }
             }
         }
     }

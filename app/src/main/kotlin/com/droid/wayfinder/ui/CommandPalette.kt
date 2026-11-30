@@ -233,7 +233,7 @@ fun paletteCommands(vm: BrowserViewModel, s: AppState, hasDesktopCaption: Boolea
         }
         s.linuxRootPath?.let { linuxPath ->
             add(c(vm.str(R.string.palette_linux_files), vm.str(R.string.palette_linux_files_desc), null, Icons.Outlined.Dns) { vm.navigate(linuxPath) })
-            if (tab.selection.isNotEmpty() && tab.path != linuxPath) {
+            if (tab.selectedEntries(s.showHidden).isNotEmpty() && tab.path != linuxPath) {
                 add(c(vm.str(R.string.action_copy_to_linux_files), vm.str(R.string.palette_copy_linux_desc), null, Icons.AutoMirrored.Outlined.DriveFileMove) { vm.shareWithLinux() })
             }
         }
