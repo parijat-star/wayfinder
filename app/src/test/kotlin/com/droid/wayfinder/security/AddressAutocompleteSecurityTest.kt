@@ -20,12 +20,14 @@ import com.droid.wayfinder.data.Protocol
 import com.droid.wayfinder.data.computeAddressInlineHint
 import com.droid.wayfinder.qa.VmHarness
 import com.droid.wayfinder.ui.AppState
+import com.droid.wayfinder.ui.BrowserViewModel
 import com.droid.wayfinder.ui.RootVolume
 import com.droid.wayfinder.ui.resolveAddress
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -663,5 +665,180 @@ class AddressAutocompleteSecurityTest {
             "smb://10.0.0.77/projects/Alpha/Specs" in harness.s.directoryIndex.entriesByPath
         }
         assertEquals("Rapidly superseded remote parent listing should be debounced to 1 call", 1, remoteListCalls.get())
+    }
+
+    @Test
+    fun restrictedAndMistypedLocalPathsNeverDialSmbOrPolluteRecentHostsWhileNetworkAuthoritiesStillOpen() {
+        val smbDialedPaths = Collections.synchronizedList(mutableListOf<String>())
+        FileRepository.schemeTestOverrides["smb"] = object : FileSystem {
+            override fun list(path: String): List<FileEntry> {
+                smbDialedPaths += path
+                return emptyList()
+            }
+            override fun stat(path: String): FileEntry = FileEntry(path, FsPath.name(path), isDir = true)
+            override fun exists(path: String): Boolean {
+                smbDialedPaths += path
+                return true
+            }
+            override fun mkdir(path: String) = Unit
+            override fun createFile(path: String) = Unit
+            override fun delete(path: String) = Unit
+            override fun rename(path: String, newName: String): String = path
+            override fun move(src: String, dstPath: String): Boolean = false
+            override fun openInput(path: String): InputStream = ByteArray(0).inputStream()
+            override fun openOutput(path: String): OutputStream = java.io.ByteArrayOutputStream()
+        }
+
+        val harness = VmHarness().also { h = it }
+        val safeDir = harness.dir("Ringtones")
+        harness.dir("Download/Invoices")
+        harness.navigate(safeDir.path)
+        smbDialedPaths.clear()
+
+        // 1. Restricted local inputs and mistyped local relative paths must fail locally with zero SMB calls or recentHosts pollution
+        val localOrTypoInputs = listOf(
+            "Android/data",
+            "ANDROID/OBB",
+            "~/Android/data",
+            "/system/bin",
+            "Internal storage/Android/data",
+            "../secret",
+            ".Wayfinder-Trash/slot1",
+            "Download/Invoicess",
+            "RingtonessTypo",
+            ".config/missing",
+        )
+        for (input in localOrTypoInputs) {
+            harness.vm.setAddressEditing(true)
+            harness.vm.submitAddressInput(input, suggestionPath = null, userPickedSuggestion = false)
+            harness.settle()
+            assertFalse("addressEditing must close for '$input'", harness.s.addressEditing)
+            assertEquals("Active tab must remain on safeDir for '$input'", safeDir.path, harness.s.active.path)
+        }
+        assertTrue("Expected zero outbound SMB calls for local/typo inputs, got: $smbDialedPaths", smbDialedPaths.isEmpty())
+        assertTrue(
+            "recentHosts / network entries must not be polluted by restricted or mistyped local inputs: ${harness.s.network.map { it.path }}",
+            harness.s.network.none { e ->
+                val p = e.path.lowercase(Locale.ROOT)
+                p.contains("android") || p.contains("~") || p.contains("download") || p.contains("ringtoness") || p.contains(".config")
+            },
+        )
+
+        // 2. Genuine network authorities (IP, FQDN/.local, user@host, //host/share, and mounted/saved single-label hosts) still open
+        for ((netInput, expectedPath) in listOf(
+            "192.168.1.50/share" to "smb://192.168.1.50/share",
+            "nas.local/pub" to "smb://nas.local/pub",
+            "alice@10.0.0.8/team" to "smb://10.0.0.8/team",
+            "//10.0.0.9/media" to "smb://10.0.0.9/media",
+        )) {
+            harness.vm.setAddressEditing(true)
+            harness.vm.submitAddressInput(netInput, suggestionPath = null, userPickedSuggestion = false)
+            harness.settle()
+            assertEquals("Expected '$netInput' to open '$expectedPath'", expectedPath, harness.s.active.path)
+        }
+
+        harness.vm.connectMount(
+            ConnectConfig(protocol = Protocol.SMB, host = "corpnas", path = "public", guest = true, alias = "Shared Drive"),
+        )
+        harness.settle()
+        harness.vm.setAddressEditing(true)
+        harness.vm.submitAddressInput("corpnas/finance", suggestionPath = null, userPickedSuggestion = false)
+        harness.settle()
+        assertEquals("Known single-label host corpnas should still resolve as SMB", "smb://corpnas/finance", harness.s.active.path)
+    }
+
+    @Test
+    fun pickerModesBlockManualEnterSubmissionAndOpenAddressOnDisallowedLocations() {
+        val fakeRemote = object : FileSystem {
+            override fun list(path: String): List<FileEntry> = emptyList()
+            override fun stat(path: String): FileEntry = FileEntry(path, FsPath.name(path), isDir = true)
+            override fun exists(path: String): Boolean = true
+            override fun mkdir(path: String) = Unit
+            override fun createFile(path: String) = Unit
+            override fun delete(path: String) = Unit
+            override fun rename(path: String, newName: String): String = path
+            override fun move(src: String, dstPath: String): Boolean = false
+            override fun openInput(path: String): InputStream = ByteArray(0).inputStream()
+            override fun openOutput(path: String): OutputStream = java.io.ByteArrayOutputStream()
+        }
+        FileRepository.schemeTestOverrides["smb"] = fakeRemote
+        FileRepository.schemeTestOverrides["onedrive"] = fakeRemote
+        FileRepository.schemeTestOverrides["saf"] = fakeRemote
+
+        // 1. OpenTree & CreateDocument reject virtual roots, SMB, OneDrive, and archives on manual Enter & openAddress
+        for (mode in listOf(PickerMode.OpenTree, PickerMode.CreateDocument)) {
+            val treeHarness = VmHarness(
+                mapOf(
+                    BrowserViewModel.EXTRA_PICKER to true,
+                    BrowserViewModel.EXTRA_PICKER_MODE to mode.name,
+                ),
+            ).also { h = it }
+            val startDir = treeHarness.dir("Workspace")
+            val dlDir = treeHarness.dir("Download")
+            val archiveFile = treeHarness.file("Download/bundle.zip", "PK\u0003\u0004")
+            treeHarness.navigate(startDir.path)
+
+            for (disallowed in listOf(
+                "trash",
+                "network",
+                "recents",
+                "starred",
+                "tag://Red",
+                "smb://10.0.0.5/share",
+                "192.168.1.50/share",
+                "onedrive://acc/Docs",
+                archiveFile.path,
+            )) {
+                treeHarness.vm.setAddressEditing(true)
+                treeHarness.vm.submitAddressInput(disallowed, suggestionPath = null, userPickedSuggestion = false)
+                treeHarness.settle()
+                assertFalse("addressEditing must close on disallowed '$disallowed' in $mode", treeHarness.s.addressEditing)
+                assertEquals("Must block '$disallowed' in $mode", startDir.path, treeHarness.s.active.path)
+            }
+            assertFalse(treeHarness.vm.openAddress("smb://10.0.0.5/share"))
+            assertFalse(treeHarness.vm.openAddress("onedrive://acc/Docs"))
+            assertTrue("Blocked SMB openAddress must not pollute network hosts", treeHarness.s.network.none { it.path.contains("10.0.0.5") })
+
+            // Allowed local & SAF destinations succeed in OpenTree / CreateDocument
+            treeHarness.vm.setAddressEditing(true)
+            treeHarness.vm.submitAddressInput("~/Download", suggestionPath = null, userPickedSuggestion = false)
+            treeHarness.settle()
+            assertEquals(dlDir.path, treeHarness.s.active.path)
+
+            treeHarness.vm.setAddressEditing(true)
+            treeHarness.vm.submitAddressInput("saf://mount1/TreeDocs", suggestionPath = null, userPickedSuggestion = false)
+            treeHarness.settle()
+            assertEquals("saf://mount1/TreeDocs", treeHarness.s.active.path)
+
+            treeHarness.close()
+            h = null
+        }
+
+        // 2. OpenFile blocks Trash and Network root while still allowing Recents and SMB shares
+        val openFileHarness = VmHarness(
+            mapOf(
+                BrowserViewModel.EXTRA_PICKER to true,
+                BrowserViewModel.EXTRA_PICKER_MODE to PickerMode.OpenFile.name,
+            ),
+        ).also { h = it }
+        val startDir = openFileHarness.dir("Documents")
+        openFileHarness.navigate(startDir.path)
+
+        for (disallowed in listOf("trash", "network", "smb://")) {
+            openFileHarness.vm.setAddressEditing(true)
+            openFileHarness.vm.submitAddressInput(disallowed, suggestionPath = null, userPickedSuggestion = false)
+            openFileHarness.settle()
+            assertEquals("OpenFile must block '$disallowed'", startDir.path, openFileHarness.s.active.path)
+        }
+
+        openFileHarness.vm.setAddressEditing(true)
+        openFileHarness.vm.submitAddressInput("recents", suggestionPath = null, userPickedSuggestion = false)
+        openFileHarness.settle()
+        assertEquals(FsPath.RECENTS_ROOT, openFileHarness.s.active.path)
+
+        openFileHarness.vm.setAddressEditing(true)
+        openFileHarness.vm.submitAddressInput("smb://10.0.0.5/share", suggestionPath = null, userPickedSuggestion = false)
+        openFileHarness.settle()
+        assertEquals("smb://10.0.0.5/share", openFileHarness.s.active.path)
     }
 }

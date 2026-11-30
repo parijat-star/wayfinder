@@ -455,6 +455,9 @@ internal fun resolveAddress(
     if (t.isEmpty() || t.length > DirectoryIndex.MAX_PATH_CHARS) return null
     if (t.any { it == '\u0000' || it < ' ' || it == '\u007f' }) return null
     when {
+        t.startsWith("//") && t.substring(2).substringBefore('/').substringBefore('\\').let {
+            it.isNotEmpty() && it != "." && it != ".."
+        } -> return null
         t.startsWith("/") -> return sanitizeLocalResolvedAddress(t)
         t == "~" || t.startsWith("~/") || t.startsWith("~\\") -> {
             val primaryRoot = s?.primaryRootPath ?: return null

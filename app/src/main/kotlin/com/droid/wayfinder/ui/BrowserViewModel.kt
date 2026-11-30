@@ -41,6 +41,7 @@ import com.droid.wayfinder.data.OneDriveAccount
 import com.droid.wayfinder.data.OneDriveAccountStore
 import com.droid.wayfinder.data.OneDriveAuthManager
 import com.droid.wayfinder.data.OneDriveRestFileSystem
+import com.droid.wayfinder.data.PickerMode
 import com.droid.wayfinder.data.Progress
 import com.droid.wayfinder.data.RecentFiles
 import com.droid.wayfinder.data.RenamePlan
@@ -125,6 +126,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         internal const val REMOTE_THUMB_MAX_IMAGE_BYTES = 40L * 1024 * 1024
         internal const val REMOTE_THUMB_VIDEO_PREFIX_BYTES = 16L * 1024 * 1024
         internal const val EPHEMERAL_TOAST_DURATION_MS = 1_500L
+        private val ADDRESS_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
     }
 
     private val settings = Settings(app)
@@ -2837,8 +2839,43 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
      */
     fun openAddress(input: String): Boolean {
         val t = input.trim()
-        if (FsPath.isSaf(t) || FsPath.isDoc(t) || FsPath.isPhone(t) || FsPath.isOneDrive(t)) { navigate(t); return true }
+        if (t.isEmpty() || t.length > DirectoryIndex.MAX_PATH_CHARS) return false
+        if (t.any { it == '\u0000' || it < ' ' || it == '\u007f' }) return false
+        val pickerMode = _state.value.picker?.mode
+        if (FsPath.isDoc(t) || FsPath.isPhone(t) || FsPath.isOneDrive(t)) {
+            val resolved = resolveAddress(t, _state.value, allowPrimaryRelativeFallback = false) ?: return false
+            if (!DirectoryIndex.isAllowedForPicker(resolved, pickerMode)) {
+                toast("Can't open this location")
+                setAddressEditing(false)
+                return false
+            }
+            navigateValidatedFromAddress(resolved, allKnownRootPaths())
+            return true
+        }
+        if (FsPath.isSaf(t)) {
+            val rest = t.removePrefix("saf://").trim('/')
+            val segs = rest.split('/').filter { it.isNotEmpty() }
+            if (segs.isEmpty() || segs.size > FsPath.MAX_DEPTH ||
+                segs.any { !FsPath.isSafeName(it) || it.contains('\\') || it == ".Wayfinder-Trash" }
+            ) {
+                return false
+            }
+            val norm = "saf://${segs.joinToString("/")}"
+            if (!DirectoryIndex.isAllowedForPicker(norm, pickerMode)) {
+                toast("Can't open this location")
+                setAddressEditing(false)
+                return false
+            }
+            navigate(norm)
+            return true
+        }
         val a = RemoteUri.parse(t) ?: return false
+        if (a.host == "." || a.host == "..") return false
+        if (!DirectoryIndex.isAllowedForPicker(a.rootPath, pickerMode)) {
+            toast("Can't open this location")
+            setAddressEditing(false)
+            return false
+        }
         if (a.user != null) {
             val stored = servers.get(a.credKey)
             if (a.password != null || stored == null || stored.user != a.user) servers.putSession(a.credKey, SmbCred(a.user, a.password.orEmpty()))
@@ -3095,14 +3132,31 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         }
     }
 
-    private fun isLocalTargetAllowedForAddress(target: String, rootPathsSnap: Collection<String>): Boolean {
+    private fun isLocalTargetAllowedForAddress(
+        target: String,
+        rootPathsSnap: Collection<String>,
+        pickerMode: PickerMode? = _state.value.picker?.mode,
+    ): Boolean {
+        if (!DirectoryIndex.isAllowedForPicker(target, pickerMode)) return false
         val localPart = FsPath.normalize(FsPath.zipSplit(target)?.first ?: target)
         if (!FsPath.isLocal(localPart)) return true
         if (!isWithinKnownRoots(localPart, rootPathsSnap)) return false
-        return !isUnsafeLocalAddressTarget(target, rootPathsSnap)
+        if (isUnsafeLocalAddressTarget(target, rootPathsSnap)) return false
+        if ((pickerMode == PickerMode.OpenTree || pickerMode == PickerMode.CreateDocument) &&
+            archiveTarget(target) != null
+        ) {
+            return false
+        }
+        return true
     }
 
     private fun navigateValidatedFromAddress(target: String, rootPathsSnap: List<String>) {
+        val pickerMode = _state.value.picker?.mode
+        if (!DirectoryIndex.isAllowedForPicker(target, pickerMode)) {
+            toast("Can't open this location")
+            setAddressEditing(false)
+            return
+        }
         if (!FsPath.isLocal(target)) {
             navigate(target)
             return
@@ -3115,13 +3169,82 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         }
         viewModelScope.launch {
             val allowed = withContext(Dispatchers.IO) {
-                isLocalTargetAllowedForAddress(target, rootPathsSnap)
+                isLocalTargetAllowedForAddress(target, rootPathsSnap, pickerMode)
             }
             if (allowed) {
                 navigate(target)
             } else {
                 toast("Can't open this location")
                 setAddressEditing(false)
+            }
+        }
+    }
+
+    private fun isExplicitUncAddress(trimmed: String): Boolean {
+        val rest = when {
+            trimmed.startsWith("\\\\") -> trimmed.removePrefix("\\\\")
+            trimmed.startsWith("//") -> trimmed.removePrefix("//")
+            else -> return false
+        }
+        if (rest.isEmpty() || rest[0] == '/' || rest[0] == '\\') return false
+        val auth = rest.substringBefore('/').substringBefore('\\')
+        return auth.isNotEmpty() && auth != "." && auth != ".."
+    }
+
+    private fun isStrictlyLocalOrRestrictedAddressInput(trimmed: String, s: AppState): Boolean {
+        if (isExplicitUncAddress(trimmed) || ADDRESS_SCHEME_REGEX.containsMatchIn(trimmed)) return false
+        if (trimmed.startsWith("/") || trimmed.startsWith("~") || trimmed.startsWith("\\")) return true
+        val slashNorm = trimmed.replace('\\', '/')
+        val rawSegs = slashNorm.split('/').filter { it.isNotEmpty() }
+        if (rawSegs.any { it == "." || it == ".." || it == ".Wayfinder-Trash" }) return true
+        if (DirectoryIndex.hasRestrictedAndroidAppSegment("/" + rawSegs.joinToString("/"))) return true
+        if (slashNorm.equals("phone", ignoreCase = true) || slashNorm.startsWith("phone/", ignoreCase = true)) return true
+        return s.rootLabels.values.any { label ->
+            label.isNotBlank() && (
+                slashNorm.equals(label, ignoreCase = true) ||
+                    slashNorm.startsWith("$label/", ignoreCase = true)
+                )
+        }
+    }
+
+    private fun canBareInputFallbackToNetwork(trimmed: String, s: AppState, topLevelLocalExists: Boolean): Boolean {
+        if (topLevelLocalExists) return false
+        val firstSeg = trimmed.replace('\\', '/').substringBefore('/').trim()
+        if (firstSeg.isEmpty() || firstSeg == "." || firstSeg == "..") return false
+        if (firstSeg.equals("localhost", ignoreCase = true)) return true
+        if (firstSeg.any { it == ':' || it == '@' || it == '[' || it == ']' }) return true
+        if (!firstSeg.startsWith('.') && !firstSeg.endsWith('.') && !firstSeg.contains("..") && firstSeg.contains('.')) {
+            return true
+        }
+        if (recentHosts.any { h ->
+                h.equals(firstSeg, ignoreCase = true) ||
+                    RemoteUri.splitAuthority(h, Protocol.SMB.defaultPort).first.equals(firstSeg, ignoreCase = true)
+            }
+        ) {
+            return true
+        }
+        if (s.savedServers.any { sv ->
+                sv.host.equals(firstSeg, ignoreCase = true) ||
+                    sv.address.authority.equals(firstSeg, ignoreCase = true)
+            }
+        ) {
+            return true
+        }
+        if (s.mounts.any { m ->
+                !m.saf && RemoteUri.rootOf(m.path)?.substringAfter("://")?.let { auth ->
+                    auth.equals(firstSeg, ignoreCase = true) ||
+                        RemoteUri.splitAuthority(auth, Protocol.SMB.defaultPort).first.equals(firstSeg, ignoreCase = true)
+                } == true
+            }
+        ) {
+            return true
+        }
+        return s.network.any { e ->
+            e.path.startsWith("smb://") && e.path.removePrefix("smb://").substringBefore('/').let { auth ->
+                auth.isNotEmpty() && (
+                    auth.equals(firstSeg, ignoreCase = true) ||
+                        RemoteUri.splitAuthority(auth, Protocol.SMB.defaultPort).first.equals(firstSeg, ignoreCase = true)
+                    )
             }
         }
     }
@@ -3138,6 +3261,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
             return
         }
         val sNow = _state.value
+        val pickerMode = sNow.picker?.mode
         val rootPathsSnap = allKnownRootPaths(sNow)
         if (userPickedSuggestion && suggestionPath != null) {
             navigateValidatedFromAddress(suggestionPath, rootPathsSnap)
@@ -3150,15 +3274,15 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                 return
             }
             if (FsPath.isVirtual(direct)) {
-                navigate(direct)
+                navigateValidatedFromAddress(direct, rootPathsSnap)
                 return
             }
             viewModelScope.launch {
                 val chosen = withContext(Dispatchers.IO) {
-                    val directOk = isLocalTargetAllowedForAddress(direct, rootPathsSnap) &&
+                    val directOk = isLocalTargetAllowedForAddress(direct, rootPathsSnap, pickerMode) &&
                         runCatching { repo.fs(direct).exists(direct) }.getOrDefault(false)
                     if (directOk) direct
-                    else if (isLocalTargetAllowedForAddress(suggestionPath, rootPathsSnap)) suggestionPath
+                    else if (isLocalTargetAllowedForAddress(suggestionPath, rootPathsSnap, pickerMode)) suggestionPath
                     else null
                 }
                 if (chosen != null) {
@@ -3175,21 +3299,35 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
             navigateValidatedFromAddress(explicit, rootPathsSnap)
             return
         }
+        if (isStrictlyLocalOrRestrictedAddressInput(trimmed, sNow)) {
+            toast("Can't open this location")
+            setAddressEditing(false)
+            return
+        }
         val relCandidate = resolveAddress(trimmed, sNow, allowPrimaryRelativeFallback = true)
         if (relCandidate != null) {
             val localPart = FsPath.normalize(FsPath.zipSplit(relCandidate)?.first ?: relCandidate)
-            if (FsPath.isLocal(localPart) &&
-                (isLexicalPrivateLocalPath(localPart) || !isWithinKnownRoots(localPart, rootPathsSnap))
+            if (!DirectoryIndex.isAllowedForPicker(relCandidate, pickerMode) ||
+                (FsPath.isLocal(localPart) &&
+                    (isLexicalPrivateLocalPath(localPart) || !isWithinKnownRoots(localPart, rootPathsSnap)))
             ) {
                 toast("Can't open this location")
                 setAddressEditing(false)
                 return
             }
+            val primaryRoot = sNow.primaryRootPath
+            val firstSeg = trimmed.replace('\\', '/').substringBefore('/').trim()
             viewModelScope.launch {
-                val status = withContext(Dispatchers.IO) {
-                    if (!isLocalTargetAllowedForAddress(relCandidate, rootPathsSnap)) -1
-                    else if (runCatching { repo.fs(relCandidate).exists(relCandidate) }.getOrDefault(false)) 1
-                    else 0
+                val (status, topLevelExists) = withContext(Dispatchers.IO) {
+                    if (!isLocalTargetAllowedForAddress(relCandidate, rootPathsSnap, pickerMode)) {
+                        -1 to false
+                    } else if (runCatching { repo.fs(relCandidate).exists(relCandidate) }.getOrDefault(false)) {
+                        1 to true
+                    } else {
+                        val topExists = primaryRoot != null && FsPath.isSafeName(firstSeg) &&
+                            runCatching { repo.fs("$primaryRoot/$firstSeg").exists("$primaryRoot/$firstSeg") }.getOrDefault(false)
+                        0 to topExists
+                    }
                 }
                 when (status) {
                     1 -> navigate(relCandidate)
@@ -3198,7 +3336,12 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                         setAddressEditing(false)
                     }
                     else -> {
-                        if (!openAddress(trimmed)) {
+                        if (canBareInputFallbackToNetwork(trimmed, _state.value, topLevelExists)) {
+                            if (!openAddress(trimmed)) {
+                                setAddressEditing(false)
+                            }
+                        } else {
+                            toast("Can't open this location")
                             setAddressEditing(false)
                         }
                     }
@@ -3206,8 +3349,27 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
             }
             return
         }
-        if (!openAddress(trimmed)) {
-            setAddressEditing(false)
+        if (isExplicitUncAddress(trimmed) || ADDRESS_SCHEME_REGEX.containsMatchIn(trimmed)) {
+            if (!openAddress(trimmed)) {
+                setAddressEditing(false)
+            }
+            return
+        }
+        val primaryRoot = sNow.primaryRootPath
+        val firstSeg = trimmed.replace('\\', '/').substringBefore('/').trim()
+        viewModelScope.launch {
+            val topLevelExists = withContext(Dispatchers.IO) {
+                primaryRoot != null && FsPath.isSafeName(firstSeg) &&
+                    runCatching { repo.fs("$primaryRoot/$firstSeg").exists("$primaryRoot/$firstSeg") }.getOrDefault(false)
+            }
+            if (canBareInputFallbackToNetwork(trimmed, _state.value, topLevelExists)) {
+                if (!openAddress(trimmed)) {
+                    setAddressEditing(false)
+                }
+            } else {
+                toast("Can't open this location")
+                setAddressEditing(false)
+            }
         }
     }
 
