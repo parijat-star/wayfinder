@@ -585,4 +585,6 @@
     <string name="action_collapse" description="Accessibility label on an expanded sidebar folder chevron icon. [CHAR_LIMIT=20]">Collapse</string>
     <string name="action_expand_folder" description="Accessibility click label and hover tooltip to expand a sidebar folder. %1$s is the folder name. [CHAR_LIMIT=45]">Expand %1$s</string>
     <string name="action_collapse_folder" description="Accessibility click label and hover tooltip to collapse a sidebar folder. %1$s is the folder name. [CHAR_LIMIT=45]">Collapse %1$s</string>
+    <string name="action_move_column_up" description="Accessibility label and hover tooltip to move a Details view column earlier in the column order. %1$s is the column header name (e.g. Type). [CHAR_LIMIT=35]">Move %1$s up</string>
+    <string name="action_move_column_down" description="Accessibility label and hover tooltip to move a Details view column later in the column order. %1$s is the column header name (e.g. Type). [CHAR_LIMIT=35]">Move %1$s down</string>
 </resources>

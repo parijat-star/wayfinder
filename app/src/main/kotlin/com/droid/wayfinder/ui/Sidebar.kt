@@ -6,6 +6,7 @@ package com.droid.wayfinder.ui
 import android.view.PointerIcon as AndroidPointerIcon
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -699,6 +700,9 @@ private fun SectionTitle(
                         }
                     }
                 }
+            }
+            .pointerInput(onSecondary, "longPress") {
+                detectTapGestures(onLongPress = { offset -> onSecondary(rootOrigin + offset) })
             }
     } else {
         Modifier

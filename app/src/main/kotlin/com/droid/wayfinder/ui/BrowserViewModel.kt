@@ -2985,11 +2985,10 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
 
     private fun onOneDriveAccountConnected(account: OneDriveAccount) {
         onedrive.disconnect(account.accountId)
-        val back = returnToSettingsSection
         returnToSettingsSection = null
         _state.update {
             it.copy(
-                dialog = back?.let { sec -> Dialog.Settings(sec) },
+                dialog = null,
                 oneDriveSigningIn = false,
                 oneDriveAuthError = null,
                 oneDriveDeviceSession = null,
@@ -3205,11 +3204,10 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
 
     private fun onDropboxAccountConnected(account: DropboxAccount) {
         dropbox.disconnect(account.accountId)
-        val back = returnToSettingsSection
         returnToSettingsSection = null
         _state.update {
             it.copy(
-                dialog = back?.let { sec -> Dialog.Settings(sec) },
+                dialog = null,
                 dropboxSigningIn = false,
                 dropboxAuthError = null,
                 dropboxCodeSession = null,

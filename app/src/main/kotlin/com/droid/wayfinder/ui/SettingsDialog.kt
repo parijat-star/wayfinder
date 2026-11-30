@@ -66,6 +66,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -138,6 +139,9 @@ fun SettingsDialog(
         ) {
             val isTwoPane = maxWidth >= 720.dp
             val scrollState = rememberScrollState(0)
+            LaunchedEffect(activeSection) {
+                scrollState.scrollTo(0)
+            }
 
             if (isTwoPane) {
                 Surface(
@@ -215,23 +219,27 @@ fun SettingsDialog(
                                     color = cs.onSurface,
                                     modifier = Modifier.weight(1f),
                                 )
-                                IconButton(
-                                    onClick = vm::closeSettings,
-                                    modifier = Modifier.size(48.dp).focusRing(CircleShape),
-                                ) {
-                                    Icon(Icons.Outlined.Close, stringResource(R.string.action_close))
+                                ActionTooltip(stringResource(R.string.action_close)) {
+                                    IconButton(
+                                        onClick = vm::closeSettings,
+                                        modifier = Modifier.size(48.dp).focusRing(CircleShape),
+                                    ) {
+                                        Icon(Icons.Outlined.Close, stringResource(R.string.action_close))
+                                    }
                                 }
                             }
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth()
-                                    .verticalScroll(scrollState)
-                                    .padding(horizontal = 24.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                SettingsSectionBody(vm, s, activeSection, hasDesktopCaption)
-                                Spacer(Modifier.height(8.dp))
+                            Box(Modifier.weight(1f).fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(scrollState)
+                                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    SettingsSectionBody(vm, s, activeSection, hasDesktopCaption)
+                                    Spacer(Modifier.height(8.dp))
+                                }
+                                VerticalScrollbar(scrollState, Modifier.align(Alignment.CenterEnd), tag = "settingsTwoPane")
                             }
                         }
                     }
@@ -248,11 +256,13 @@ fun SettingsDialog(
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            IconButton(
-                                onClick = vm::closeSettings,
-                                modifier = Modifier.size(48.dp).focusRing(CircleShape),
-                            ) {
-                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.action_close))
+                            ActionTooltip(stringResource(R.string.action_close)) {
+                                IconButton(
+                                    onClick = vm::closeSettings,
+                                    modifier = Modifier.size(48.dp).focusRing(CircleShape),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.action_close))
+                                }
                             }
                             Text(
                                 text = stringResource(R.string.settings_title),
@@ -279,16 +289,18 @@ fun SettingsDialog(
                             }
                         }
                         HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .verticalScroll(scrollState)
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            SettingsSectionBody(vm, s, activeSection, hasDesktopCaption)
-                            Spacer(Modifier.height(16.dp))
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(scrollState)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                SettingsSectionBody(vm, s, activeSection, hasDesktopCaption)
+                                Spacer(Modifier.height(16.dp))
+                            }
+                            VerticalScrollbar(scrollState, Modifier.align(Alignment.CenterEnd), tag = "settingsCompact")
                         }
                     }
                 }
@@ -777,19 +789,25 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
                         onCheckedChange = { vm.setColumnVisible(col, it) },
                     )
                 }
-                IconButton(
-                    onClick = { vm.moveColumn(col, -1, scope = orderedColumns) },
-                    enabled = idx > 0,
-                    modifier = Modifier.size(48.dp).focusRing(CircleShape),
-                ) {
-                    Icon(Icons.Outlined.KeyboardArrowUp, "Move ${col.headerLabel} up")
+                val moveUpDesc = stringResource(R.string.action_move_column_up, col.headerLabel)
+                val moveDownDesc = stringResource(R.string.action_move_column_down, col.headerLabel)
+                ActionTooltip(moveUpDesc) {
+                    IconButton(
+                        onClick = { vm.moveColumn(col, -1, scope = orderedColumns) },
+                        enabled = idx > 0,
+                        modifier = Modifier.size(48.dp).focusRing(CircleShape),
+                    ) {
+                        Icon(Icons.Outlined.KeyboardArrowUp, moveUpDesc)
+                    }
                 }
-                IconButton(
-                    onClick = { vm.moveColumn(col, 1, scope = orderedColumns) },
-                    enabled = idx < orderedColumns.lastIndex,
-                    modifier = Modifier.size(48.dp).focusRing(CircleShape),
-                ) {
-                    Icon(Icons.Outlined.KeyboardArrowDown, "Move ${col.headerLabel} down")
+                ActionTooltip(moveDownDesc) {
+                    IconButton(
+                        onClick = { vm.moveColumn(col, 1, scope = orderedColumns) },
+                        enabled = idx < orderedColumns.lastIndex,
+                        modifier = Modifier.size(48.dp).focusRing(CircleShape),
+                    ) {
+                        Icon(Icons.Outlined.KeyboardArrowDown, moveDownDesc)
+                    }
                 }
             }
         }

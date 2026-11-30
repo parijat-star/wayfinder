@@ -373,6 +373,8 @@ fun driveAccountMenu(vm: BrowserViewModel, acc: com.droid.wayfinder.data.DriveAc
         add(item(vm.str(R.string.action_browse_drive_rest), Icons.Outlined.FolderOpen) { vm.navigate("gdrive://${acc.email}/root") })
         add(item(vm.str(R.string.action_mount_drive_saf), Icons.Outlined.AddToDrive) { vm.requestMountSaf(acc.email) })
     }
+    add(MenuEntry.Divider)
+    addAll(sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.GoogleDrive))
 }
 
 fun oneDriveAccountMenu(vm: BrowserViewModel, acc: com.droid.wayfinder.data.OneDriveAccount): List<MenuEntry> = buildList {
@@ -385,6 +387,8 @@ fun oneDriveAccountMenu(vm: BrowserViewModel, acc: com.droid.wayfinder.data.OneD
     add(item(vm.str(R.string.onedrive_add_account), Icons.Outlined.Add) { vm.showConnectOneDriveDialog() })
     add(MenuEntry.Divider)
     add(item(vm.str(R.string.onedrive_action_sign_out), Icons.Outlined.Eject) { vm.signOutOneDrive(acc.accountId) })
+    add(MenuEntry.Divider)
+    addAll(sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.OneDrive))
 }
 
 fun dropboxAccountMenu(vm: BrowserViewModel, acc: com.droid.wayfinder.data.DropboxAccount): List<MenuEntry> = buildList {
@@ -397,6 +401,8 @@ fun dropboxAccountMenu(vm: BrowserViewModel, acc: com.droid.wayfinder.data.Dropb
     add(item(vm.str(R.string.dropbox_add_account), Icons.Outlined.Add) { vm.showConnectDropboxDialog() })
     add(MenuEntry.Divider)
     add(item(vm.str(R.string.dropbox_action_sign_out), Icons.Outlined.Eject) { vm.signOutDropbox(acc.accountId) })
+    add(MenuEntry.Divider)
+    addAll(sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.Dropbox))
 }
 
 fun phoneMenu(vm: BrowserViewModel, phone: com.droid.wayfinder.data.PairedPhone, mount: Mount? = null): List<MenuEntry> = buildList {

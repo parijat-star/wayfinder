@@ -6,6 +6,7 @@ package com.droid.wayfinder.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -117,8 +118,10 @@ fun ConnectDropboxDialog(
             }
         },
         text = {
+            val scrollState = rememberScrollState()
+            Box(Modifier.fillMaxWidth()) {
             Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth().verticalScroll(scrollState),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 FlowRow(
@@ -181,6 +184,7 @@ fun ConnectDropboxDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
+                            .focusRing(RoundedCornerShape(8.dp))
                             .clip(RoundedCornerShape(8.dp))
                             .clickable(role = androidx.compose.ui.semantics.Role.Button) { advancedExpanded = !advancedExpanded }
                             .padding(vertical = 4.dp, horizontal = 4.dp),
@@ -382,6 +386,8 @@ fun ConnectDropboxDialog(
                     }
                 }
             }
+            VerticalScrollbar(scrollState, Modifier.align(Alignment.CenterEnd), tag = "dropboxDialog")
+            }
         },
         confirmButton = {
             Button(
@@ -403,12 +409,14 @@ fun ConnectDropboxDialog(
                         codeSession == null || codeSession.appKey != appKey.trim() -> stringResource(R.string.dropbox_action_get_code)
                         else -> stringResource(R.string.dropbox_action_complete_code)
                     },
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
         },
         dismissButton = {
             TextButton(onClick = vm::dismissDropboxDialog) {
-                Text(stringResource(R.string.action_cancel))
+                Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false)
             }
         },
     )
