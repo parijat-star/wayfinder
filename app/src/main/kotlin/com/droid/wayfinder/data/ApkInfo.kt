@@ -134,14 +134,9 @@ object ApkInspector {
         }.getOrDefault(false)
     }
 
-    /** True when [file] (raw or canonicalized through parent links) resolves inside the app's private `dataDir`. */
-    internal fun isAppPrivateFile(context: Context, file: File): Boolean {
-        val rawData = context.applicationInfo?.dataDir ?: return false
-        val canonicalData = runCatching { File(rawData).canonicalPath }.getOrDefault(rawData)
-        val canonicalTarget = runCatching { file.canonicalPath }.getOrNull() ?: return true
-        return FsPath.isWithin(canonicalData, canonicalTarget) ||
-            FsPath.isWithin(rawData, file.absolutePath)
-    }
+    /** True when [file] (raw or canonicalized through parent links) resolves inside the app's private `dataDir` or DE storage. */
+    internal fun isAppPrivateFile(context: Context, file: File): Boolean =
+        com.droid.wayfinder.MainActivity.isPrivateAppPath(context, file.absolutePath)
 
     /**
      * Inspects a local `.apk` [file] using [PackageManager.getPackageArchiveInfo] (for manifest
