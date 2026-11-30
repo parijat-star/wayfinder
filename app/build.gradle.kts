@@ -62,6 +62,7 @@ android {
     val roboRepoId = providers.systemProperty("robolectric.dependency.repo.id")
       .orElse("mavenCentralGcsMirror")
     unitTests.all { testTask ->
+      testTask.maxHeapSize = "1536m"
       // Point Robolectric's runtime android-all SDK fetcher at the GCS Maven Central mirror
       // instead of repo1.maven.org so CI runners avoid shared-IP HTTP 429 rate limits.
       testTask.systemProperty("robolectric.dependency.repo.url", roboRepoUrl.get())
