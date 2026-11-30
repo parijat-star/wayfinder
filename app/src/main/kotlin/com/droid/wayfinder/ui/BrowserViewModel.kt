@@ -195,10 +195,15 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     private var oneDriveAuthJob: Job? = null
     private var directoryIndexJob: Job? = null
     private val directoryIndexGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val lastDirectoryScanCompletedMs = java.util.concurrent.atomic.AtomicLong(-1L)
+    internal var directoryScanMinIntervalMs: Long = 60_000L
+    internal var directoryScanClockMs: () -> Long = { android.os.SystemClock.elapsedRealtime() }
     private var addressSegmentJob: Job? = null
     private val addressSegmentGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var activeAddressSegmentParent: String? = null
     private val liveListedParents = LinkedHashSet<String>()
+    internal var remoteAddressDebounceMs: Long = 200L
+    internal var remoteAddressTimeoutMs: Long = 4_000L
     private val privateLocalDataDirs: List<String> by lazy {
         buildList {
             app.applicationInfo?.dataDir?.takeIf { it.isNotBlank() }?.let { add(FsPath.normalize(it)) }
@@ -800,19 +805,37 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     // ---------------------------------------------------------------- loading
 
     /** Loads the listing of tab [id]; [select] (a child path) is selected and focused once loaded. */
-    private fun load(id: Long, keepSelection: Boolean = false, select: String? = null) {
+    private fun load(
+        id: Long,
+        keepSelection: Boolean = false,
+        select: String? = null,
+        recordRecent: Boolean = false,
+    ) {
         val path = _state.value.tabById(id)?.path ?: return
         loadJobs[id]?.cancel()
         stale.remove(id)
         updateTab(id) { it.copy(loading = true, error = null) }
         loadJobs[id] = viewModelScope.launch {
             try {
-                val list = withContext(Dispatchers.IO) { listAny(path) }
+                val list = withContext(Dispatchers.IO) {
+                    if (FsPath.isLocal(path) && isUnsafeLocalLoadTarget(path, allKnownRootPaths())) {
+                        throw java.io.IOException("Access denied")
+                    }
+                    listAny(path)
+                }
+                if (recordRecent && _state.value.tabById(id)?.path == path) {
+                    noteRecent(path)
+                }
                 if (!FsPath.isVirtual(path) && !FsPath.isZip(path) && !trash.isInTrash(path) &&
                     (!FsPath.isLocal(path) || !isLexicalPrivateLocalPath(path))
                 ) {
                     _state.update { s ->
-                        s.copy(directoryIndex = s.directoryIndex.withChildDirectories(path, list, allKnownRootPaths(s)))
+                        val knownRoots = allKnownRootPaths(s)
+                        if (s.tabById(id)?.path != path || !isWithinKnownRoots(path, knownRoots)) {
+                            s
+                        } else {
+                            s.copy(directoryIndex = s.directoryIndex.withChildDirectories(path, list, knownRoots))
+                        }
                     }
                 }
                 updateTab(id) { t ->
@@ -975,7 +998,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         refreshMounts()
         PhoneDetector.warmConnectedClassicProfiles(app) { refreshPhoneStatus() }
         refreshPhoneStatus()
-        refreshDirectoryIndex()
+        refreshDirectoryIndex(force = false)
         val s = _state.value
         s.tabs.filter { it.id != s.activeId }.forEach { stale += it.id }
         load(s.activeId, keepSelection = true)
@@ -1142,7 +1165,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
 
     fun navigate(path: String, id: Long = tab.id, select: String? = null) {
         var p = localizeDocPath(FsPath.normalize(path))
-        if (FsPath.isLocalFile(p) && isLexicalPrivateLocalPath(p)) {
+        if (FsPath.isLocal(p) && !isStagedViewArchiveZip(p) && isLexicalPrivateLocalPath(FsPath.zipSplit(p)?.first ?: p)) {
             toast("Can't open this location")
             cancelAddressAutocomplete()
             _state.update { it.copy(addressEditing = false, addressTabCompletable = false) }
@@ -1153,7 +1176,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         // Asked to open a file (e.g. an .apk): open the folder that contains it, with the file selected.
         fileTarget(p)?.let { (folder, file) -> p = folder; sel = file; requestedFile = file }
             ?: archiveTarget(p)?.let { p = it }
-        if (FsPath.isLocalFile(p) && isLexicalPrivateLocalPath(p)) {
+        if (FsPath.isLocal(p) && !isStagedViewArchiveZip(p) && isLexicalPrivateLocalPath(FsPath.zipSplit(p)?.first ?: p)) {
             toast("Can't open this location")
             cancelAddressAutocomplete()
             _state.update { it.copy(addressEditing = false, addressTabCompletable = false) }
@@ -1168,7 +1191,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         revealHiddenFor(p, requestedFile)
         if (p == FsPath.RECENTS_ROOT) recentsCache = null
         updateTab(id) { it.navigatedTo(p) }
-        load(id, select = sel); persist(); noteRecent(p)
+        load(id, select = sel, recordRecent = true); persist()
         if (id == tab.id) revealInTree(p)
         cancelAddressAutocomplete()
         _state.update { it.copy(addressEditing = false, addressTabCompletable = false, compactSidebarOpen = false) }
@@ -1182,7 +1205,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         if (!FsPath.isDoc(p) || com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(p)) return p
         val s = _state.value
         val browsable = listOfNotNull(s.pairedPhone?.path, s.linuxRootPath) +
-            s.driveAccounts.mapNotNull { it.mountPath } + s.mounts.map { it.path }
+            s.driveAccounts.filter { it.isMounted }.mapNotNull { it.mountPath } + s.mounts.map { it.path }
         if (browsable.any { FsPath.isWithin(it, p) }) return p
         return com.droid.wayfinder.data.SystemDocumentsBridge.localPathForRelativeDocId(p.removePrefix("doc://").substringAfter('/', ""), primary) ?: p
     }
@@ -1218,7 +1241,13 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     /** A local archive file path opens as its browsable root. */
     private fun archiveTarget(p: String): String? =
         p.takeIf {
-            FsPath.isLocalFile(it) && com.droid.wayfinder.MainActivity.isSupportedArchiveName(FsPath.name(it)) && File(it).isFile
+            FsPath.isLocalFile(it) && com.droid.wayfinder.MainActivity.isSupportedArchiveName(FsPath.name(it)) &&
+                runCatching {
+                    java.nio.file.Files.isRegularFile(
+                        java.nio.file.Paths.get(it),
+                        java.nio.file.LinkOption.NOFOLLOW_LINKS,
+                    )
+                }.getOrDefault(false)
         }?.let { FsPath.zipRoot(it) }
 
     /** True when [p] goes through a hidden (dot) folder or names a hidden file. */
@@ -1240,13 +1269,17 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     }
 
     private fun noteRecent(p: String) {
-        if (FsPath.isVirtual(p) || trash.isInTrash(p)) return
+        if (FsPath.isVirtual(p) || trash.isInTrash(p) || isStagedViewArchiveZip(p)) return
         val norm = FsPath.normalize(p)
         val localCheck = FsPath.zipSplit(norm)?.first ?: norm
         if (FsPath.isLocal(localCheck) && isLexicalPrivateLocalPath(localCheck)) return
         _state.update { s ->
             val rootsNow = allKnownRootPaths(s)
-            val nextIndex = if (DirectoryIndex.isIndexablePath(norm)) {
+            val nextIndex = if (
+                DirectoryIndex.isIndexablePath(norm) &&
+                DirectoryIndex.isAllowedForPicker(norm, s.picker?.mode) &&
+                isWithinKnownRoots(norm, rootsNow)
+            ) {
                 val entry = IndexedDirectory(
                     path = norm,
                     name = FsPath.name(norm),
@@ -1610,7 +1643,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
             cancelAddressAutocomplete()
         }
         _state.update { it.copy(addressEditing = on, addressTabCompletable = if (on) it.addressTabCompletable else false) }
-        if (on && !wasEditing) refreshDirectoryIndex()
+        if (on && !wasEditing) refreshDirectoryIndex(force = false)
     }
     fun setAddressTabCompletable(completable: Boolean) {
         if (_state.value.addressTabCompletable != completable) {
@@ -1949,15 +1982,28 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     private fun ensureChildren(path: String, force: Boolean = false) {
         val t = _state.value.tree
         if ((!force && path in t.children) || path in t.loading) return
+        if (FsPath.isLocal(path) && isLexicalPrivateLocalPath(path)) return
         _state.update { it.copy(tree = it.tree.copy(loading = it.tree.loading + path)) }
         viewModelScope.launch {
+            var accessDenied = false
             try {
-                val dirs = withContext(Dispatchers.IO) { repo.list(path).filter { it.isDir }.sortedWith { a, b -> naturalCompare(a.name, b.name) } }
+                val dirs = withContext(Dispatchers.IO) {
+                    if (FsPath.isLocal(path) && isUnsafeLocalLoadTarget(path, allKnownRootPaths())) {
+                        accessDenied = true
+                        throw java.io.IOException("Access denied")
+                    }
+                    repo.list(path).filter { it.isDir && !it.isLink }.sortedWith { a, b -> naturalCompare(a.name, b.name) }
+                }
                 _state.update {
-                    it.copy(
-                        tree = it.tree.copy(children = it.tree.children + (path to dirs), loading = it.tree.loading - path),
-                        directoryIndex = it.directoryIndex.withChildDirectories(path, dirs, allKnownRootPaths(it)),
-                    )
+                    val knownRoots = allKnownRootPaths(it)
+                    if (!isWithinKnownRoots(path, knownRoots)) {
+                        it.copy(tree = it.tree.copy(expanded = it.tree.expanded - path, loading = it.tree.loading - path))
+                    } else {
+                        it.copy(
+                            tree = it.tree.copy(children = it.tree.children + (path to dirs), loading = it.tree.loading - path),
+                            directoryIndex = it.directoryIndex.withChildDirectories(path, dirs, knownRoots),
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1965,7 +2011,13 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                 _state.update { it.copy(tree = it.tree.copy(expanded = it.tree.expanded - path, loading = it.tree.loading - path)) }
                 promptAuth(e.host)
             } catch (e: Exception) {
-                _state.update { it.copy(tree = it.tree.copy(children = it.tree.children + (path to emptyList()), loading = it.tree.loading - path)) }
+                _state.update {
+                    if (accessDenied || !isWithinKnownRoots(path, allKnownRootPaths(it))) {
+                        it.copy(tree = it.tree.copy(expanded = it.tree.expanded - path, loading = it.tree.loading - path))
+                    } else {
+                        it.copy(tree = it.tree.copy(children = it.tree.children + (path to emptyList()), loading = it.tree.loading - path))
+                    }
+                }
             }
         }
     }
@@ -2081,7 +2133,12 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         setPins(l)
     }
 
-    private fun setPins(l: List<String>) { settings.pins = l; _state.update { it.copy(pins = l) } }
+    private fun setPins(l: List<String>) {
+        val prev = _state.value.pins.toSet()
+        settings.pins = l
+        if (l.any { it !in prev }) lastDirectoryScanCompletedMs.set(-1L)
+        _state.update { it.copy(pins = l) }
+    }
 
     // ---------------------------------------------------------------- operations
 
@@ -2181,7 +2238,13 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
             if (res.isNotEmpty()) {
                 record(if (move) Undo.Moves(res) else Undo.Created(res.map { it.target }))
                 if (move) remapMarks(res.map { it.source to it.target })
-                if (move) _state.update { it.copy(clipboard = null) }
+                if (move) _state.update { s ->
+                    val rootsNow = allKnownRootPaths(s)
+                    s.copy(
+                        clipboard = null,
+                        directoryIndex = res.fold(s.directoryIndex) { idx, r -> idx.renamed(r.source, r.target, rootsNow) },
+                    )
+                }
                 // Select the results in whichever visible pane shows the destination (e.g. the other pane after F5/F6).
                 val s = _state.value
                 val target = listOfNotNull(s.active, s.otherPane).firstOrNull { it.path == dest } ?: s.active
@@ -2791,14 +2854,32 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     private fun allKnownRootPaths(s: AppState = _state.value): List<String> = buildList {
         s.roots.forEach { add(FsPath.normalize(it.path)) }
         s.mounts.forEach { add(FsPath.normalize(it.path)) }
-        s.driveAccounts.mapNotNull { it.mountPath }.forEach { add(FsPath.normalize(it)) }
+        s.driveAccounts.filter { it.isMounted }.mapNotNull { it.mountPath }.forEach { add(FsPath.normalize(it)) }
         s.oneDriveAccounts.forEach { add(FsPath.normalize(it.rootPath)) }
         s.pairedPhone?.takeIf { it.isMounted && it.path != FsPath.PHONE_ROOT }?.let { add(FsPath.normalize(it.path)) }
+        if (s.phoneConnected) add(FsPath.PHONE_ROOT)
         s.linuxRootPath?.let { add(FsPath.normalize(it)) }
+    }
+
+    private fun isWithinKnownRoots(path: String, knownRoots: Collection<String>): Boolean {
+        val norm = FsPath.normalize(path)
+        val checkPath = if (FsPath.isLocal(norm)) FsPath.normalize(FsPath.zipSplit(norm)?.first ?: norm) else norm
+        if (knownRoots.any { FsPath.isWithin(it, checkPath) }) return true
+        if (FsPath.isDoc(checkPath)) {
+            var cur = com.droid.wayfinder.data.SystemDocumentsBridge.parentOf(checkPath)
+            var steps = 0
+            while (cur != null && steps++ < FsPath.MAX_DEPTH) {
+                val c = cur
+                if (knownRoots.any { FsPath.isWithin(it, c) }) return true
+                cur = com.droid.wayfinder.data.SystemDocumentsBridge.parentOf(c)
+            }
+        }
+        return false
     }
 
     private fun seedKnownDirectories(s: AppState): List<IndexedDirectory> {
         val knownRoots = allKnownRootPaths(s)
+        val pickerMode = s.picker?.mode
         return buildList {
             add(IndexedDirectory(FsPath.RECENTS_ROOT, "Recents", depth = 0, source = DirectorySource.VIRTUAL))
             add(IndexedDirectory(FsPath.STARRED_ROOT, "Starred", depth = 0, source = DirectorySource.VIRTUAL))
@@ -2817,7 +2898,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
             s.mounts.forEach { m ->
                 add(IndexedDirectory(FsPath.normalize(m.path), m.label, depth = 0, source = DirectorySource.ROOT))
             }
-            s.driveAccounts.forEach { acc ->
+            s.driveAccounts.filter { it.isMounted }.forEach { acc ->
                 acc.mountPath?.let { mp ->
                     add(IndexedDirectory(FsPath.normalize(mp), "Drive (${acc.email})", depth = 0, source = DirectorySource.ROOT))
                 }
@@ -2833,6 +2914,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                 val localCheck = FsPath.zipSplit(norm)?.first ?: norm
                 if (!FsPath.isVirtual(norm) && !trash.isInTrash(norm) &&
                     DirectoryIndex.isIndexablePath(norm) &&
+                    isWithinKnownRoots(norm, knownRoots) &&
                     (!FsPath.isLocal(localCheck) || !isLexicalPrivateLocalPath(localCheck))
                 ) {
                     add(
@@ -2846,13 +2928,21 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                     )
                 }
             }
-        }
+        }.filter { DirectoryIndex.isAllowedForPicker(it.path, pickerMode) }
     }
 
     /** Seeds known roots/recents immediately and launches a bounded background BFS across local storage roots. */
-    fun refreshDirectoryIndex() {
+    fun refreshDirectoryIndex(force: Boolean = true) {
         val snapshotState = _state.value
         val seeds = seedKnownDirectories(snapshotState)
+        if (!force) {
+            val lastMs = lastDirectoryScanCompletedMs.get()
+            val recentlyScanned = lastMs >= 0L && directoryScanClockMs() - lastMs < directoryScanMinIntervalMs
+            if (snapshotState.directoryIndexing || recentlyScanned) {
+                _state.update { s -> s.copy(directoryIndex = s.directoryIndex.withEntries(seeds)) }
+                return
+            }
+        }
         val gen = directoryIndexGen.incrementAndGet()
         directoryIndexJob?.cancel()
         _state.update { s ->
@@ -2865,6 +2955,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
             .map { it.path }
             .filter { FsPath.isLocalFile(it) && !isLexicalPrivateLocalPath(it) }
         val pinCandidates = snapshotState.pins
+        val pickerMode = snapshotState.picker?.mode
         directoryIndexJob = viewModelScope.launch {
             try {
                 val (pinnedDirs, scanned) = withContext(Dispatchers.IO) {
@@ -2873,7 +2964,13 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                     val rootPathsNow = allKnownRootPaths()
                     val pinsResolved = pinCandidates.mapNotNull { rawPin ->
                         val normPin = FsPath.normalize(rawPin)
-                        if (!DirectoryIndex.isIndexablePath(normPin) || FsPath.isVirtual(normPin) || FsPath.isZip(normPin) || trash.isInTrash(normPin)) {
+                        if (!DirectoryIndex.isIndexablePath(normPin) ||
+                            !DirectoryIndex.isAllowedForPicker(normPin, pickerMode) ||
+                            FsPath.isVirtual(normPin) ||
+                            FsPath.isZip(normPin) ||
+                            trash.isInTrash(normPin) ||
+                            !isWithinKnownRoots(normPin, rootPathsNow)
+                        ) {
                             return@mapNotNull null
                         }
                         if (FsPath.isLocalFile(normPin) && isUnsafeLocalAddressTarget(normPin, rootPathsNow)) {
@@ -2909,14 +3006,16 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                         listSubdirectories = overrideFs?.let { fs -> { dirPath -> fs.list(dirPath) } },
                         onShallowPass = { shallow ->
                             if (directoryIndexGen.get() == gen) {
-                                _state.update { s -> s.copy(directoryIndex = s.directoryIndex.withEntries(pinsResolved + shallow)) }
+                                val allowedShallow = shallow.filter { DirectoryIndex.isAllowedForPicker(it.path, pickerMode) }
+                                _state.update { s -> s.copy(directoryIndex = s.directoryIndex.withEntries(pinsResolved + allowedShallow)) }
                             }
                         },
                         isActive = { ioCtx.isActive && directoryIndexGen.get() == gen },
                     )
-                    pinsResolved to walked
+                    pinsResolved to walked.filter { DirectoryIndex.isAllowedForPicker(it.path, pickerMode) }
                 }
                 if (directoryIndexGen.get() == gen) {
+                    lastDirectoryScanCompletedMs.set(directoryScanClockMs())
                     _state.update { s ->
                         s.copy(directoryIndex = s.directoryIndex.withEntries(pinnedDirs + scanned))
                     }
@@ -2940,13 +3039,19 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         val parentInput = normalized.substringBeforeLast('/').trim()
         if (parentInput.isEmpty()) return
         val sNow = _state.value
+        val knownRoots = allKnownRootPaths(sNow)
         val parentPath = resolveAddress(parentInput, sNow)
-            ?: parentInput.takeIf {
-                (FsPath.isSaf(it) || FsPath.isDoc(it) || FsPath.isOneDrive(it) || FsPath.isGdrive(it)) &&
-                    allKnownRootPaths(sNow).any { r -> FsPath.isWithin(r, it) }
-            }?.let(FsPath::normalize)
+            ?: parentInput.takeIf { FsPath.isRemote(it) }
+                ?.let(FsPath::normalize)
+                ?.takeIf { norm -> isWithinKnownRoots(norm, knownRoots) }
             ?: return
-        if (!DirectoryIndex.isIndexablePath(parentPath) || FsPath.isVirtual(parentPath) || FsPath.isZip(parentPath) || trash.isInTrash(parentPath)) {
+        if (!DirectoryIndex.isIndexablePath(parentPath) ||
+            !DirectoryIndex.isAllowedForPicker(parentPath, sNow.picker?.mode) ||
+            FsPath.isVirtual(parentPath) ||
+            FsPath.isZip(parentPath) ||
+            trash.isInTrash(parentPath) ||
+            !isWithinKnownRoots(parentPath, knownRoots)
+        ) {
             return
         }
         if (FsPath.isLocal(parentPath) && isLexicalPrivateLocalPath(parentPath)) return
@@ -2954,11 +3059,20 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         val segGen = addressSegmentGen.incrementAndGet()
         addressSegmentJob?.cancel()
         activeAddressSegmentParent = parentPath
-        val rootPathsSnap = allKnownRootPaths(sNow)
+        val isRemoteParent = FsPath.isRemote(parentPath)
+        val debounceMs = if (isRemoteParent) remoteAddressDebounceMs else 0L
+        val timeoutMs = remoteAddressTimeoutMs
         addressSegmentJob = viewModelScope.launch {
             try {
+                if (debounceMs > 0L) {
+                    withContext(Dispatchers.Default) { kotlinx.coroutines.delay(debounceMs) }
+                }
                 val children = withContext(Dispatchers.IO) {
-                    if (FsPath.isLocal(parentPath) && isUnsafeLocalAddressTarget(parentPath, rootPathsSnap)) {
+                    if (isRemoteParent) {
+                        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+                            runCatching { repo.list(parentPath) }.getOrNull()
+                        }
+                    } else if (isUnsafeLocalAddressTarget(parentPath, knownRoots)) {
                         null
                     } else {
                         runCatching { repo.list(parentPath) }.getOrNull()
@@ -2981,6 +3095,37 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         }
     }
 
+    private fun isLocalTargetAllowedForAddress(target: String, rootPathsSnap: Collection<String>): Boolean {
+        val localPart = FsPath.normalize(FsPath.zipSplit(target)?.first ?: target)
+        if (!FsPath.isLocal(localPart)) return true
+        if (!isWithinKnownRoots(localPart, rootPathsSnap)) return false
+        return !isUnsafeLocalAddressTarget(target, rootPathsSnap)
+    }
+
+    private fun navigateValidatedFromAddress(target: String, rootPathsSnap: List<String>) {
+        if (!FsPath.isLocal(target)) {
+            navigate(target)
+            return
+        }
+        val localPart = FsPath.normalize(FsPath.zipSplit(target)?.first ?: target)
+        if (isLexicalPrivateLocalPath(localPart) || !isWithinKnownRoots(localPart, rootPathsSnap)) {
+            toast("Can't open this location")
+            setAddressEditing(false)
+            return
+        }
+        viewModelScope.launch {
+            val allowed = withContext(Dispatchers.IO) {
+                isLocalTargetAllowedForAddress(target, rootPathsSnap)
+            }
+            if (allowed) {
+                navigate(target)
+            } else {
+                toast("Can't open this location")
+                setAddressEditing(false)
+            }
+        }
+    }
+
     /**
      * Submits the address bar on `Enter` / IME `Go`.
      * Navigates immediately to [suggestionPath] when highlighted, while still honoring exact existing paths
@@ -2992,55 +3137,76 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
             setAddressEditing(false)
             return
         }
+        val sNow = _state.value
+        val rootPathsSnap = allKnownRootPaths(sNow)
         if (userPickedSuggestion && suggestionPath != null) {
-            navigate(suggestionPath)
+            navigateValidatedFromAddress(suggestionPath, rootPathsSnap)
             return
         }
         if (suggestionPath != null) {
-            val direct = resolveAddress(trimmed, _state.value)
+            val direct = resolveAddress(trimmed, sNow)
             if (direct == null || FsPath.normalize(direct) == FsPath.normalize(suggestionPath)) {
-                navigate(suggestionPath)
+                navigateValidatedFromAddress(suggestionPath, rootPathsSnap)
                 return
             }
             if (FsPath.isVirtual(direct)) {
                 navigate(direct)
                 return
             }
-            val rootPathsSnap = allKnownRootPaths()
             viewModelScope.launch {
-                val directAllowedAndExists = withContext(Dispatchers.IO) {
-                    (!FsPath.isLocal(direct) || !isUnsafeLocalAddressTarget(direct, rootPathsSnap)) &&
+                val chosen = withContext(Dispatchers.IO) {
+                    val directOk = isLocalTargetAllowedForAddress(direct, rootPathsSnap) &&
                         runCatching { repo.fs(direct).exists(direct) }.getOrDefault(false)
+                    if (directOk) direct
+                    else if (isLocalTargetAllowedForAddress(suggestionPath, rootPathsSnap)) suggestionPath
+                    else null
                 }
-                navigate(if (directAllowedAndExists) direct else suggestionPath)
+                if (chosen != null) {
+                    navigate(chosen)
+                } else {
+                    toast("Can't open this location")
+                    setAddressEditing(false)
+                }
             }
             return
         }
-        val p = resolveAddress(trimmed, _state.value)
-        if (p != null) {
-            if (FsPath.isLocal(p)) {
-                val localPart = FsPath.zipSplit(p)?.first ?: p
-                if (isLexicalPrivateLocalPath(localPart)) {
-                    toast("Can't open this location")
-                    setAddressEditing(false)
-                    return
+        val explicit = resolveAddress(trimmed, sNow, allowPrimaryRelativeFallback = false)
+        if (explicit != null) {
+            navigateValidatedFromAddress(explicit, rootPathsSnap)
+            return
+        }
+        val relCandidate = resolveAddress(trimmed, sNow, allowPrimaryRelativeFallback = true)
+        if (relCandidate != null) {
+            val localPart = FsPath.normalize(FsPath.zipSplit(relCandidate)?.first ?: relCandidate)
+            if (FsPath.isLocal(localPart) &&
+                (isLexicalPrivateLocalPath(localPart) || !isWithinKnownRoots(localPart, rootPathsSnap))
+            ) {
+                toast("Can't open this location")
+                setAddressEditing(false)
+                return
+            }
+            viewModelScope.launch {
+                val status = withContext(Dispatchers.IO) {
+                    if (!isLocalTargetAllowedForAddress(relCandidate, rootPathsSnap)) -1
+                    else if (runCatching { repo.fs(relCandidate).exists(relCandidate) }.getOrDefault(false)) 1
+                    else 0
                 }
-                val rootPathsSnap = allKnownRootPaths()
-                viewModelScope.launch {
-                    val unsafe = withContext(Dispatchers.IO) {
-                        isUnsafeLocalAddressTarget(p, rootPathsSnap)
-                    }
-                    if (unsafe) {
+                when (status) {
+                    1 -> navigate(relCandidate)
+                    -1 -> {
                         toast("Can't open this location")
                         setAddressEditing(false)
-                    } else {
-                        navigate(p)
+                    }
+                    else -> {
+                        if (!openAddress(trimmed)) {
+                            setAddressEditing(false)
+                        }
                     }
                 }
-            } else {
-                navigate(p)
             }
-        } else if (!openAddress(trimmed)) {
+            return
+        }
+        if (!openAddress(trimmed)) {
             setAddressEditing(false)
         }
     }
@@ -3059,7 +3225,9 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     }
 
     fun forgetServer(host: String) {
+        val root = if (host.contains("://")) host else "smb://$host"
         servers.forget(host); disconnectKey(host); recentHosts.remove(host)
+        leave(root)
         refreshMounts()
     }
 
@@ -3073,6 +3241,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                     children = st.tree.children.filterKeys { !FsPath.isWithin(root, it) },
                     expanded = st.tree.expanded.filterTo(HashSet()) { !FsPath.isWithin(root, it) },
                 ),
+                recentFolders = st.recentFolders.filter { !FsPath.isWithin(root, it) },
                 directoryIndex = st.directoryIndex.removedWithin(root),
             )
         }
@@ -3089,7 +3258,8 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
     /** Forget: removes the mount and any remembered credentials. */
     fun forgetMount(m: Mount) {
         if (m.saf) unmountSaf(m.key) else { servers.forget(m.key); disconnectKey(m.key); recentHosts.remove(m.key) }
-        leave(m.path)
+        val rootToLeave = if (!m.saf) (RemoteUri.rootOf(m.path) ?: m.path) else m.path
+        leave(rootToLeave)
         refreshMounts()
     }
 
@@ -3257,6 +3427,7 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
                     children = st.tree.children.filterKeys { !FsPath.isWithin(rootPath, it) },
                     expanded = st.tree.expanded.filterTo(HashSet()) { !FsPath.isWithin(rootPath, it) },
                 ),
+                recentFolders = st.recentFolders.filter { !FsPath.isWithin(rootPath, it) },
                 directoryIndex = st.directoryIndex.removedWithin(rootPath),
             )
         }
@@ -3705,20 +3876,38 @@ class BrowserViewModel(private val app: Application, handle: SavedStateHandle) :
         return isPrivatePath(path)
     }
 
+    private fun isStagedViewArchiveZip(path: String): Boolean {
+        val zipParts = FsPath.zipSplit(path) ?: return false
+        val stagedArchiveDir = FsPath.normalize(File(app.cacheDir, "view-archive").path)
+        val archiveFile = FsPath.normalize(zipParts.first)
+        return archiveFile != stagedArchiveDir && FsPath.isWithin(stagedArchiveDir, archiveFile)
+    }
+
     /** Pure lexical check (no disk I/O) for app-private or protected system directories. */
     private fun isLexicalPrivateLocalPath(path: String): Boolean {
         val norm = FsPath.normalize(path)
-        return privateLocalDataDirs.any { FsPath.isWithin(it, norm) }
+        return privateLocalDataDirs.any { FsPath.isWithin(it, norm) } ||
+            DirectoryIndex.hasRestrictedAndroidAppSegment(norm)
     }
 
     /** True for files in the app's internal/device-protected storage (resolving links) or system private roots. */
     private fun isPrivatePath(path: String): Boolean {
         if (isLexicalPrivateLocalPath(path)) return true
-        val canonical = runCatching { File(path).canonicalPath }.getOrDefault(path)
+        val canonical = FsPath.normalize(runCatching { File(path).canonicalPath }.getOrDefault(path))
+        if (DirectoryIndex.hasRestrictedAndroidAppSegment(canonical)) return true
         return privateLocalDataDirs.any { root ->
-            val canonRoot = runCatching { File(root).canonicalPath }.getOrDefault(root)
+            val canonRoot = FsPath.normalize(runCatching { File(root).canonicalPath }.getOrDefault(root))
             FsPath.isWithin(canonRoot, canonical) || FsPath.isWithin(root, canonical)
         }
+    }
+
+    private fun isUnsafeLocalLoadTarget(path: String, stopRoots: Collection<String>): Boolean {
+        if (isStagedViewArchiveZip(path)) {
+            val stagedArchiveDir = FsPath.normalize(File(app.cacheDir, "view-archive").path)
+            val archiveFile = FsPath.normalize(FsPath.zipSplit(path)!!.first)
+            return FileInfo.isSymlink(stagedArchiveDir) || FileInfo.isSymlink(archiveFile)
+        }
+        return isUnsafeLocalAddressTarget(path, stopRoots)
     }
 
     /**

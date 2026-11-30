@@ -6,21 +6,29 @@ package com.droid.wayfinder.security
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.data.AddressSuggestion
+import com.droid.wayfinder.data.ConnectConfig
 import com.droid.wayfinder.data.DirectoryIndex
 import com.droid.wayfinder.data.DirectorySource
 import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FileRepository
+import com.droid.wayfinder.data.FileSystem
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.IndexedDirectory
+import com.droid.wayfinder.data.PickerMode
+import com.droid.wayfinder.data.Protocol
 import com.droid.wayfinder.data.computeAddressInlineHint
 import com.droid.wayfinder.qa.VmHarness
 import com.droid.wayfinder.ui.AppState
 import com.droid.wayfinder.ui.RootVolume
 import com.droid.wayfinder.ui.resolveAddress
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.file.Files
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,6 +58,7 @@ class AddressAutocompleteSecurityTest {
         h?.close()
         h = null
         FileRepository.localTestOverride = null
+        FileRepository.schemeTestOverrides.clear()
         MainActivity.hasAccessOverride = null
         FileInfo.deleteTree(sandbox)
     }
@@ -378,5 +387,281 @@ class AddressAutocompleteSecurityTest {
         }
         assertFalse(harness.s.directoryIndexing)
         assertTrue(ringtones.path in harness.s.directoryIndex.entriesByPath)
+    }
+
+    @Test
+    fun docUriSymlinkBypassAndroidDataObbAndSystemRootsAreBlockedAtLoadAndSuggestionSubmit() {
+        val harness = VmHarness().also { h = it }
+        val safeDir = harness.dir("Ringtones")
+        val privatePrefsDir = File(harness.app.applicationInfo.dataDir, "shared_prefs").apply {
+            mkdirs()
+            File(this, "SecretToken.xml").writeText("<secret/>")
+            File(this, "SecretSubDir").mkdirs()
+        }
+        val symRoot = File(harness.root, "MirrorBridge")
+        Files.createSymbolicLink(symRoot.toPath(), harness.app.applicationInfo.dataDir.let(::File).toPath())
+
+        // 1. doc:// relative mirror URI through a symlink into private dataDir is blocked at load() before listing
+        harness.navigate("doc://com.example.mirror/MirrorBridge/shared_prefs")
+        assertTrue("Private entries must never be listed via doc:// symlink", harness.s.active.entries.isEmpty())
+        assertNotNull("load() must report error on symlink escape", harness.s.active.error)
+        assertTrue(
+            "Private subfolders must never enter directoryIndex or recentFolders",
+            harness.s.directoryIndex.entriesByPath.keys.none { it.contains("MirrorBridge") || it.contains("SecretSubDir") } &&
+                harness.s.recentFolders.none { it.contains("MirrorBridge") || it.contains("shared_prefs") },
+        )
+
+        // 2. Android/data, Android/obb (case-insensitive), /system, /vendor, /apex, /etc are rejected everywhere
+        val restrictedPaths = listOf(
+            "${harness.root.path}/Android/data/com.example.app",
+            "${harness.root.path}/android/data/com.example.app",
+            "${harness.root.path}/ANDROID/OBB/com.example.game",
+            "/system/bin",
+            "/vendor/etc",
+            "/apex/com.android.art",
+            "/etc/hosts",
+        )
+        for (p in restrictedPaths) {
+            assertFalse("isIndexablePath must reject $p", DirectoryIndex.isIndexablePath(p))
+            assertNull("resolveAddress must reject $p", resolveAddress(p, harness.s))
+        }
+        assertNull(resolveAddress("Android/data/com.example.app", harness.s))
+        assertNull(resolveAddress("android/obb/com.example.game", harness.s))
+
+        // 3. Submitting an out-of-root or symlink suggestionPath with userPickedSuggestion=true is also blocked
+        val outsideDir = File(sandbox, "outside_unmounted").apply { mkdirs() }
+        harness.navigate(safeDir.path)
+        for (badSuggestion in listOf(outsideDir.path, "${symRoot.path}/shared_prefs", privatePrefsDir.path)) {
+            harness.vm.setAddressEditing(true)
+            harness.vm.submitAddressInput("spoof", suggestionPath = badSuggestion, userPickedSuggestion = true)
+            harness.settle()
+            assertEquals("Must block suggestionPath=$badSuggestion", safeDir.path, harness.s.active.path)
+        }
+    }
+
+    @Test
+    fun disconnectForgetSignOutPruneRecentFoldersAndPickerModesFilterSuggestions() {
+        val fakeRemote = object : FileSystem {
+            override fun list(path: String): List<FileEntry> = listOf(
+                FileEntry("$path/SubFolder", "SubFolder", isDir = true),
+            )
+            override fun stat(path: String): FileEntry = FileEntry(path, FsPath.name(path), isDir = true)
+            override fun exists(path: String): Boolean = true
+            override fun mkdir(path: String) = Unit
+            override fun createFile(path: String) = Unit
+            override fun delete(path: String) = Unit
+            override fun rename(path: String, newName: String): String = path
+            override fun move(src: String, dstPath: String): Boolean = false
+            override fun openInput(path: String): InputStream = ByteArray(0).inputStream()
+            override fun openOutput(path: String): OutputStream = java.io.ByteArrayOutputStream()
+        }
+        FileRepository.schemeTestOverrides["smb"] = fakeRemote
+        FileRepository.schemeTestOverrides["onedrive"] = fakeRemote
+
+        val harness = VmHarness().also { h = it }
+        harness.dir("Ringtones")
+
+        // 1. Mount an SMB share, navigate into it, pin it, then forgetMount / forgetServer -> pruned from recentFolders & index
+        harness.vm.connectMount(
+            ConnectConfig(
+                protocol = Protocol.SMB,
+                host = "10.0.0.42",
+                path = "corp_vault",
+                guest = true,
+                alias = "CorpVault",
+            ),
+        )
+        harness.settle()
+        harness.navigate("smb://10.0.0.42/corp_vault/SubFolder")
+        harness.vm.pin("smb://10.0.0.42/corp_vault/SubFolder")
+        assertTrue(harness.s.recentFolders.any { it.startsWith("smb://10.0.0.42") })
+        assertTrue(harness.s.directoryIndex.entriesByPath.keys.any { it.startsWith("smb://10.0.0.42") })
+
+        val mount = harness.s.mounts.first { it.path.startsWith("smb://10.0.0.42") }
+        harness.vm.forgetMount(mount)
+        harness.settle()
+        harness.vm.refreshDirectoryIndex(force = true)
+        harness.settle()
+        harness.until(what = "indexing idle after forgetMount") { !harness.s.directoryIndexing }
+
+        assertTrue("forgetMount must prune recentFolders", harness.s.recentFolders.none { it.startsWith("smb://10.0.0.42") })
+        assertTrue(
+            "Unmounted pin must not re-enter directoryIndex after refresh",
+            harness.s.directoryIndex.entriesByPath.keys.none { it.startsWith("smb://10.0.0.42") },
+        )
+
+        // Ad-hoc server session forgotten via forgetServer also prunes recentFolders & index
+        harness.navigate("smb://10.0.0.99/adhoc_secret")
+        assertTrue(harness.s.recentFolders.any { it.startsWith("smb://10.0.0.99") })
+        harness.vm.forgetServer("10.0.0.99")
+        harness.settle()
+        assertTrue("forgetServer must prune recentFolders", harness.s.recentFolders.none { it.startsWith("smb://10.0.0.99") })
+        assertTrue("forgetServer must prune directoryIndex", harness.s.directoryIndex.entriesByPath.keys.none { it.startsWith("smb://10.0.0.99") })
+
+        // OneDrive sign-out prunes recentFolders & index
+        harness.navigate("onedrive://alice@outlook.com/SubFolder")
+        assertTrue(harness.s.recentFolders.any { it.startsWith("onedrive://alice@outlook.com") })
+        harness.vm.signOutOneDrive("alice@outlook.com")
+        harness.settle()
+        assertTrue("signOutOneDrive must prune recentFolders", harness.s.recentFolders.none { it.startsWith("onedrive://alice@outlook.com") })
+        assertTrue("signOutOneDrive must prune directoryIndex", harness.s.directoryIndex.entriesByPath.keys.none { it.startsWith("onedrive://alice@outlook.com") })
+
+        // 2. PickerMode scoping filters DirectoryIndex.suggest
+        val root = "/storage/emulated/0"
+        val labels = mapOf(root to "Internal storage")
+        val mixedIndex = DirectoryIndex.EMPTY.withEntries(
+            listOf(
+                IndexedDirectory(FsPath.RECENTS_ROOT, "Recents", source = DirectorySource.VIRTUAL),
+                IndexedDirectory(FsPath.TRASH_ROOT, "Trash", source = DirectorySource.VIRTUAL),
+                IndexedDirectory(FsPath.SMB_ROOT, "Network", source = DirectorySource.VIRTUAL),
+                IndexedDirectory("tag://Red", "Red", source = DirectorySource.VIRTUAL),
+                IndexedDirectory("smb://nas/share", "share", source = DirectorySource.ROOT),
+                IndexedDirectory("onedrive://acc/Docs", "Docs", source = DirectorySource.ROOT),
+                IndexedDirectory("saf://mount1/TreeDocs", "TreeDocs", source = DirectorySource.ROOT),
+                IndexedDirectory("doc://com.example.docs/TreeRoot", "TreeRoot", source = DirectorySource.ROOT),
+                IndexedDirectory("$root/TreeLocal", "TreeLocal", depth = 1, source = DirectorySource.STANDARD),
+            ),
+        )
+        for (treeOrCreate in listOf(PickerMode.OpenTree, PickerMode.CreateDocument)) {
+            assertTrue(mixedIndex.suggest("Recents", labels, pickerMode = treeOrCreate).none { it.path == FsPath.RECENTS_ROOT })
+            assertTrue(mixedIndex.suggest("Trash", labels, pickerMode = treeOrCreate).none { it.path == FsPath.TRASH_ROOT })
+            assertTrue(mixedIndex.suggest("Network", labels, pickerMode = treeOrCreate).none { it.path == FsPath.SMB_ROOT })
+            assertTrue(mixedIndex.suggest("Red", labels, pickerMode = treeOrCreate).none { it.path == "tag://Red" })
+            assertTrue(mixedIndex.suggest("share", labels, pickerMode = treeOrCreate).none { it.path == "smb://nas/share" })
+            assertTrue(mixedIndex.suggest("Docs", labels, pickerMode = treeOrCreate).none { it.path == "onedrive://acc/Docs" })
+            assertEquals(
+                setOf("saf://mount1/TreeDocs", "doc://com.example.docs/TreeRoot", "$root/TreeLocal"),
+                mixedIndex.suggest("Tree", labels, compactRootPath = root, pickerMode = treeOrCreate).map { it.path }.toSet(),
+            )
+        }
+        assertTrue(mixedIndex.suggest("Trash", labels, pickerMode = PickerMode.OpenFile).none { it.path == FsPath.TRASH_ROOT })
+        assertTrue(mixedIndex.suggest("Network", labels, pickerMode = PickerMode.OpenFile).none { it.path == FsPath.SMB_ROOT })
+        assertEquals(FsPath.RECENTS_ROOT, mixedIndex.suggest("Recents", labels, pickerMode = PickerMode.OpenFile).firstOrNull()?.path)
+        assertEquals("smb://nas/share", mixedIndex.suggest("share", labels, pickerMode = PickerMode.OpenFile).firstOrNull()?.path)
+    }
+
+    @Test
+    fun tildeResolvesToPrimaryRootBareHostShareReachesOpenAddressAndMissingFolderDoesNotPoisonIndex() {
+        val smbVisited = mutableListOf<String>()
+        FileRepository.schemeTestOverrides["smb"] = object : FileSystem {
+            override fun list(path: String): List<FileEntry> {
+                if (path == "smb://192.168.1.50/share") {
+                    smbVisited += path
+                    return emptyList()
+                }
+                throw java.io.IOException("Unreachable host: $path")
+            }
+            override fun stat(path: String): FileEntry? = null
+            override fun exists(path: String): Boolean = path == "smb://192.168.1.50/share"
+            override fun mkdir(path: String) = Unit
+            override fun createFile(path: String) = Unit
+            override fun delete(path: String) = Unit
+            override fun rename(path: String, newName: String): String = path
+            override fun move(src: String, dstPath: String): Boolean = false
+            override fun openInput(path: String): InputStream = ByteArray(0).inputStream()
+            override fun openOutput(path: String): OutputStream = java.io.ByteArrayOutputStream()
+        }
+
+        val harness = VmHarness().also { h = it }
+        val dl = harness.dir("Download/Invoices")
+        val ringtones = harness.dir("Ringtones")
+        harness.vm.refreshDirectoryIndex(force = true)
+        harness.settle()
+        harness.until(what = "initial index ready") { !harness.s.directoryIndexing }
+
+        // 1. "~" and "~/Download/Invoices" resolve to primary storage root
+        assertEquals(harness.root.path, resolveAddress("~", harness.s))
+        assertEquals(dl.path, resolveAddress("~/Download/Invoices", harness.s))
+        assertNull("Tilde username ~other must not map to primary/~other", resolveAddress("~other", harness.s))
+
+        // 2. Bare "192.168.1.50/share" (when absent locally) falls through to openAddress("smb://192.168.1.50/share")
+        harness.vm.submitAddressInput("192.168.1.50/share", suggestionPath = null, userPickedSuggestion = false)
+        harness.settle()
+        assertEquals("smb://192.168.1.50/share", harness.s.active.path)
+        assertTrue(smbVisited.contains("smb://192.168.1.50/share"))
+
+        // Existing relative folder "Download/Invoices" still resolves locally
+        harness.vm.submitAddressInput("Download/Invoices", suggestionPath = null, userPickedSuggestion = false)
+        harness.settle()
+        assertEquals(dl.path, harness.s.active.path)
+
+        // 3. Navigating to a non-existent folder must NOT record it in recentFolders or poison directoryIndex
+        harness.navigate(harness.pathOf("RingtonessTypo"))
+        assertNotNull(harness.s.active.error)
+        assertFalse("Missing folder must not enter recentFolders", harness.s.recentFolders.any { it.contains("RingtonessTypo") })
+        assertFalse("Missing folder must not poison directoryIndex", harness.s.directoryIndex.entriesByPath.keys.any { it.contains("RingtonessTypo") })
+        assertEquals(
+            ringtones.path,
+            harness.s.directoryIndex.suggest("Ring", harness.s.rootLabels, compactRootPath = harness.s.primaryRootPath).firstOrNull()?.path,
+        )
+    }
+
+    @Test
+    fun directoryScanCooldownThrottlesNonForcedRefreshesAndRemoteParentListingSupportsSmbWithDebounce() {
+        val remoteListCalls = AtomicInteger(0)
+        FileRepository.schemeTestOverrides["smb"] = object : FileSystem {
+            override fun list(path: String): List<FileEntry> {
+                remoteListCalls.incrementAndGet()
+                return when (path) {
+                    "smb://10.0.0.77/projects" -> listOf(
+                        FileEntry("smb://10.0.0.77/projects/Alpha", "Alpha", isDir = true),
+                    )
+                    "smb://10.0.0.77/projects/Alpha" -> listOf(
+                        FileEntry("smb://10.0.0.77/projects/Alpha/Specs", "Specs", isDir = true),
+                    )
+                    else -> emptyList()
+                }
+            }
+            override fun stat(path: String): FileEntry = FileEntry(path, FsPath.name(path), isDir = true)
+            override fun exists(path: String): Boolean = true
+            override fun mkdir(path: String) = Unit
+            override fun createFile(path: String) = Unit
+            override fun delete(path: String) = Unit
+            override fun rename(path: String, newName: String): String = path
+            override fun move(src: String, dstPath: String): Boolean = false
+            override fun openInput(path: String): InputStream = ByteArray(0).inputStream()
+            override fun openOutput(path: String): OutputStream = java.io.ByteArrayOutputStream()
+        }
+
+        val harness = VmHarness().also { h = it }
+        val fakeNowMs = AtomicLong(100_000L)
+        harness.vm.directoryScanClockMs = { fakeNowMs.get() }
+        harness.vm.directoryScanMinIntervalMs = 60_000L
+        harness.vm.remoteAddressDebounceMs = 40L
+
+        // Run one forced scan at t = 100_000ms
+        harness.vm.refreshDirectoryIndex(force = true)
+        harness.settle()
+        harness.until(what = "forced scan done") { !harness.s.directoryIndexing }
+
+        // Create a brand new folder on disk; non-forced refresh within 60s skips re-walking local storage
+        val lateFolder = harness.dir("CreatedDuringCooldown")
+        fakeNowMs.set(110_000L)
+        harness.vm.refreshDirectoryIndex(force = false)
+        harness.settle()
+        assertFalse("Throttled refresh must skip full local walk", lateFolder.path in harness.s.directoryIndex.entriesByPath)
+
+        // Advancing past 60s allows non-forced refresh to scan and discover the folder
+        fakeNowMs.set(165_000L)
+        harness.vm.refreshDirectoryIndex(force = false)
+        harness.settle()
+        harness.until(what = "post-cooldown scan done") { !harness.s.directoryIndexing }
+        assertTrue("Refresh after cooldown must discover new folder", lateFolder.path in harness.s.directoryIndex.entriesByPath)
+
+        // Mount SMB share and verify remote onAddressInputChanged supports smb:// with debounce
+        harness.vm.connectMount(
+            ConnectConfig(protocol = Protocol.SMB, host = "10.0.0.77", path = "projects", guest = true, alias = "Projects"),
+        )
+        harness.settle()
+        remoteListCalls.set(0)
+
+        harness.vm.setAddressEditing(true)
+        // Rapidly superseded parent before debounce elapses is cancelled
+        harness.vm.onAddressInputChanged("smb://10.0.0.77/projects/Al")
+        harness.vm.onAddressInputChanged("smb://10.0.0.77/projects/Alpha/Sp")
+        harness.until(what = "debounced SMB child indexed") {
+            "smb://10.0.0.77/projects/Alpha/Specs" in harness.s.directoryIndex.entriesByPath
+        }
+        assertEquals("Rapidly superseded remote parent listing should be debounced to 1 call", 1, remoteListCalls.get())
     }
 }

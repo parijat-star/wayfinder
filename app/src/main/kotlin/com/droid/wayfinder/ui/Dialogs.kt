@@ -450,42 +450,48 @@ private fun SmbDialog(
     )
 }
 
-private val shortcuts = listOf(
-    "Tabs & windows" to listOf(
-        "New tab" to "Ctrl+T", "Close tab" to "Ctrl+W", "Next / previous tab" to "Ctrl+Tab / Ctrl+Shift+Tab",
-        "Go to tab 1–9" to "Alt+1 … Alt+9", "Reopen closed tab" to "Ctrl+Shift+T", "Open folder in new tab" to "Ctrl+Enter / middle-click",
-        "Command palette" to "Ctrl+K", "New window" to "Ctrl+N",
-    ),
-    "Navigate" to listOf(
-        "Back / forward" to "Alt+← / Alt+→ or Backspace", "Up one level" to "Alt+↑", "Open" to "Enter / double-click", "Quick Look preview" to "Space",
-        "Address bar" to "Ctrl+L or Alt+D", "Autocomplete address" to "↑↓ / Tab / → / Enter",
-        "Search" to "Ctrl+F or Ctrl+E", "Refresh" to "F5 / Ctrl+R", "Connect to server" to "Ctrl+Shift+K",
-    ),
-    "Select & edit" to listOf(
-        "Select all / invert / none" to "Ctrl+A / Ctrl+Shift+I / Ctrl+Shift+A", "Extend selection" to "Shift+↑↓←→ / Shift+click", "Toggle item" to "Ctrl+click / Ctrl+Space",
-        "Cut / copy / paste" to "Ctrl+X / Ctrl+C / Ctrl+V", "Undo / redo" to "Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z", "Duplicate" to "Ctrl+D",
-        "Rename / batch rename" to "F2 / Ctrl+Shift+R", "Copy path" to "Ctrl+Shift+C",
-        "Delete / delete permanently" to "Del / Shift+Del", "New folder / text file" to "Ctrl+Shift+N / Ctrl+Shift+M", "Properties" to "Ctrl+I / Alt+Enter",
-    ),
-    "View" to listOf(
-        "Details / grid / columns" to "Ctrl+1 / Ctrl+2 / Ctrl+3", "Zoom grid" to "Ctrl+scroll", "Hidden files" to "Ctrl+H",
-        "Pin / unpin folder" to "Ctrl+B", "Sidebar" to "Ctrl+\\", "Details pane" to "Alt+P",
-        "Locate folder in tree" to "Alt+Shift+L", "Interface zoom in / out / reset" to "Ctrl+= / Ctrl+- / Ctrl+0", "This help" to "F1",
-    ),
-    "Dual pane" to listOf(
-        "Toggle dual pane" to "Ctrl+4 / F3", "Switch active pane" to "Tab", "Copy / move to other pane" to "F5 / F6",
-    ),
-)
+@Composable
+private fun shortcutGroups(): List<Pair<String, List<Pair<String, String>>>> {
+    val addressBarLabel = stringResource(R.string.shortcut_address_bar)
+    val autocompleteLabel = stringResource(R.string.shortcut_autocomplete_address)
+    return listOf(
+        "Tabs & windows" to listOf(
+            "New tab" to "Ctrl+T", "Close tab" to "Ctrl+W", "Next / previous tab" to "Ctrl+Tab / Ctrl+Shift+Tab",
+            "Go to tab 1–9" to "Alt+1 … Alt+9", "Reopen closed tab" to "Ctrl+Shift+T", "Open folder in new tab" to "Ctrl+Enter / middle-click",
+            "Command palette" to "Ctrl+K", "New window" to "Ctrl+N",
+        ),
+        "Navigate" to listOf(
+            "Back / forward" to "Alt+← / Alt+→ or Backspace", "Up one level" to "Alt+↑", "Open" to "Enter / double-click", "Quick Look preview" to "Space",
+            addressBarLabel to "Ctrl+L or Alt+D", autocompleteLabel to "↑↓ / Tab / → / Enter",
+            "Search" to "Ctrl+F or Ctrl+E", "Refresh" to "F5 / Ctrl+R", "Connect to server" to "Ctrl+Shift+K",
+        ),
+        "Select & edit" to listOf(
+            "Select all / invert / none" to "Ctrl+A / Ctrl+Shift+I / Ctrl+Shift+A", "Extend selection" to "Shift+↑↓←→ / Shift+click", "Toggle item" to "Ctrl+click / Ctrl+Space",
+            "Cut / copy / paste" to "Ctrl+X / Ctrl+C / Ctrl+V", "Undo / redo" to "Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z", "Duplicate" to "Ctrl+D",
+            "Rename / batch rename" to "F2 / Ctrl+Shift+R", "Copy path" to "Ctrl+Shift+C",
+            "Delete / delete permanently" to "Del / Shift+Del", "New folder / text file" to "Ctrl+Shift+N / Ctrl+Shift+M", "Properties" to "Ctrl+I / Alt+Enter",
+        ),
+        "View" to listOf(
+            "Details / grid / columns" to "Ctrl+1 / Ctrl+2 / Ctrl+3", "Zoom grid" to "Ctrl+scroll", "Hidden files" to "Ctrl+H",
+            "Pin / unpin folder" to "Ctrl+B", "Sidebar" to "Ctrl+\\", "Details pane" to "Alt+P",
+            "Locate folder in tree" to "Alt+Shift+L", "Interface zoom in / out / reset" to "Ctrl+= / Ctrl+- / Ctrl+0", "This help" to "F1",
+        ),
+        "Dual pane" to listOf(
+            "Toggle dual pane" to "Ctrl+4 / F3", "Switch active pane" to "Tab", "Copy / move to other pane" to "F5 / F6",
+        ),
+    )
+}
 
 @Composable
 private fun ShortcutsDialog(onDismiss: () -> Unit) {
+    val groups = shortcutGroups()
     AlertDialog(
         onDismissRequest = onDismiss, title = { Text("Keyboard & trackpad shortcuts") },
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
         text = {
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
-                shortcuts.forEach { (group, items) ->
+                groups.forEach { (group, items) ->
                     Text(group, Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     items.forEach { (a, k) ->
                         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

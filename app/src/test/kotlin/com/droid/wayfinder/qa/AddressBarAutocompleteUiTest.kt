@@ -5,9 +5,14 @@ package com.droid.wayfinder.qa
 
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -153,6 +158,7 @@ class AddressBarAutocompleteUiTest {
         harness.file("Ringtones/chime.ogg", "audio")
         harness.dir("Music/RingArchive")
         val startDir = harness.dir("Documents")
+        harness.vm.refreshDirectoryIndex(force = true)
         harness.navigate(startDir.path)
 
         rule.setContent {
@@ -169,7 +175,7 @@ class AddressBarAutocompleteUiTest {
         rule.onNodeWithContentDescription("Address bar").performTextInput("Ring")
         idle(harness)
 
-        // Dropdown displays compact paths without "Internal storage/" prefix and legible >= 24dp keycap badges
+        // Dropdown displays compact paths without "Internal storage/" prefix, >= 24dp Tab keycap, and >= 48dp fill button
         rule.onNodeWithContentDescription("Address bar").assertIsFocused()
         rule.onNodeWithText("Ringtones").assertIsDisplayed()
         rule.onNodeWithText("Music/RingArchive").assertIsDisplayed()
@@ -181,8 +187,8 @@ class AddressBarAutocompleteUiTest {
             .assertWidthIsAtLeast(48.dp)
         rule.onNodeWithTag("address_hint_right", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertHeightIsAtLeast(24.dp)
-            .assertWidthIsAtLeast(28.dp)
+            .assertHeightIsAtLeast(48.dp)
+            .assertWidthIsAtLeast(48.dp)
 
         // Pressing Enter navigates immediately to the top highlighted match (Ringtones)
         rule.onNodeWithContentDescription("Address bar").performKeyInput { pressKey(Key.Enter) }
@@ -209,6 +215,7 @@ class AddressBarAutocompleteUiTest {
         val ringSubDir = harness.dir("Ringtones/AlarmsCustom")
         val ringArchiveDir = harness.dir("Music/RingArchive")
         val startDir = harness.dir("Download")
+        harness.vm.refreshDirectoryIndex(force = true)
         harness.navigate(startDir.path)
 
         rule.setContent {
@@ -348,6 +355,7 @@ class AddressBarAutocompleteUiTest {
         val subDir = harness.dir("Ringtones/Chimes")
         harness.file("Ringtones/Chimes/bell.ogg", "audio")
         val docsDir = harness.dir("Documents")
+        harness.vm.refreshDirectoryIndex(force = true)
         harness.navigate(docsDir.path)
 
         rule.setContent {
@@ -396,5 +404,111 @@ class AddressBarAutocompleteUiTest {
         assertFalse("Switching tabs must exit address editing", harness.s.addressEditing)
         assertFalse("Switching tabs must clear addressTabCompletable", harness.s.addressTabCompletable)
         assertFalse("Switching tabs must clear textFocus", harness.s.textFocus)
+    }
+
+    @Test
+    fun escapeDismissesDropdownFirstSemanticsExposeSelectedAndFillButtonFillsWithoutNavigating() {
+        val harness = VmHarness().also { h = it }
+        val ringtonesDir = harness.dir("Ringtones")
+        harness.dir("Music/RingArchive")
+        val docsDir = harness.dir("Documents")
+        harness.vm.refreshDirectoryIndex(force = true)
+        harness.navigate(docsDir.path)
+
+        rule.setContent {
+            WayfinderTheme(false) {
+                AppRoot(harness.vm)
+            }
+        }
+        idle(harness)
+
+        openAddressBarWithCtrlL(harness)
+        rule.onNodeWithContentDescription("Address bar").performTextInput("Ring")
+        idle(harness)
+
+        // Suggestion rows expose Selected state + CustomAccessibilityAction, and polite liveRegion announces position
+        val firstRow = rule.onNode(hasText("Ringtones") and !hasTestTag("address_bar_field"))
+        val secondRow = rule.onNode(hasText("Music/RingArchive") and !hasTestTag("address_bar_field"))
+        assertEquals(true, firstRow.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected))
+        assertEquals(false, secondRow.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected))
+        assertTrue(firstRow.fetchSemanticsNode().config.getOrNull(SemanticsActions.CustomActions)?.isNotEmpty() == true)
+
+        val liveNodesInitial = rule.onAllNodes(isRoot(), useUnmergedTree = true)[0]
+            .fetchSemanticsNode()
+            .let { root ->
+                fun collect(n: androidx.compose.ui.semantics.SemanticsNode, out: MutableList<String>) {
+                    if (n.config.getOrNull(SemanticsProperties.LiveRegion) == LiveRegionMode.Polite) {
+                        out += n.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                    }
+                    n.children.forEach { collect(it, out) }
+                }
+                mutableListOf<String>().also { collect(root, it) }
+            }
+        assertTrue("Expected polite liveRegion announcement for first item, got $liveNodesInitial", liveNodesInitial.any { it.contains("Ringtones") && it.contains("1") })
+
+        // ArrowDown updates Selected semantics and polite announcement
+        rule.onNodeWithContentDescription("Address bar").performKeyInput { pressKey(Key.DirectionDown) }
+        rule.waitForIdle()
+        assertEquals(false, firstRow.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected))
+        assertEquals(true, secondRow.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Selected))
+
+        // Clicking the dedicated >= 48dp fill button fills completionText without navigating away from docsDir
+        rule.onNodeWithTag("address_hint_right").assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).performClick()
+        idle(harness)
+        assertTrue(harness.s.addressEditing)
+        assertEquals("Music/RingArchive", addressEditableText())
+        assertEquals(docsDir.path, harness.s.active.path)
+
+        // First Escape dismisses open suggestions while staying in edit mode; second Escape exits edit mode
+        rule.onNodeWithContentDescription("Address bar").performKeyInput { pressKey(Key.Backspace) }
+        idle(harness)
+        rule.onNodeWithText("Music/RingArchive").assertIsDisplayed()
+
+        rule.onNodeWithContentDescription("Address bar").performKeyInput { pressKey(Key.Escape) }
+        rule.waitForIdle()
+        assertTrue("First Escape should only dismiss the dropdown while keeping addressEditing active", harness.s.addressEditing)
+        rule.onAllNodes(hasText("Music/RingArchive") and !hasTestTag("address_bar_field")).assertCountEquals(0)
+
+        rule.onNodeWithContentDescription("Address bar").performKeyInput { pressKey(Key.Escape) }
+        idle(harness)
+        assertFalse("Second Escape should exit addressEditing", harness.s.addressEditing)
+        assertTrue(ringtonesDir.exists())
+    }
+
+    @Test
+    fun rtlLayoutRendersBreadcrumbsAndAddressBarAutocompleteCleanly() {
+        val harness = VmHarness().also { h = it }
+        val ringtonesDir = harness.dir("Ringtones")
+        harness.dir("Music/RingArchive")
+        val startDir = harness.dir("Documents/Reports")
+        harness.vm.refreshDirectoryIndex(force = true)
+        harness.navigate(startDir.path)
+
+        rule.setContent {
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                WayfinderTheme(false) {
+                    AppRoot(harness.vm)
+                }
+            }
+        }
+        idle(harness)
+
+        rule.onNode(
+            hasText("Documents") and hasAnyAncestor(hasContentDescription("Address bar")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+
+        openAddressBarWithCtrlL(harness)
+        rule.onNodeWithContentDescription("Address bar").performTextInput("Ring")
+        idle(harness)
+
+        rule.onNodeWithTag("address_hint_right").assertIsDisplayed().assertWidthIsAtLeast(48.dp).performClick()
+        idle(harness)
+        assertEquals("Ringtones", addressEditableText())
+        assertEquals(startDir.path, harness.s.active.path)
+
+        rule.onNodeWithContentDescription("Address bar").performKeyInput { pressKey(Key.Enter) }
+        idle(harness)
+        assertEquals(ringtonesDir.path, harness.s.active.path)
     }
 }
