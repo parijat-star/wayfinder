@@ -400,11 +400,16 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
     return this
         .dragAndDropTarget(
             shouldStartDragAndDrop = { e ->
-                val local = runCatching { e.toAndroidDragEvent().localState as? WayfinderDragLocalState }.getOrNull()
-                if (local != null && local.windowId == windowDragId) {
+                val mimes = e.mimeTypes()
+                if (com.droid.wayfinder.data.MIME_WAYFINDER_TAB in mimes) {
                     false
                 } else {
-                    (!FsPath.isReadOnly(dest) || dest == FsPath.PHONE_ROOT) && e.mimeTypes().isNotEmpty()
+                    val local = runCatching { e.toAndroidDragEvent().localState as? WayfinderDragLocalState }.getOrNull()
+                    if (local != null && local.windowId == windowDragId) {
+                        false
+                    } else {
+                        (!FsPath.isReadOnly(dest) || dest == FsPath.PHONE_ROOT) && mimes.isNotEmpty()
+                    }
                 }
             },
             target = target,

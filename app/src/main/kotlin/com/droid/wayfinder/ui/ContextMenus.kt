@@ -3,12 +3,35 @@
 
 package com.droid.wayfinder.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.outlined.NoteAdd
@@ -52,29 +75,67 @@ import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddToDrive
+import androidx.compose.material.icons.outlined.DesktopWindows
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material.icons.outlined.Web
 import androidx.compose.material.icons.outlined.FindInPage
 import androidx.compose.material.icons.outlined.Preview
 import androidx.compose.ui.graphics.Color
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.ColorTag
 import com.droid.wayfinder.data.FileEntry
@@ -117,34 +178,493 @@ private fun List<MenuEntry>.trimDividers(): List<MenuEntry> {
 
 val LocalMenu = staticCompositionLocalOf { MenuController() }
 
+internal const val CONTEXT_SUBMENU_CARD_TAG = "wayfinder_context_submenu_card"
+
+private val FullWindowPopupPositionProvider = object : PopupPositionProvider {
+    override fun calculatePosition(
+        anchorBounds: IntRect,
+        windowSize: IntSize,
+        layoutDirection: LayoutDirection,
+        popupContentSize: IntSize,
+    ): IntOffset = IntOffset.Zero
+}
+
+private fun enabledMenuIndices(entries: List<MenuEntry>): List<Int> =
+    entries.mapIndexedNotNull { idx, e -> if (e is MenuEntry.Item && e.enabled) idx else null }
+
+@Composable
+private fun ContextMenuItemRow(
+    entry: MenuEntry.Item,
+    isSubmenuExpanded: Boolean,
+    isKeyboardFocused: Boolean,
+    focusRequester: FocusRequester?,
+    onFocused: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val keyboardRing = isKeyboardFocused && LocalFocusCoordinator.current.keyboardFocusVisible
+    val rowBg = when {
+        !entry.enabled -> Color.Transparent
+        hovered || isSubmenuExpanded || isKeyboardFocused -> cs.onSurface.copy(alpha = 0.08f)
+        else -> Color.Transparent
+    }
+    val labelColor = if (entry.enabled) cs.onSurface else cs.onSurface.copy(alpha = 0.38f)
+    val subColor = if (entry.enabled) cs.onSurfaceVariant else cs.onSurfaceVariant.copy(alpha = 0.38f)
+    val iconTint = when {
+        !entry.enabled -> (entry.tint ?: cs.onSurfaceVariant).copy(alpha = 0.38f)
+        entry.tint != null -> entry.tint
+        else -> cs.onSurfaceVariant
+    }
+
+    val focusMod = if (entry.enabled && focusRequester != null) {
+        Modifier
+            .focusRequester(focusRequester)
+            .onFocusChanged { if (it.isFocused) onFocused() }
+            .focusable()
+    } else {
+        Modifier
+    }
+
+    val clickMod = if (entry.enabled) {
+        Modifier
+            .hoverable(interaction)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+    } else {
+        Modifier.semantics {
+            role = Role.Button
+            disabled()
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .background(rowBg)
+            .then(if (keyboardRing) Modifier.border(1.5.dp, cs.primary, RoundedCornerShape(6.dp)) else Modifier)
+            .then(focusMod)
+            .then(clickMod)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (entry.icon != null) {
+            Icon(entry.icon, null, Modifier.size(20.dp), tint = iconTint)
+        }
+        Text(
+            text = entry.label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.labelLarge,
+            color = labelColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
+        when {
+            entry.checked -> Icon(Icons.Filled.Check, "On", Modifier.size(18.dp), tint = labelColor)
+            entry.submenu != null -> Text("›", style = MaterialTheme.typography.titleMedium, color = subColor, maxLines = 1, softWrap = false)
+            entry.shortcut != null -> {
+                Spacer(Modifier.width(8.dp))
+                Text(entry.shortcut, style = MaterialTheme.typography.bodySmall, color = subColor, maxLines = 1, softWrap = false)
+            }
+        }
+    }
+}
+
 @Composable
 fun MenuHost(menu: MenuController) {
     val at = menu.offset ?: return
-    Box(Modifier.offset { IntOffset(at.x.toInt(), at.y.toInt()) }) {
-        DropdownMenu(
-            expanded = true,
-            onDismissRequest = { if (!menu.openingGestureActive) menu.dismiss() },
-            offset = DpOffset(0.dp, 0.dp),
-        ) {
-            menu.items.forEach { e ->
-                when (e) {
-                    MenuEntry.Divider -> HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                    is MenuEntry.Item -> DropdownMenuItem(
-                        text = { Text(e.label) },
-                        leadingIcon = e.icon?.let { { Icon(it, null, Modifier.size(20.dp), tint = e.tint ?: androidx.compose.material3.LocalContentColor.current) } },
-                        trailingIcon = when {
-                            e.checked -> ({ Icon(Icons.Filled.Check, "On", Modifier.size(18.dp)) })
-                            e.submenu != null -> ({ Text("›", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) })
-                            e.shortcut != null -> ({ Text(e.shortcut, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) })
-                            else -> null
-                        },
-                        enabled = e.enabled,
-                        onClick = {
-                            val sub = e.submenu
-                            if (sub != null) menu.items = sub() else { menu.dismiss(); e.action() }
-                        },
-                    )
+    val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val cs = MaterialTheme.colorScheme
+    val focusCoord = LocalFocusCoordinator.current
+    val scope = rememberCoroutineScope()
+
+    var activeSubmenuIndex by remember(at, menu.items) { mutableStateOf<Int?>(null) }
+    var pointerInsideSubmenu by remember(at, menu.items) { mutableStateOf(false) }
+    var closeSubmenuJob by remember(at, menu.items) { mutableStateOf<Job?>(null) }
+    val itemTopInColumn = remember(at, menu.items) { mutableStateMapOf<Int, Int>() }
+    val parentScroll = rememberScrollState()
+
+    val popupFallbackFocus = remember { FocusRequester() }
+    val parentRequesters = remember(at, menu.items) { HashMap<Int, FocusRequester>() }
+    var focusedParentIndex by remember(at, menu.items) { mutableStateOf<Int?>(null) }
+    var focusedSubIndex by remember(at, menu.items) { mutableStateOf<Int?>(null) }
+    var pendingFocusSubmenuFirst by remember(at, menu.items) { mutableStateOf(false) }
+
+    // Always clear stuck hover state whenever the active submenu switches or closes.
+    DisposableEffect(activeSubmenuIndex) {
+        pointerInsideSubmenu = false
+        onDispose { pointerInsideSubmenu = false }
+    }
+
+    val activeParentItem = activeSubmenuIndex?.let { idx ->
+        (menu.items.getOrNull(idx) as? MenuEntry.Item)?.takeIf { it.enabled && it.submenu != null }
+    }
+    val activeSubmenuItems = remember(activeParentItem) {
+        activeParentItem?.submenu?.invoke()
+            ?.filterNot { it is MenuEntry.Item && it.submenu != null && it.icon == Icons.AutoMirrored.Outlined.ArrowBack }
+            ?.trimDividers()
+            .orEmpty()
+    }
+    val subRequesters = remember(activeSubmenuIndex, activeSubmenuItems) { HashMap<Int, FocusRequester>() }
+
+    Popup(
+        popupPositionProvider = FullWindowPopupPositionProvider,
+        onDismissRequest = { if (!menu.openingGestureActive) menu.dismiss() },
+        properties = PopupProperties(focusable = true),
+    ) {
+        val marginPx = with(density) { 8.dp.roundToPx() }
+        val gapPx = with(density) { 2.dp.roundToPx() }
+        val menuShape = RoundedCornerShape(8.dp)
+
+        LaunchedEffect(at, menu.items) {
+            val firstIdx = enabledMenuIndices(menu.items).firstOrNull()
+            if (firstIdx != null) {
+                focusedParentIndex = firstIdx
+            }
+            withFrameNanos { }
+            if (firstIdx != null) {
+                runCatching { parentRequesters[firstIdx]?.requestFocus() }
+            } else {
+                runCatching { popupFallbackFocus.requestFocus() }
+            }
+        }
+
+        LaunchedEffect(activeSubmenuIndex, pendingFocusSubmenuFirst, activeSubmenuItems) {
+            if (pendingFocusSubmenuFirst && activeSubmenuItems.isNotEmpty()) {
+                val firstSub = enabledMenuIndices(activeSubmenuItems).firstOrNull()
+                pendingFocusSubmenuFirst = false
+                if (firstSub != null) {
+                    focusedSubIndex = firstSub
+                    withFrameNanos { }
+                    runCatching { subRequesters[firstSub]?.requestFocus() }
                 }
+            }
+        }
+
+        val expandKey = if (isRtl) Key.DirectionLeft else Key.DirectionRight
+        val collapseKey = if (isRtl) Key.DirectionRight else Key.DirectionLeft
+
+        Layout(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusRequester(popupFallbackFocus)
+                .focusable()
+                .onPreviewKeyEvent { ev ->
+                    if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    if (ev.key != Key.Escape) {
+                        focusCoord.keyboardFocusVisible = true
+                    }
+                    when (ev.key) {
+                        Key.Escape -> {
+                            val restoreIdx = activeSubmenuIndex
+                            if (restoreIdx != null) {
+                                closeSubmenuJob?.cancel()
+                                activeSubmenuIndex = null
+                                focusedSubIndex = null
+                                pendingFocusSubmenuFirst = false
+                                focusedParentIndex = restoreIdx
+                                runCatching { parentRequesters[restoreIdx]?.requestFocus() }
+                            } else {
+                                menu.dismiss()
+                            }
+                            true
+                        }
+                        Key.DirectionDown, Key.DirectionUp, Key.MoveHome, Key.MoveEnd -> {
+                            val inSub = activeSubmenuIndex != null && focusedSubIndex != null && activeSubmenuItems.isNotEmpty()
+                            val enabled = enabledMenuIndices(if (inSub) activeSubmenuItems else menu.items)
+                            if (enabled.isEmpty()) return@onPreviewKeyEvent true
+                            val cur = if (inSub) focusedSubIndex else focusedParentIndex
+                            val pos = enabled.indexOf(cur)
+                            val targetIdx = when (ev.key) {
+                                Key.MoveHome -> enabled.first()
+                                Key.MoveEnd -> enabled.last()
+                                Key.DirectionDown -> if (pos < 0) enabled.first() else enabled[(pos + 1) % enabled.size]
+                                else -> if (pos <= 0) enabled.last() else enabled[pos - 1]
+                            }
+                            if (inSub) {
+                                focusedSubIndex = targetIdx
+                                runCatching { subRequesters[targetIdx]?.requestFocus() }
+                            } else {
+                                focusedParentIndex = targetIdx
+                                runCatching { parentRequesters[targetIdx]?.requestFocus() }
+                            }
+                            true
+                        }
+                        expandKey -> {
+                            if (focusedSubIndex == null) {
+                                val pIdx = focusedParentIndex
+                                val pItem = pIdx?.let { menu.items.getOrNull(it) as? MenuEntry.Item }
+                                if (pIdx != null && pItem != null && pItem.enabled && pItem.submenu != null) {
+                                    closeSubmenuJob?.cancel()
+                                    activeSubmenuIndex = pIdx
+                                    pendingFocusSubmenuFirst = true
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
+                            false
+                        }
+                        collapseKey -> {
+                            val restoreIdx = activeSubmenuIndex
+                            if (restoreIdx != null) {
+                                closeSubmenuJob?.cancel()
+                                activeSubmenuIndex = null
+                                focusedSubIndex = null
+                                pendingFocusSubmenuFirst = false
+                                focusedParentIndex = restoreIdx
+                                runCatching { parentRequesters[restoreIdx]?.requestFocus() }
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                            val sIdx = focusedSubIndex
+                            if (activeSubmenuIndex != null && sIdx != null) {
+                                val subItem = (activeSubmenuItems.getOrNull(sIdx) as? MenuEntry.Item)?.takeIf { it.enabled }
+                                if (subItem != null) {
+                                    val nested = subItem.submenu
+                                    if (nested != null) {
+                                        menu.items = nested().trimDividers()
+                                        activeSubmenuIndex = null
+                                        focusedSubIndex = null
+                                    } else {
+                                        menu.dismiss()
+                                        subItem.action()
+                                    }
+                                }
+                                true
+                            } else {
+                                val pIdx = focusedParentIndex
+                                val pItem = pIdx?.let { menu.items.getOrNull(it) as? MenuEntry.Item }?.takeIf { it.enabled }
+                                if (pIdx != null && pItem != null) {
+                                    if (pItem.submenu != null) {
+                                        closeSubmenuJob?.cancel()
+                                        activeSubmenuIndex = pIdx
+                                        pendingFocusSubmenuFirst = true
+                                    } else {
+                                        menu.dismiss()
+                                        pItem.action()
+                                    }
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        }
+                        else -> false
+                    }
+                },
+            content = {
+                // 0: Transparent outside-tap / outside-click dismiss backdrop (no semantics role).
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .pointerInput(menu) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown()
+                                down.consume()
+                                waitForUpOrCancellation()?.consume()
+                                if (!menu.openingGestureActive) menu.dismiss()
+                            }
+                        },
+                )
+
+                // 1: Primary context menu card (dynamically bounded to available window height by Layout).
+                Surface(
+                    shape = menuShape,
+                    color = cs.surfaceContainer,
+                    tonalElevation = 3.dp,
+                    shadowElevation = 6.dp,
+                ) {
+                    Column(
+                        Modifier
+                            .width(IntrinsicSize.Max)
+                            .widthIn(min = 204.dp, max = 360.dp)
+                            .verticalScroll(parentScroll)
+                            .padding(vertical = 8.dp),
+                    ) {
+                        menu.items.forEachIndexed { idx, e ->
+                            when (e) {
+                                MenuEntry.Divider -> HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                                is MenuEntry.Item -> {
+                                    val isSubOpen = activeSubmenuIndex == idx
+                                    val req = if (e.enabled) parentRequesters.getOrPut(idx) { FocusRequester() } else null
+                                    ContextMenuItemRow(
+                                        entry = e,
+                                        isSubmenuExpanded = isSubOpen,
+                                        isKeyboardFocused = focusedSubIndex == null && focusedParentIndex == idx,
+                                        focusRequester = req,
+                                        onFocused = {
+                                            focusedParentIndex = idx
+                                            focusedSubIndex = null
+                                        },
+                                        onClick = {
+                                            if (e.submenu != null) {
+                                                closeSubmenuJob?.cancel()
+                                                activeSubmenuIndex = idx
+                                            } else {
+                                                menu.dismiss()
+                                                e.action()
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .onGloballyPositioned { coords ->
+                                                itemTopInColumn[idx] = coords.positionInParent().y.roundToInt()
+                                            }
+                                            .pointerInput(idx, e.submenu != null, e.enabled) {
+                                                awaitPointerEventScope {
+                                                    while (true) {
+                                                        val pev = awaitPointerEvent(PointerEventPass.Initial)
+                                                        if (pev.type == PointerEventType.Enter || pev.type == PointerEventType.Move) {
+                                                            pointerInsideSubmenu = false
+                                                            focusedSubIndex = null
+                                                            if (e.enabled) focusedParentIndex = idx
+                                                            if (e.submenu != null && e.enabled) {
+                                                                closeSubmenuJob?.cancel()
+                                                                activeSubmenuIndex = idx
+                                                            } else if (activeSubmenuIndex != null && activeSubmenuIndex != idx) {
+                                                                if (closeSubmenuJob?.isActive != true) {
+                                                                    closeSubmenuJob = scope.launch {
+                                                                        delay(180L)
+                                                                        if (!pointerInsideSubmenu) {
+                                                                            activeSubmenuIndex = null
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2: Chrome-style side-by-side cascading submenu card aligned directly next to the hovered parent row.
+                if (activeSubmenuItems.isNotEmpty()) {
+                    val subScroll = rememberScrollState()
+                    Surface(
+                        modifier = Modifier
+                            .testTag(CONTEXT_SUBMENU_CARD_TAG)
+                            .pointerInput(activeSubmenuIndex) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val pev = awaitPointerEvent(PointerEventPass.Initial)
+                                        when (pev.type) {
+                                            PointerEventType.Enter, PointerEventType.Move -> {
+                                                pointerInsideSubmenu = true
+                                                closeSubmenuJob?.cancel()
+                                            }
+                                            PointerEventType.Exit -> {
+                                                pointerInsideSubmenu = false
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        shape = menuShape,
+                        color = cs.surfaceContainer,
+                        tonalElevation = 4.dp,
+                        shadowElevation = 8.dp,
+                    ) {
+                        Column(
+                            Modifier
+                                .width(IntrinsicSize.Max)
+                                .widthIn(min = 196.dp, max = 340.dp)
+                                .verticalScroll(subScroll)
+                                .padding(vertical = 8.dp),
+                        ) {
+                            activeSubmenuItems.forEachIndexed { subIdx, subEntry ->
+                                when (subEntry) {
+                                    MenuEntry.Divider -> HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                                    is MenuEntry.Item -> {
+                                        val subReq = if (subEntry.enabled) subRequesters.getOrPut(subIdx) { FocusRequester() } else null
+                                        ContextMenuItemRow(
+                                            entry = subEntry,
+                                            isSubmenuExpanded = false,
+                                            isKeyboardFocused = focusedSubIndex == subIdx,
+                                            focusRequester = subReq,
+                                            onFocused = { focusedSubIndex = subIdx },
+                                            onClick = {
+                                                val nested = subEntry.submenu
+                                                if (nested != null) {
+                                                    menu.items = nested().trimDividers()
+                                                    activeSubmenuIndex = null
+                                                    focusedSubIndex = null
+                                                } else {
+                                                    menu.dismiss()
+                                                    subEntry.action()
+                                                }
+                                            },
+                                            modifier = Modifier.pointerInput(subIdx, subEntry.enabled) {
+                                                awaitPointerEventScope {
+                                                    while (true) {
+                                                        val pev = awaitPointerEvent(PointerEventPass.Initial)
+                                                        if ((pev.type == PointerEventType.Enter || pev.type == PointerEventType.Move) && subEntry.enabled) {
+                                                            focusedSubIndex = subIdx
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        ) { measurables, constraints ->
+            val w = constraints.maxWidth
+            val h = constraints.maxHeight
+            val loose = Constraints(
+                minWidth = 0,
+                maxWidth = (w - marginPx * 2).coerceAtLeast(1),
+                minHeight = 0,
+                maxHeight = (h - marginPx * 2).coerceAtLeast(1),
+            )
+            val backdrop = measurables[0].measure(Constraints.fixed(w, h))
+            val parent = measurables[1].measure(loose)
+            val sub = measurables.getOrNull(2)?.measure(loose)
+
+            val maxParentX = (w - parent.width - marginPx).coerceAtLeast(marginPx)
+            val maxParentY = (h - parent.height - marginPx).coerceAtLeast(marginPx)
+            val parentX = at.x.roundToInt().coerceIn(marginPx, maxParentX)
+            val parentY = at.y.roundToInt().coerceIn(marginPx, maxParentY)
+
+            var subX = 0
+            var subY = 0
+            if (sub != null) {
+                val maxSubX = (w - sub.width - marginPx).coerceAtLeast(marginPx)
+                val maxSubY = (h - sub.height - marginPx).coerceAtLeast(marginPx)
+                val rightCandidate = parentX + parent.width + gapPx
+                val leftCandidate = parentX - sub.width - gapPx
+                subX = if (layoutDirection == LayoutDirection.Rtl) {
+                    if (leftCandidate >= marginPx) leftCandidate else rightCandidate.coerceIn(marginPx, maxSubX)
+                } else {
+                    if (rightCandidate + sub.width <= w - marginPx) rightCandidate else leftCandidate.coerceIn(marginPx, maxSubX)
+                }
+                val itemTop = (itemTopInColumn[activeSubmenuIndex] ?: 0) - parentScroll.value
+                subY = (parentY + itemTop).coerceIn(marginPx, maxSubY)
+            }
+
+            layout(w, h) {
+                backdrop.placeRelative(0, 0)
+                parent.place(parentX, parentY)
+                sub?.place(subX, subY)
             }
         }
     }
@@ -355,11 +875,98 @@ fun mountMenu(vm: BrowserViewModel, m: Mount): List<MenuEntry> = buildList {
     add(item(vm.str(R.string.action_forget), Icons.Outlined.Close) { vm.forgetMount(m) })
 }
 
-fun tabMenu(vm: BrowserViewModel, tabId: Long): List<MenuEntry> = listOf(
-    item(vm.str(R.string.action_duplicate_tab), Icons.Outlined.CopyAll) { vm.duplicateTab(tabId) },
-    item(vm.str(R.string.action_close_tab), Icons.Outlined.Close, "Ctrl+W") { vm.closeTab(tabId) },
-    item(vm.str(R.string.action_close_other_tabs), Icons.Outlined.Close) { vm.closeOtherTabs(tabId) },
-)
+fun tabMenu(
+    vm: BrowserViewModel,
+    tabId: Long,
+    windowId: Int = 0,
+    currentDisplayId: Int = android.view.Display.DEFAULT_DISPLAY,
+    connectedDisplays: List<com.droid.wayfinder.data.DisplayTarget> = emptyList(),
+    isRtl: Boolean = false,
+): List<MenuEntry> {
+    val s = vm.state.value
+    val idx = s.tabs.indexOfFirst { it.id == tabId }
+    val targetTab = s.tabs.getOrNull(idx)
+    val leftDelta = if (isRtl) 1 else -1
+    val rightDelta = if (isRtl) -1 else 1
+    val canMoveVisuallyLeft = idx >= 0 && (idx + leftDelta) in s.tabs.indices
+    val canMoveVisuallyRight = idx >= 0 && (idx + rightDelta) in s.tabs.indices
+    val canMoveStart = idx > 0
+    val canMoveEnd = idx in 0 until s.tabs.lastIndex
+    val hasDualPanePartner = s.dualPane && s.secondary != null
+    val otherWindows = if (s.picker == null) com.droid.wayfinder.data.TabTransferRegistry.otherMergeableWindows(windowId) else emptyList()
+    val otherDisplays = if (s.picker == null) connectedDisplays.filter { it.displayId != currentDisplayId } else emptyList()
+    val canDrainLastTab = s.tabs.size > 1 || hasDualPanePartner || s.ops.isEmpty()
+
+    val entries = buildList {
+        add(item(vm.str(R.string.action_new_tab_right), Icons.Outlined.Add) { vm.newTabAfter(tabId) })
+        add(item(vm.str(R.string.action_duplicate_tab), Icons.Outlined.CopyAll) { vm.duplicateTab(tabId) })
+        add(MenuEntry.Divider)
+        add(item(vm.str(R.string.action_move_tab_left), Icons.AutoMirrored.Outlined.ArrowBack, "Ctrl+Shift+PgUp", enabled = canMoveVisuallyLeft) { vm.moveTabBy(tabId, leftDelta) })
+        add(item(vm.str(R.string.action_move_tab_right), Icons.AutoMirrored.Outlined.ArrowForward, "Ctrl+Shift+PgDn", enabled = canMoveVisuallyRight) { vm.moveTabBy(tabId, rightDelta) })
+        if (s.tabs.size > 2) {
+            add(item(vm.str(R.string.action_move_tab_start), Icons.AutoMirrored.Outlined.ArrowBack, enabled = canMoveStart) { vm.moveTabToEdge(tabId, toEnd = false) })
+            add(item(vm.str(R.string.action_move_tab_end), Icons.AutoMirrored.Outlined.ArrowForward, enabled = canMoveEnd) { vm.moveTabToEdge(tabId, toEnd = true) })
+        }
+        if (s.picker == null) {
+            add(MenuEntry.Divider)
+            add(
+                item(
+                    vm.str(R.string.action_move_tab_new_window),
+                    Icons.AutoMirrored.Outlined.OpenInNew,
+                    "Alt+Shift+N",
+                    enabled = (s.tabs.size > 1 || hasDualPanePartner) && targetTab != null,
+                ) { vm.moveTabToNewWindow(tabId) },
+            )
+            add(
+                item(
+                    vm.str(R.string.action_open_in_new_window),
+                    Icons.Outlined.Web,
+                    enabled = targetTab != null,
+                ) { targetTab?.let { vm.newWindow(it.path) } },
+            )
+            if (otherWindows.isNotEmpty()) {
+                val displayNames = connectedDisplays.associate { it.displayId to it.name }
+                add(
+                    MenuEntry.Item(
+                        label = vm.str(R.string.action_move_tab_other_window),
+                        icon = Icons.Outlined.Tab,
+                        enabled = canDrainLastTab && targetTab != null,
+                        submenu = {
+                            otherWindows.map { win ->
+                                val winLabel = if (win.displayId != currentDisplayId) {
+                                    val dispName = displayNames[win.displayId] ?: "Display ${win.displayId}"
+                                    vm.str(R.string.menu_window_target_on_display, win.title, dispName)
+                                } else {
+                                    win.title
+                                }
+                                item(winLabel, Icons.Outlined.Web) { vm.moveTabToWindow(tabId, win.windowId) }
+                            }
+                        },
+                    ) {},
+                )
+            }
+            if (otherDisplays.isNotEmpty()) {
+                add(
+                    MenuEntry.Item(
+                        label = vm.str(R.string.action_move_tab_to_display),
+                        icon = Icons.Outlined.DesktopWindows,
+                        enabled = canDrainLastTab && targetTab != null,
+                        submenu = {
+                            otherDisplays.map { disp ->
+                                item(disp.name, Icons.Outlined.DesktopWindows) { vm.moveTabToDisplay(tabId, disp.displayId) }
+                            }
+                        },
+                    ) {},
+                )
+            }
+        }
+        add(MenuEntry.Divider)
+        add(item(vm.str(R.string.action_close_tab), Icons.Outlined.Close, "Ctrl+W") { vm.closeTab(tabId) })
+        add(item(vm.str(R.string.action_close_other_tabs), Icons.Outlined.Close, enabled = s.tabs.size > 1) { vm.closeOtherTabs(tabId) })
+        add(item(vm.str(R.string.action_close_tabs_right), Icons.Outlined.Close, enabled = canMoveEnd) { vm.closeTabsToRight(tabId) })
+    }
+    return entries.trimDividersPublic()
+}
 
 fun driveAccountMenu(vm: BrowserViewModel, acc: com.droid.wayfinder.data.DriveAccount, mount: Mount?): List<MenuEntry> = buildList {
     if (acc.isMounted && acc.mountPath != null) {

@@ -335,6 +335,19 @@ class MainActivity : ComponentActivity() {
                 vm.openShortcutPath(target)
                 return true
             }
+            val tearSid = runCatching { i.getStringExtra(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID) }.getOrNull()
+            if (tearSid != null && vm != null) {
+                val tearSecret = runCatching { i.getStringExtra(com.droid.wayfinder.data.EXTRA_TEAR_LAUNCH_SECRET) }.getOrNull()
+                val handled = com.droid.wayfinder.data.TabTransferRegistry.routeTearToExistingWindow(
+                    rawSessionId = tearSid,
+                    rawLaunchSecret = tearSecret,
+                    targetWindowId = vm.registeredWindowId,
+                    targetOwnerId = vm.vmOwnerId,
+                    targetIsPicker = vm.state.value.picker != null,
+                    onAdopt = { claimed -> vm.adoptTransferredTab(claimed) },
+                )
+                if (handled) return true
+            }
             if (vm?.state?.value?.picker != null) return false
             val target = runCatching { externalTargetPath(context, i) }.getOrNull()
             if (target == null) {
