@@ -1458,8 +1458,9 @@ internal fun buildOpenWithSystemIntent(
         null
     }
 
+    val isApkPath = MainActivity.isApkName(localTarget?.name ?: FsPath.name(path))
     val candidateUri: android.net.Uri? = when {
-        forceFileProvider -> null
+        forceFileProvider || (isApkPath && localTarget != null) -> null
         preferredUri != null -> preferredUri.takeUnless { !allowMediaStore && com.droid.wayfinder.data.LocalUriResolver.isMediaUri(it) }
         allowSyncLookup && localTarget != null && !isStagedCacheFile(ctx, localTarget) ->
             com.droid.wayfinder.data.LocalUriResolver.resolvePreferredLocalUriSync(ctx, localTarget.path)
@@ -1476,14 +1477,16 @@ internal fun buildOpenWithSystemIntent(
             val mime = queriedMime
                 ?: com.droid.wayfinder.data.LocalUriResolver.mimeTypeForPath(localTarget?.name ?: path)
                 ?: "*/*"
+            val isApk = mime == MainActivity.APK_MIME ||
+                MainActivity.isApkName(localTarget?.name ?: FsPath.name(path))
+            val effectiveMime = if (isApk) MainActivity.APK_MIME else mime
             val writable = (localTarget == null || (localTarget.canWrite() && !isStagedCacheFile(ctx, localTarget))) &&
-                mime != MainActivity.APK_MIME &&
-                !MainActivity.isApkName(localTarget?.name ?: FsPath.name(path)) &&
+                !isApk &&
                 com.droid.wayfinder.data.LocalUriResolver.canGrantMediaUri(ctx, candidateUri, write = true)
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 (if (writable) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
             return Intent(Intent.ACTION_VIEW)
-                .setDataAndType(candidateUri, mime)
+                .setDataAndType(candidateUri, effectiveMime)
                 .addFlags(flags)
                 .apply { clipData = ClipData.newRawUri("", candidateUri) }
         }
@@ -1524,11 +1527,12 @@ internal fun buildOpenWithSystemIntent(
                 ?: "*/*"
             val diskWritable = localTarget == null || (localTarget.canWrite() && !isStagedCacheFile(ctx, localTarget))
             val isApk = mime == MainActivity.APK_MIME || MainActivity.isApkName(fileName)
+            val effectiveMime = if (isApk) MainActivity.APK_MIME else mime
             val writable = diskWritable && !isApk && hasSelfWriteUriGrant(ctx, docUri) && providerSupportsWrite
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 (if (writable) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
             return Intent(Intent.ACTION_VIEW)
-                .setDataAndType(docUri, mime)
+                .setDataAndType(docUri, effectiveMime)
                 .addFlags(flags)
                 .apply { clipData = ClipData.newRawUri("", docUri) }
         }
@@ -1544,16 +1548,25 @@ internal fun buildOpenWithSystemIntent(
     }
     val mime = com.droid.wayfinder.data.LocalUriResolver.mimeTypeForPath(target.name) ?: "*/*"
     val isApk = mime == MainActivity.APK_MIME || MainActivity.isApkName(target.name)
+    val effectiveMime = if (isApk) MainActivity.APK_MIME else mime
     val writable = target.canWrite() && !isStagedCacheFile(ctx, target) && !isApk
     val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or
         (if (writable) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
     return Intent(Intent.ACTION_VIEW)
-        .setDataAndType(uri, mime)
+        .setDataAndType(uri, effectiveMime)
         .addFlags(flags)
         .apply { clipData = ClipData.newRawUri("", uri) }
 }
 
-private fun openWithSystem(
+internal fun isApkInstallRestrictedByPolicy(ctx: Context): Boolean {
+    val um = runCatching { ctx.getSystemService(android.os.UserManager::class.java) }.getOrNull() ?: return false
+    return runCatching {
+        um.hasUserRestriction(android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES) ||
+            um.hasUserRestriction(android.os.UserManager.DISALLOW_INSTALL_UNKNOWN_SOURCES_GLOBALLY)
+    }.getOrDefault(false)
+}
+
+internal fun openWithSystem(
     ctx: Context,
     path: String,
     chooser: Boolean = false,
@@ -1564,6 +1577,15 @@ private fun openWithSystem(
         ?: buildOpenWithSystemIntent(ctx, path, preferredUri = null, forceFileProvider = true, allowSyncLookup = false)
     if (i == null) {
         android.widget.Toast.makeText(ctx, "$displayName can't be opened by other apps from this location", android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
+    val isApk = i.type == MainActivity.APK_MIME || MainActivity.isApkName(displayName)
+    if (isApk && !chooser && isApkInstallRestrictedByPolicy(ctx)) {
+        android.widget.Toast.makeText(
+            ctx,
+            ctx.getString(R.string.apk_install_restricted_by_admin),
+            android.widget.Toast.LENGTH_LONG,
+        ).show()
         return
     }
     val selfComponent = android.content.ComponentName(ctx, MainActivity::class.java)
@@ -1604,8 +1626,21 @@ private fun openWithSystem(
                 return
             } catch (_: Exception) {}
         }
-        android.widget.Toast.makeText(ctx, "$displayName can't be opened by other apps from this location", android.widget.Toast.LENGTH_SHORT).show()
+        val msg = if (isApk && !chooser) {
+            ctx.getString(R.string.apk_install_failed, displayName)
+        } else {
+            "$displayName can't be opened by other apps from this location"
+        }
+        android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show()
     } catch (_: ActivityNotFoundException) {
+        if (isApk && !chooser) {
+            android.widget.Toast.makeText(
+                ctx,
+                ctx.getString(R.string.apk_install_no_installer, displayName),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
         try {
             val fallback = Intent(i).setDataAndType(uri, "*/*").apply {
                 clipData = ClipData.newRawUri("", uri)
