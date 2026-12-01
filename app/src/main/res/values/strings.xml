@@ -728,4 +728,10 @@
     <string name="palette_filter_recents_desc" description="Command palette subtitle describing a Recents category filter command. %1$s is the category label (e.g. Images). [CHAR_LIMIT=55]">Show %1$s in Recents</string>
     <string name="palette_clear_recents_filters" description="Command palette command title to clear active filters in the Recents view. [CHAR_LIMIT=35]">Clear Recents filters</string>
     <string name="palette_clear_recents_filters_desc" description="Command palette subtitle describing Clear Recents filters. [CHAR_LIMIT=55]">Reset category and date filters in Recents</string>
+    <string name="nav_internal_storage" description="Accessibility label and hover tooltip for the Computer icon shortcut in the address bar that opens the Internal storage root directory. [CHAR_LIMIT=30]">Internal storage</string>
+    <string name="a11y_address_bar" description="Accessibility label for the toolbar path and breadcrumb address bar. [CHAR_LIMIT=28]">Address bar</string>
+    <string name="address_bar_placeholder" description="Placeholder hint text inside the editable toolbar address bar when empty at the Internal storage root. [CHAR_LIMIT=35]">Enter folder or path…</string>
+    <string name="shortcut_autocomplete_address" description="Label in the keyboard shortcuts dialog for completing folder suggestions in the address bar. [CHAR_LIMIT=36]">Autocomplete address</string>
+    <string name="action_fill_address_suggestion" description="Accessibility label and hover tooltip for the button that fills a suggested folder path into the address bar without navigating yet. %1$s is the folder path. [CHAR_LIMIT=60]">Fill %1$s</string>
+    <string name="a11y_address_suggestion_selected" description="Polite screen-reader announcement when an autocomplete folder suggestion is highlighted in the address bar. %1$s is the folder path, %2$d is the 1-based position, and %3$d is the total number of suggestions. [CHAR_LIMIT=80]">%1$s, %2$d of %3$d</string>
 </resources>

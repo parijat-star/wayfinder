@@ -424,6 +424,14 @@ class ParserFuzzTest {
     @Test
     fun systemDocumentsBridgeAndFriendlyAddressResolution() {
         val quickAccessRoot = "doc://com.google.ambient.streaming.multidevicesync.quickaccess/pixel-8a-uuid"
+        val dirIndex = com.droid.wayfinder.data.DirectoryIndex.EMPTY.withEntries(
+            listOf(
+                com.droid.wayfinder.data.IndexedDirectory("/storage/emulated/0", "Internal storage", depth = 0, source = com.droid.wayfinder.data.DirectorySource.ROOT),
+                com.droid.wayfinder.data.IndexedDirectory("/storage/emulated/0/Ringtones", "Ringtones", depth = 1, source = com.droid.wayfinder.data.DirectorySource.STANDARD),
+                com.droid.wayfinder.data.IndexedDirectory(quickAccessRoot, "Pixel 8a", depth = 0, source = com.droid.wayfinder.data.DirectorySource.ROOT),
+                com.droid.wayfinder.data.IndexedDirectory("doc://com.google.android.documents.linux/linux_root", "Linux files", depth = 0, source = com.droid.wayfinder.data.DirectorySource.ROOT),
+            ),
+        )
         val state = AppState(
             roots = listOf(RootVolume(path = "/storage/emulated/0", label = "Internal storage", removable = false)),
             pairedPhone = com.droid.wayfinder.data.PairedPhone(
@@ -432,6 +440,7 @@ class ParserFuzzTest {
                 isMounted = true,
             ),
             linuxRootPath = "doc://com.google.android.documents.linux/linux_root",
+            directoryIndex = dirIndex,
         )
         val authorities = listOf(
             "com.google.ambient.streaming.multidevicesync.quickaccess",
@@ -487,6 +496,33 @@ class ParserFuzzTest {
             val resolved = resolveAddress(raw, state)
             if (resolved != null) {
                 assertEquals(FsPath.normalize(resolved), resolved)
+                assertFalse("control char in resolved: ${k.escape(resolved)}", resolved.any { it < ' ' || it == '\u007f' })
+                if (resolved.startsWith("/")) {
+                    val localPart = FsPath.zipSplit(resolved)?.first ?: resolved
+                    val segs = localPart.split('/').filter { it.isNotEmpty() }
+                    assertTrue("dot/trash segment in resolved: ${k.escape(resolved)}", segs.all { FsPath.isSafeName(it) && it != ".Wayfinder-Trash" })
+                    assertFalse(
+                        "forbidden local root in resolved: ${k.escape(resolved)}",
+                        com.droid.wayfinder.data.DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { FsPath.isWithin(it, localPart) },
+                    )
+                }
+            }
+
+            val suggestions = dirIndex.suggest(
+                query = raw,
+                rootLabels = state.rootLabels,
+                currentPath = "/storage/emulated/0",
+                showHidden = true,
+                compactRootPath = state.primaryRootPath,
+            )
+            suggestions.forEach { sug ->
+                assertEquals(FsPath.normalize(sug.path), sug.path)
+                assertFalse(sug.displayPath.any { it < ' ' || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' })
+                assertFalse(sug.completionText.any { it < ' ' || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' })
+                val hint = com.droid.wayfinder.data.computeAddressInlineHint(raw, sug)
+                if (hint != null) {
+                    assertFalse(hint.any { it < ' ' || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' })
+                }
             }
         }
     }

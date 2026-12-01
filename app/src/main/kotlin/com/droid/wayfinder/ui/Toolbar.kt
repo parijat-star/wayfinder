@@ -33,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
@@ -95,26 +96,65 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.automirrored.outlined.KeyboardReturn
+import androidx.compose.material.icons.automirrored.outlined.KeyboardTab
 import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import com.droid.wayfinder.R
+import com.droid.wayfinder.data.AddressSuggestion
+import com.droid.wayfinder.data.DirectoryIndex
+import com.droid.wayfinder.data.DirectorySource
 import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.ModifiedRange
@@ -124,6 +164,8 @@ import com.droid.wayfinder.data.SearchScope
 import com.droid.wayfinder.data.SelectionToolbarState
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.ViewMode
+import com.droid.wayfinder.data.computeAddressInlineHint
+import com.droid.wayfinder.data.sanitizeAddressDisplay
 import com.droid.wayfinder.data.selectionToolbarState
 
 @Composable
@@ -376,45 +418,173 @@ private fun NavButton(icon: ImageVector, tooltip: String, contentDesc: String, e
     }
 }
 
-internal fun resolveAddress(input: String, s: AppState? = null): String? {
+private fun sanitizeLocalResolvedAddress(raw: String): String? {
+    val slashNormalized = raw.replace('\\', '/')
+    val zipParts = FsPath.zipSplit(slashNormalized)
+    if (zipParts != null) {
+        val (archive, inner) = zipParts
+        val archSegs = archive.split('/').filter { it.isNotEmpty() }
+        if (archSegs.isEmpty() || archSegs.size > FsPath.MAX_DEPTH ||
+            archSegs.any { !FsPath.isSafeName(it) || it == ".Wayfinder-Trash" }
+        ) {
+            return null
+        }
+        val cleanArchive = "/" + archSegs.joinToString("/")
+        if (DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { FsPath.isWithin(it, cleanArchive) }) return null
+        if (DirectoryIndex.hasRestrictedAndroidAppSegment(cleanArchive)) return null
+        if (inner.isEmpty()) return "$cleanArchive!"
+        val innerSegs = inner.split('/').filter { it.isNotEmpty() }
+        if (innerSegs.size > FsPath.MAX_DEPTH ||
+            innerSegs.any { !FsPath.isSafeName(it) || it == ".Wayfinder-Trash" }
+        ) {
+            return null
+        }
+        return "$cleanArchive!/${innerSegs.joinToString("/")}"
+    }
+    val segs = slashNormalized.split('/').filter { it.isNotEmpty() }
+    if (segs.isEmpty() || segs.size > FsPath.MAX_DEPTH ||
+        segs.any { !FsPath.isSafeName(it) || it == ".Wayfinder-Trash" }
+    ) {
+        return null
+    }
+    val clean = "/" + segs.joinToString("/")
+    if (DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { FsPath.isWithin(it, clean) }) return null
+    if (DirectoryIndex.hasRestrictedAndroidAppSegment(clean)) return null
+    return clean
+}
+
+internal fun resolveAddress(
+    input: String,
+    s: AppState? = null,
+    allowPrimaryRelativeFallback: Boolean = true,
+): String? {
     val t = input.trim()
-    if (t.isEmpty()) return null
+    if (t.isEmpty() || t.length > DirectoryIndex.MAX_PATH_CHARS) return null
+    if (t.any { it == '\u0000' || it < ' ' || it == '\u007f' }) return null
     when {
-        t.startsWith("/") -> return FsPath.normalize(t)
+        t.startsWith("//") && t.substring(2).substringBefore('/').substringBefore('\\').let {
+            it.isNotEmpty() && it != "." && it != ".."
+        } -> return null
+        t.startsWith("/") -> return sanitizeLocalResolvedAddress(t)
+        t == "~" || t.startsWith("~/") || t.startsWith("~\\") -> {
+            val primaryRoot = s?.primaryRootPath ?: return null
+            val rawSub = if (t.length > 1) t.substring(2).replace('\\', '/').trim('/') else ""
+            if (rawSub.isEmpty()) return sanitizeLocalResolvedAddress(primaryRoot)
+            val subSegs = rawSub.split('/').filter { it.isNotEmpty() }
+            return if (subSegs.isNotEmpty() && subSegs.size <= FsPath.MAX_DEPTH &&
+                subSegs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+            ) {
+                sanitizeLocalResolvedAddress("$primaryRoot/${subSegs.joinToString("/")}")
+            } else null
+        }
         t.equals("trash", true) -> return FsPath.TRASH_ROOT
         t.equals("network", true) -> return FsPath.SMB_ROOT
         t.equals("recents", true) || t == FsPath.RECENTS_ROOT -> return FsPath.RECENTS_ROOT
         t.equals("starred", true) || t == FsPath.STARRED_ROOT -> return FsPath.STARRED_ROOT
         t.startsWith(FsPath.TAG_PREFIX) && FsPath.tagOf(t) != null -> return t
-        FsPath.isDoc(t) || FsPath.isPhone(t) || FsPath.isOneDrive(t) || FsPath.isDropbox(t) -> return FsPath.normalize(t)
+        FsPath.isPhone(t) -> {
+            val sub = t.removePrefix(FsPath.PHONE_ROOT).trim('/')
+            if (sub.isEmpty()) return FsPath.PHONE_ROOT
+            val segs = sub.split('/').filter { it.isNotEmpty() }
+            return if (segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH &&
+                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+            ) {
+                "${FsPath.PHONE_ROOT}${segs.joinToString("/")}"
+            } else null
+        }
+        FsPath.isOneDrive(t) -> {
+            val rest = t.removePrefix("onedrive://").trim('/')
+            val segs = rest.split('/').filter { it.isNotEmpty() }
+            return if (segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH &&
+                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+            ) {
+                "onedrive://${segs.joinToString("/")}"
+            } else null
+        }
+        FsPath.isDropbox(t) -> {
+            val rest = t.removePrefix("dropbox://").trim('/')
+            val segs = rest.split('/').filter { it.isNotEmpty() }
+            return if (segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH &&
+                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+            ) {
+                "dropbox://${segs.joinToString("/")}"
+            } else null
+        }
+        FsPath.isDoc(t) -> {
+            val rest = t.removePrefix("doc://").trimEnd('/')
+            if (rest.isEmpty() || rest.contains('\\')) return null
+            val rawSegs = rest.split('/')
+            return if (rawSegs.size <= FsPath.MAX_DEPTH && rawSegs.none { it == "." || it == ".." || it == ".Wayfinder-Trash" }) {
+                "doc://$rest"
+            } else null
+        }
     }
-    if (t.equals("phone", ignoreCase = true) || t.startsWith("phone/", ignoreCase = true)) {
-        val sub = if (t.length > 5) t.substring(6).trim('/') else ""
+    if (t.equals("phone", ignoreCase = true) || t.startsWith("phone/", ignoreCase = true) || t.startsWith("phone\\", ignoreCase = true)) {
+        val rawSub = if (t.length > 5) t.substring(6).replace('\\', '/').trim('/') else ""
+        val subSegs = if (rawSub.isEmpty()) emptyList() else rawSub.split('/').filter { it.isNotEmpty() }
+        if (rawSub.isNotEmpty() && (
+                subSegs.isEmpty() || subSegs.size > FsPath.MAX_DEPTH ||
+                    subSegs.any { !FsPath.isSafeName(it) || it.contains('\\') || it == ".Wayfinder-Trash" }
+                )
+        ) {
+            return null
+        }
+        val cleanSub = subSegs.joinToString("/")
         val phoneRoot = s?.pairedPhone?.takeIf { it.isMounted && it.path != FsPath.PHONE_ROOT }?.path
         return when {
-            phoneRoot != null && FsPath.isDoc(phoneRoot) -> com.droid.wayfinder.data.SystemDocumentsBridge.childPath(phoneRoot, sub)
-            phoneRoot != null -> if (sub.isEmpty()) FsPath.normalize(phoneRoot) else FsPath.normalize("$phoneRoot/$sub")
-            sub.isEmpty() -> FsPath.PHONE_ROOT
-            else -> FsPath.normalize("${FsPath.PHONE_ROOT}$sub")
+            phoneRoot != null && FsPath.isDoc(phoneRoot) -> com.droid.wayfinder.data.SystemDocumentsBridge.childPath(phoneRoot, cleanSub)
+            phoneRoot != null -> {
+                val cand = if (cleanSub.isEmpty()) FsPath.normalize(phoneRoot) else FsPath.normalize("$phoneRoot/$cleanSub")
+                if (FsPath.isLocal(cand)) sanitizeLocalResolvedAddress(cand) else cand
+            }
+            cleanSub.isEmpty() -> FsPath.PHONE_ROOT
+            else -> FsPath.normalize("${FsPath.PHONE_ROOT}$cleanSub")
         }
     }
     if (s != null) {
+        val normalizedSlashes = t.replace('\\', '/')
         val match = s.rootLabels.entries
             .sortedByDescending { it.value.length }
             .firstOrNull { (_, label) ->
-                label.isNotBlank() && (t.equals(label, ignoreCase = true) || t.startsWith("$label/", ignoreCase = true))
+                label.isNotBlank() && (
+                    normalizedSlashes.equals(label, ignoreCase = true) ||
+                        normalizedSlashes.startsWith("$label/", ignoreCase = true)
+                    )
             }
         if (match != null) {
             val (rootPath, label) = match
-            val sub = if (t.length > label.length) t.substring(label.length + 1).trim('/') else ""
+            val rawSub = if (normalizedSlashes.length > label.length) normalizedSlashes.substring(label.length + 1).trim('/') else ""
+            val subSegs = if (rawSub.isEmpty()) emptyList() else rawSub.split('/').filter { it.isNotEmpty() }
+            if (rawSub.isNotEmpty() && (
+                    subSegs.isEmpty() || subSegs.size > FsPath.MAX_DEPTH ||
+                        subSegs.any { !FsPath.isSafeName(it) || it.contains('\\') || it == ".Wayfinder-Trash" }
+                    )
+            ) {
+                return null
+            }
+            val cleanSub = subSegs.joinToString("/")
             return when {
-                sub.isEmpty() -> FsPath.normalize(rootPath)
-                FsPath.isDoc(rootPath) -> com.droid.wayfinder.data.SystemDocumentsBridge.childPath(rootPath, sub)
-                else -> FsPath.normalize("$rootPath/$sub")
+                cleanSub.isEmpty() -> if (FsPath.isLocal(rootPath)) sanitizeLocalResolvedAddress(rootPath) else FsPath.normalize(rootPath)
+                FsPath.isDoc(rootPath) -> com.droid.wayfinder.data.SystemDocumentsBridge.childPath(rootPath, cleanSub)
+                FsPath.isLocal(rootPath) -> sanitizeLocalResolvedAddress("$rootPath/$cleanSub")
+                else -> FsPath.normalize("$rootPath/$cleanSub")
+            }
+        }
+        val primaryRoot = s.primaryRootPath
+        if (allowPrimaryRelativeFallback && primaryRoot != null &&
+            !t.contains("://") && !t.startsWith("\\\\") && !t.startsWith("~")
+        ) {
+            val segs = normalizedSlashes.split('/').filter { it.isNotEmpty() }
+            val firstSeg = segs.firstOrNull().orEmpty()
+            val looksLikeAuthority = firstSeg.any { it == '@' || it == ':' || it == '[' || it == ']' }
+            if (!looksLikeAuthority && segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH &&
+                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+            ) {
+                return sanitizeLocalResolvedAddress("$primaryRoot/${segs.joinToString("/")}")
             }
         }
     }
-    // Network addresses (smb://, \\server\share, dav(s)://, ftp(s)://, saf://) go through BrowserViewModel.openAddress.
+    // Network addresses (smb://, \\server\share, dav(s)://, ftp(s)://, saf://, bare host/share) go through BrowserViewModel.openAddress.
     return null
 }
 
@@ -423,89 +593,583 @@ private fun PathBar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
     val cs = MaterialTheme.colorScheme
     val tab = s.active
     val shape = RoundedCornerShape(24.dp)
+    val addressBarA11yLabel = stringResource(R.string.a11y_address_bar)
     if (s.addressEditing) {
         val fr = remember { FocusRequester() }
-        val initialAddress = remember(tab.path, s.rootLabels) {
-            if (vm.isInTrash(tab.path)) "" else s.displayPath(tab.path, "/")
+        val focusManager = LocalFocusManager.current
+        val density = LocalDensity.current
+        val initialAddress = remember(tab.id, tab.path, s.rootLabels, s.roots) {
+            if (vm.isInTrash(tab.path)) "" else sanitizeAddressDisplay(s.addressBarPath(tab.path))
         }
-        var tf by remember(tab.path) { mutableStateOf(TextFieldValue(initialAddress, TextRange(0, initialAddress.length))) }
-        var hadFocus by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) { fr.requestFocus() }
-        Row(modifier.heightIn(min = 48.dp).clip(shape).background(cs.surfaceContainerLowest), verticalAlignment = Alignment.CenterVertically) {
-            BasicTextField(
-                tf, { tf = it }, Modifier.weight(1f).sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRequester(fr)
-                    .semantics { contentDescription = "Address bar" }
-                    .onFocusChanged {
-                        // The initial (unfocused) event arrives before requestFocus(); only a real blur ends editing.
-                        if (it.isFocused) { hadFocus = true; vm.setTextFocus(true) }
-                        else if (hadFocus && s.addressEditing) { vm.setAddressEditing(false); vm.setTextFocus(false) }
-                    }
-                    .onPreviewKeyEvent { e ->
-                        if (e.type == KeyEventType.KeyDown && e.key == Key.Escape) {
-                            vm.setAddressEditing(false)
-                            vm.setTextFocus(false)
-                            true
-                        } else false
-                    },
-                singleLine = true, textStyle = MaterialTheme.typography.bodyLarge.copy(color = cs.onSurface),
-                cursorBrush = SolidColor(cs.primary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = {
-                    val p = resolveAddress(tf.text, s)
-                    if (p != null) vm.navigate(p) else if (!vm.openAddress(tf.text)) vm.setAddressEditing(false)
-                }),
-                decorationBox = { innerTextField ->
-                    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
-                        innerTextField()
-                    }
-                },
+        var tf by remember(tab.id, tab.path) { mutableStateOf(TextFieldValue(initialAddress, TextRange(0, initialAddress.length))) }
+        var userEdited by remember(tab.id, tab.path) { mutableStateOf(false) }
+        var dropdownDismissed by remember(tab.id, tab.path) { mutableStateOf(false) }
+        var selectedIndex by remember(tab.id, tab.path) { mutableIntStateOf(0) }
+        var userMovedSelection by remember(tab.id, tab.path) { mutableStateOf(false) }
+        var textOverflowing by remember { mutableStateOf(false) }
+        var barSize by remember { mutableStateOf(IntSize.Zero) }
+        var hadFocus by remember(tab.id) { mutableStateOf(false) }
+
+        val suggestions = remember(tf.text, userEdited, s.directoryIndex, s.rootLabels, s.primaryRootPath, tab.path, s.showHidden, s.picker?.mode) {
+            if (!userEdited) emptyList()
+            else s.directoryIndex.suggest(
+                query = tf.text,
+                rootLabels = s.rootLabels,
+                currentPath = tab.path,
+                showHidden = s.showHidden,
+                compactRootPath = s.primaryRootPath,
+                pickerMode = s.picker?.mode,
             )
+        }
+        val clampedIndex = if (suggestions.isEmpty()) 0 else selectedIndex.coerceIn(0, suggestions.lastIndex)
+        val dropdownOpen = !dropdownDismissed && suggestions.isNotEmpty()
+        val activeSuggestion = if (dropdownOpen) suggestions.getOrNull(clampedIndex) else null
+        val canFillSuggestion = activeSuggestion != null &&
+            !tf.text.trim().replace('\\', '/').trimEnd('/').equals(activeSuggestion.completionText.trimEnd('/'), ignoreCase = true)
+        val inlineHint = remember(tf.text, tf.selection, activeSuggestion, textOverflowing) {
+            if (activeSuggestion == null || textOverflowing || !tf.selection.collapsed || tf.selection.end != tf.text.length) {
+                null
+            } else {
+                computeAddressInlineHint(tf.text, activeSuggestion)
+            }
+        }
+
+        BackHandler(enabled = dropdownOpen) {
+            dropdownDismissed = true
+        }
+
+        fun fillSuggestion(suggestion: AddressSuggestion) {
+            val completed = suggestion.completionText
+            tf = TextFieldValue(completed, TextRange(completed.length))
+            userEdited = true
+            dropdownDismissed = false
+            selectedIndex = 0
+            userMovedSelection = false
+            vm.onAddressInputChanged(completed)
+        }
+
+        fun submitAddress() {
+            if (!userEdited && tf.text == initialAddress) {
+                hadFocus = false
+                vm.setAddressEditing(false)
+                vm.setTextFocus(false)
+                focusManager.clearFocus()
+                return
+            }
+            hadFocus = false
+            vm.setTextFocus(false)
+            focusManager.clearFocus()
+            vm.submitAddressInput(
+                rawInput = tf.text,
+                suggestionPath = activeSuggestion?.path,
+                userPickedSuggestion = userMovedSelection,
+            )
+        }
+
+        LaunchedEffect(canFillSuggestion) { vm.setAddressTabCompletable(canFillSuggestion) }
+        DisposableEffect(tab.id) {
+            onDispose {
+                vm.setAddressTabCompletable(false)
+                if (hadFocus) {
+                    hadFocus = false
+                    vm.setTextFocus(false)
+                }
+            }
+        }
+        LaunchedEffect(tab.id) { fr.requestFocus() }
+
+        val ltrBodyStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Ltr)
+        val liveAnnouncement = if (activeSuggestion != null) {
+            stringResource(
+                R.string.a11y_address_suggestion_selected,
+                activeSuggestion.displayPath,
+                clampedIndex + 1,
+                suggestions.size,
+            )
+        } else {
+            ""
+        }
+
+        Box(modifier.onSizeChanged { barSize = it }) {
+            if (liveAnnouncement.isNotEmpty()) {
+                Box(
+                    Modifier
+                        .size(0.dp)
+                        .semantics {
+                            liveRegion = LiveRegionMode.Polite
+                            contentDescription = liveAnnouncement
+                        },
+                )
+            }
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape)
+                        .background(cs.surfaceContainerLowest)
+                        .border(2.dp, cs.primary, shape),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicTextField(
+                        value = tf,
+                        onValueChange = { next ->
+                            val textChanged = next.text != tf.text
+                            tf = next
+                            if (textChanged) {
+                                userEdited = true
+                                dropdownDismissed = false
+                                selectedIndex = 0
+                                userMovedSelection = false
+                                vm.onAddressInputChanged(next.text)
+                            }
+                        },
+                        modifier = Modifier.weight(1f).sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRequester(fr)
+                            .testTag("address_bar_field")
+                            .semantics { contentDescription = addressBarA11yLabel }
+                            .onFocusChanged {
+                                // The initial (unfocused) event arrives before requestFocus(); only a real blur ends editing.
+                                if (it.isFocused) {
+                                    hadFocus = true
+                                    vm.setTextFocus(true)
+                                } else if (hadFocus) {
+                                    hadFocus = false
+                                    vm.setTextFocus(false)
+                                    if (s.addressEditing) vm.setAddressEditing(false)
+                                }
+                            }
+                            .onPreviewKeyEvent { e ->
+                                if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                val hasCtrlOrMeta = e.isCtrlPressed || e.isMetaPressed
+                                when (e.key) {
+                                    Key.Escape -> {
+                                        if (!dropdownDismissed && suggestions.isNotEmpty()) {
+                                            dropdownDismissed = true
+                                        } else {
+                                            hadFocus = false
+                                            vm.setAddressEditing(false)
+                                            vm.setTextFocus(false)
+                                            focusManager.clearFocus()
+                                        }
+                                        true
+                                    }
+                                    Key.DirectionDown -> {
+                                        if (!userEdited) {
+                                            userEdited = true
+                                            dropdownDismissed = false
+                                            selectedIndex = 0
+                                            userMovedSelection = false
+                                            true
+                                        } else if (dropdownDismissed && suggestions.isNotEmpty()) {
+                                            dropdownDismissed = false
+                                            selectedIndex = 0
+                                            userMovedSelection = false
+                                            true
+                                        } else if (suggestions.isNotEmpty()) {
+                                            selectedIndex = (clampedIndex + 1) % suggestions.size
+                                            userMovedSelection = true
+                                            true
+                                        } else false
+                                    }
+                                    Key.DirectionUp -> {
+                                        if (!dropdownDismissed && suggestions.isNotEmpty()) {
+                                            selectedIndex = (clampedIndex - 1).mod(suggestions.size)
+                                            userMovedSelection = true
+                                            true
+                                        } else false
+                                    }
+                                    Key.Tab -> {
+                                        if (!e.isShiftPressed && !hasCtrlOrMeta && !e.isAltPressed && canFillSuggestion) {
+                                            fillSuggestion(activeSuggestion)
+                                            true
+                                        } else false
+                                    }
+                                    Key.DirectionRight -> {
+                                        if (!e.isShiftPressed && !hasCtrlOrMeta && !e.isAltPressed &&
+                                            tf.selection.collapsed && tf.selection.end == tf.text.length &&
+                                            canFillSuggestion
+                                        ) {
+                                            fillSuggestion(activeSuggestion)
+                                            true
+                                        } else false
+                                    }
+                                    Key.Enter, Key.NumPadEnter -> {
+                                        if (!hasCtrlOrMeta && !e.isAltPressed) {
+                                            submitAddress()
+                                            true
+                                        } else false
+                                    }
+                                    else -> false
+                                }
+                            },
+                        singleLine = true,
+                        textStyle = ltrBodyStyle.copy(color = cs.onSurface),
+                        cursorBrush = SolidColor(cs.primary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardActions = KeyboardActions(onGo = { submitAddress() }),
+                        onTextLayout = { res -> textOverflowing = res.hasVisualOverflow },
+                        decorationBox = { innerTextField ->
+                            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
+                                if (tf.text.isEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.address_bar_placeholder),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = cs.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.clearAndSetSemantics {},
+                                    )
+                                } else if (inlineHint != null) {
+                                    val ghost = remember(tf.text, inlineHint, cs.onSurfaceVariant) {
+                                        buildAnnotatedString {
+                                            withStyle(SpanStyle(color = androidx.compose.ui.graphics.Color.Transparent)) {
+                                                append(tf.text)
+                                            }
+                                            withStyle(SpanStyle(color = cs.onSurfaceVariant.copy(alpha = 0.62f))) {
+                                                append(inlineHint)
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = ghost,
+                                        style = ltrBodyStyle,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Clip,
+                                        modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        },
+                    )
+                }
+            }
+            if (dropdownOpen && barSize.height > 0) {
+                val gapPx = with(density) { 4.dp.roundToPx() }
+                val barWidthDp = with(density) { barSize.width.toDp() }
+                Popup(
+                    alignment = Alignment.TopStart,
+                    offset = IntOffset(0, barSize.height + gapPx),
+                    properties = PopupProperties(focusable = false),
+                ) {
+                    AddressSuggestionsDropdown(
+                        suggestions = suggestions,
+                        selectedIndex = clampedIndex,
+                        typedText = tf.text,
+                        s = s,
+                        widthDp = barWidthDp,
+                        onFill = ::fillSuggestion,
+                        onSelect = { item ->
+                            hadFocus = false
+                            vm.setTextFocus(false)
+                            focusManager.clearFocus()
+                            vm.submitAddressInput(
+                                rawInput = item.completionText,
+                                suggestionPath = item.path,
+                                userPickedSuggestion = true,
+                            )
+                        },
+                    )
+                }
+            }
         }
     } else {
         val crumbs = vm.trashBreadcrumbs(tab.path) ?: FsPath.breadcrumbs(tab.path, s.rootLabels)
         val scroll = rememberScrollState()
+        val internalStorageLabel = stringResource(R.string.nav_internal_storage)
         LaunchedEffect(tab.path, crumbs.size) { scroll.scrollTo(scroll.maxValue) }
+        val crumbChevron = if (LocalLayoutDirection.current == LayoutDirection.Rtl) Icons.Outlined.ChevronLeft else Icons.Outlined.ChevronRight
         Row(
             modifier.heightIn(min = 48.dp).focusRing(shape).clip(shape).background(cs.surfaceContainerHigh)
-                .semantics { contentDescription = "Address bar" }
+                .semantics { contentDescription = addressBarA11yLabel }
                 .clickable { vm.setAddressEditing(true) }.padding(horizontal = 4.dp).horizontalScroll(scroll),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             crumbs.forEachIndexed { i, (label, path) ->
-                if (i > 0) Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = cs.onSurfaceVariant)
+                if (i > 0) Icon(crumbChevron, null, Modifier.size(18.dp), tint = cs.onSurfaceVariant)
                 val last = i == crumbs.lastIndex
-                Box(
-                    Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).dropTarget(path)
-                        .clickable { if (!last) vm.navigate(path) else vm.setAddressEditing(true) }.padding(horizontal = 10.dp, vertical = 2.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (i == 0) {
-                            if (FsPath.isOneDrive(path)) {
-                                OneDriveIcon(Modifier.size(18.dp))
-                            } else if (FsPath.isDropbox(path)) {
-                                DropboxIcon(Modifier.size(18.dp))
-                            } else {
-                                val ic = when {
-                                    path == FsPath.SMB_ROOT -> Icons.Outlined.Dns
-                                    path == FsPath.TRASH_ROOT -> Icons.Outlined.Delete
-                                    path == FsPath.RECENTS_ROOT -> Icons.Outlined.History
-                                    path == FsPath.STARRED_ROOT -> Icons.Outlined.StarOutline
-                                    com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(path) -> Icons.Outlined.Smartphone
-                                    FsPath.tagOf(path) != null -> Icons.Filled.Circle
-                                    else -> rootIcon(s.roots.firstOrNull { it.path == path }?.removable == true)
-                                }
-                                Icon(ic, null, Modifier.size(18.dp).padding(end = 0.dp), tint = FsPath.tagOf(path)?.let { androidx.compose.ui.graphics.Color(it.argb) } ?: cs.onSurfaceVariant)
-                            }
-                            Box(Modifier.width(6.dp))
+                val hideInternalStorageText = i == 0 && s.primaryRootPath != null && FsPath.normalize(path) == s.primaryRootPath
+                if (hideInternalStorageText) {
+                    ActionTooltip(stringResource(R.string.nav_internal_storage)) {
+                        Box(
+                            Modifier.size(48.dp).focusRing(RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).dropTarget(path)
+                                .clickable(onClickLabel = internalStorageLabel) {
+                                    if (!last) vm.navigate(path) else vm.setAddressEditing(true)
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = rootIcon(false),
+                                contentDescription = internalStorageLabel,
+                                modifier = Modifier.size(20.dp),
+                                tint = if (last) cs.onSurface else cs.onSurfaceVariant,
+                            )
                         }
-                        Text(
-                            label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Clip,
-                            color = if (last) cs.onSurface else cs.onSurfaceVariant,
-                        )
+                    }
+                } else {
+                    Box(
+                        Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).dropTarget(path)
+                            .clickable { if (!last) vm.navigate(path) else vm.setAddressEditing(true) }.padding(horizontal = 10.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (i == 0) {
+                                if (FsPath.isOneDrive(path)) {
+                                    OneDriveIcon(Modifier.size(18.dp))
+                                } else if (FsPath.isDropbox(path)) {
+                                    DropboxIcon(Modifier.size(18.dp))
+                                } else {
+                                    val ic = when {
+                                        path == FsPath.SMB_ROOT -> Icons.Outlined.Dns
+                                        path == FsPath.TRASH_ROOT -> Icons.Outlined.Delete
+                                        path == FsPath.RECENTS_ROOT -> Icons.Outlined.History
+                                        path == FsPath.STARRED_ROOT -> Icons.Outlined.StarOutline
+                                        com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(path) -> Icons.Outlined.Smartphone
+                                        FsPath.tagOf(path) != null -> Icons.Filled.Circle
+                                        else -> rootIcon(s.roots.firstOrNull { it.path == path }?.removable == true)
+                                    }
+                                    Icon(ic, null, Modifier.size(18.dp).padding(end = 0.dp), tint = FsPath.tagOf(path)?.let { androidx.compose.ui.graphics.Color(it.argb) } ?: cs.onSurfaceVariant)
+                                }
+                                Box(Modifier.width(6.dp))
+                            }
+                            Text(
+                                sanitizeAddressDisplay(label), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Clip,
+                                color = if (last) cs.onSurface else cs.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AddressSuggestionsDropdown(
+    suggestions: List<AddressSuggestion>,
+    selectedIndex: Int,
+    typedText: String,
+    s: AppState,
+    widthDp: Dp,
+    onFill: (AddressSuggestion) -> Unit,
+    onSelect: (AddressSuggestion) -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val config = LocalConfiguration.current
+    val density = LocalDensity.current
+    val screenMaxWidthDp = (config.screenWidthDp.dp - 32.dp).coerceAtLeast(220.dp)
+    val popupWidthDp = maxOf(widthDp, 440.dp).coerceAtMost(screenMaxWidthDp)
+    val imeBottomDp = with(density) { WindowInsets.ime.getBottom(this).toDp() }
+    val maxPopupHeightDp = (config.screenHeightDp.dp - imeBottomDp - 96.dp).coerceIn(112.dp, 340.dp)
+    val scrollState = rememberScrollState()
+    val approxRowPx = with(density) { 50.dp.roundToPx() }
+    val normalizedTyped = remember(typedText) { typedText.trim().replace('\\', '/').trimEnd('/') }
+    LaunchedEffect(selectedIndex, suggestions.size) {
+        if (suggestions.isNotEmpty() && approxRowPx > 0) {
+            val targetTop = selectedIndex * approxRowPx
+            val targetBottom = targetTop + approxRowPx
+            val viewport = scrollState.viewportSize
+            if (viewport > 0) {
+                if (targetTop < scrollState.value) {
+                    scrollState.animateScrollTo(targetTop)
+                } else if (targetBottom > scrollState.value + viewport) {
+                    scrollState.animateScrollTo((targetBottom - viewport).coerceAtLeast(0))
+                }
+            }
+        }
+    }
+    Surface(
+        modifier = Modifier.width(popupWidthDp),
+        shape = RoundedCornerShape(16.dp),
+        color = cs.surfaceContainerHigh,
+        shadowElevation = 8.dp,
+        border = BorderStroke(1.dp, cs.outlineVariant),
+    ) {
+        Column(Modifier.fillMaxWidth().heightIn(max = maxPopupHeightDp).verticalScroll(scrollState).padding(vertical = 4.dp)) {
+            suggestions.forEachIndexed { i, item ->
+                val sel = i == selectedIndex
+                val canFillItem = !normalizedTyped.equals(item.completionText.trimEnd('/'), ignoreCase = true)
+                val showFillButton = canFillItem && popupWidthDp >= 240.dp
+                val fillLabel = stringResource(R.string.action_fill_address_suggestion, item.displayPath)
+                val hover = remember { MutableInteractionSource() }
+                val hovered by hover.collectIsHoveredAsState()
+                val bg = when {
+                    sel -> cs.secondaryContainer
+                    hovered -> cs.onSurface.copy(alpha = 0.08f)
+                    else -> androidx.compose.ui.graphics.Color.Transparent
+                }
+                val tag = FsPath.tagOf(item.path)
+                val primaryTextColor = if (sel) cs.onSecondaryContainer else cs.onSurface
+                val secondaryTextColor = if (sel) cs.onSecondaryContainer.copy(alpha = 0.80f) else cs.onSurfaceVariant
+                val styledPath = remember(item.displayPath, primaryTextColor, secondaryTextColor) {
+                    val lastSlash = item.displayPath.lastIndexOf('/')
+                    buildAnnotatedString {
+                        if (lastSlash in 0 until item.displayPath.lastIndex) {
+                            withStyle(SpanStyle(color = secondaryTextColor)) {
+                                append(item.displayPath.substring(0, lastSlash + 1))
+                            }
+                            withStyle(SpanStyle(color = primaryTextColor, fontWeight = FontWeight.Medium)) {
+                                append(item.displayPath.substring(lastSlash + 1))
+                            }
+                        } else {
+                            withStyle(SpanStyle(color = primaryTextColor, fontWeight = FontWeight.Medium)) {
+                                append(item.displayPath)
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(bg)
+                        .hoverable(hover),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button, onClickLabel = item.displayPath) { onSelect(item) }
+                            .semantics {
+                                selected = sel
+                                if (canFillItem) {
+                                    customActions = listOf(
+                                        CustomAccessibilityAction(fillLabel) {
+                                            onFill(item)
+                                            true
+                                        },
+                                    )
+                                }
+                            }
+                            .padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = if (showFillButton) 4.dp else 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (FsPath.isOneDrive(item.path)) {
+                            OneDriveIcon(Modifier.size(20.dp))
+                        } else {
+                            val icon = when {
+                                item.path == FsPath.RECENTS_ROOT -> Icons.Outlined.History
+                                item.path == FsPath.STARRED_ROOT -> Icons.Outlined.StarOutline
+                                item.path == FsPath.TRASH_ROOT -> Icons.Outlined.Delete
+                                item.path == FsPath.SMB_ROOT -> Icons.Outlined.Dns
+                                com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(item.path) -> Icons.Outlined.Smartphone
+                                tag != null -> Icons.Filled.Circle
+                                item.source == DirectorySource.PINNED -> Icons.Outlined.PushPin
+                                item.source == DirectorySource.ROOT ->
+                                    if (FsPath.isRemote(item.path)) Icons.Outlined.Cloud
+                                    else rootIcon(s.roots.firstOrNull { FsPath.normalize(it.path) == item.path }?.removable == true)
+                                else -> Icons.Outlined.Folder
+                            }
+                            val tint = tag?.let { androidx.compose.ui.graphics.Color(it.argb) }
+                                ?: if (sel) cs.onSecondaryContainer else cs.onSurfaceVariant
+                            Icon(icon, null, Modifier.size(20.dp), tint = tint)
+                        }
+                        Text(
+                            text = styledPath,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Ltr),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (sel && popupWidthDp >= 340.dp) {
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (canFillItem) {
+                                        SuggestionKeycap(
+                                            modifier = Modifier
+                                                .sizeIn(minWidth = 60.dp, minHeight = 30.dp)
+                                                .clearAndSetSemantics { testTag = "address_hint_tab" },
+                                        ) {
+                                            Text(
+                                                text = "Tab",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = cs.onSecondaryContainer,
+                                                maxLines = 1,
+                                            )
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Outlined.KeyboardTab,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(20.dp),
+                                                tint = cs.onSecondaryContainer,
+                                            )
+                                        }
+                                    }
+                                    if (!canFillItem || popupWidthDp >= 400.dp) {
+                                        SuggestionKeycap(
+                                            modifier = Modifier
+                                                .sizeIn(minWidth = 34.dp, minHeight = 30.dp)
+                                                .clearAndSetSemantics { testTag = "address_hint_enter" },
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Outlined.KeyboardReturn,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(20.dp),
+                                                tint = cs.onSecondaryContainer,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (showFillButton) {
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            ActionTooltip(fillLabel) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .focusRing(RoundedCornerShape(12.dp))
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(role = Role.Button, onClickLabel = fillLabel) { onFill(item) }
+                                        .let { m -> if (sel) m.testTag("address_hint_right") else m }
+                                        .semantics { contentDescription = fillLabel },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    SuggestionKeycap(
+                                        modifier = Modifier.sizeIn(minWidth = 34.dp, minHeight = 30.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                            tint = if (sel) cs.onSecondaryContainer else cs.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuggestionKeycap(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(8.dp),
+        color = cs.surface.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, cs.onSecondaryContainer.copy(alpha = 0.28f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+        ) {
+            content()
         }
     }
 }
