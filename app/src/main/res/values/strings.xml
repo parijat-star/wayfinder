@@ -734,4 +734,8 @@
     <string name="shortcut_autocomplete_address" description="Label in the keyboard shortcuts dialog for completing folder suggestions in the address bar. [CHAR_LIMIT=36]">Autocomplete address</string>
     <string name="action_fill_address_suggestion" description="Accessibility label and hover tooltip for the button that fills a suggested folder path into the address bar without navigating yet. %1$s is the folder path. [CHAR_LIMIT=60]">Fill %1$s</string>
     <string name="a11y_address_suggestion_selected" description="Polite screen-reader announcement when an autocomplete folder suggestion is highlighted in the address bar. %1$s is the folder path, %2$d is the 1-based position, and %3$d is the total number of suggestions. [CHAR_LIMIT=80]">%1$s, %2$d of %3$d</string>
+    <string name="apk_install_restore_from_trash" description="Toast shown when the user tries to install an APK file that is currently in Trash. [CHAR_LIMIT=65]">Restore this APK from Trash before installing</string>
+    <string name="apk_install_restricted_by_admin" description="Toast shown when installing APK files from unknown sources is blocked by a device or profile administrator. [CHAR_LIMIT=85]">Installing apps from unknown sources is restricted by your administrator</string>
+    <string name="apk_install_no_installer" description="Toast shown when no Android PackageInstaller is available to handle an APK file. %1$s is the APK filename. [CHAR_LIMIT=75]">No app installer is available to install %1$s</string>
+    <string name="apk_install_failed" description="Toast shown when launching the Android PackageInstaller for an APK fails due to missing URI access. %1$s is the APK filename. [CHAR_LIMIT=65]">Can\u2019t install %1$s from this location</string>
 </resources>

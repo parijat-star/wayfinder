@@ -253,6 +253,12 @@ class MainActivity : ComponentActivity() {
 
         internal const val APK_MIME = "application/vnd.android.package-archive"
 
+        /** True only for monolithic `.apk` files that Android's platform PackageInstaller can parse directly. */
+        internal fun isSingleApkName(name: String): Boolean {
+            val t = name.trim()
+            return t.length > 4 && t.endsWith(".apk", ignoreCase = true)
+        }
+
         internal fun isApkName(name: String): Boolean {
             val lower = name.lowercase()
             return lower.endsWith(".apk") || lower.endsWith(".apks") || lower.endsWith(".xapk") || lower.endsWith(".apkm")

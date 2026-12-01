@@ -42,6 +42,7 @@ class AppBundleAndPlayDocsTest {
         assertTrue(html.contains("<!DOCTYPE html>"))
         assertTrue(html.contains("MANAGE_EXTERNAL_STORAGE"))
         assertTrue(html.contains("BLUETOOTH_CONNECT"))
+        assertTrue("docs/privacy.html must disclose REQUEST_INSTALL_PACKAGES", html.contains("REQUEST_INSTALL_PACKAGES"))
         assertTrue(html.contains("neverForLocation"))
         assertTrue(html.contains("AndroidKeyStore"))
         assertTrue(html.contains("allowBackup=\"false\""))

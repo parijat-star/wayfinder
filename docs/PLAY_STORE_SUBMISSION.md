@@ -73,6 +73,13 @@ Wayfinder is a full-featured desktop file manager designed for Android laptops, 
 - Declared in `AndroidManifest.xml` with `android:usesPermissionFlags="neverForLocation"`.
 - Requested at runtime strictly when the user clicks the **Phone** sidebar item so Wayfinder can detect whether a paired smartphone is currently connected and surface Cross-Device / USB MTP mount options. Never used for location.
 
+### 3.3 Install Unknown Apps (`android.permission.REQUEST_INSTALL_PACKAGES`)
+
+- **Core use case:** File manager (Google Play *File sharing, transfer, or management* exception). Users open `.apk` files they already have on device storage, removable media, archives, or mounted cloud folders; Wayfinder hands a read-only `FileProvider` URI to Android's system `PackageInstaller`, where the user reviews and confirms the install.
+- **Never automatic:** Wayfinder does not download APKs, does not install in the background, and does not use the permission for self-updates.
+- **Guardrails:** APKs in Trash must be restored first; `DISALLOW_INSTALL_UNKNOWN_SOURCES[_GLOBALLY]` admin policies are honored; split bundles (`.apks`, `.xapk`, `.apkm`) are routed to the chooser rather than the platform installer.
+- **Video walkthrough (≤ 30s):** Browse to `Download/`, double-click a local `.apk`, accept the *Install unknown apps* toggle, and show the system installer confirmation screen.
+
 ---
 
 ## 4. Play Console Data Safety Questionnaire (`App content -> Data safety`)

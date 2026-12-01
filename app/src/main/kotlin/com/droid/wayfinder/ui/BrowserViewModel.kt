@@ -2176,7 +2176,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             com.droid.wayfinder.MainActivity.isApkName(entry.name) &&
                 (FsPath.isVirtual(tab.path) || tab.searchResults != null || FsPath.parent(entry.path) != tab.path) ->
                 showInEnclosingFolder(entry.path)
-            else -> openFile(entry.path)
+            else -> openFile(entry.path, displayName = entry.name)
         }
     }
 
@@ -2209,7 +2209,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     /** "Open with…": always offers the app chooser. */
     fun openWith() {
         val e = tab.selectedEntries(hidden).singleOrNull()?.takeIf { !it.isDir && !it.isServer && !it.isShare } ?: return
-        openFile(e.path, chooser = true)
+        openFile(e.path, chooser = true, displayName = e.name)
     }
 
     fun openSelection(newTab: Boolean = false) {
@@ -2223,15 +2223,26 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
     }
 
-    private fun openFile(path: String, chooser: Boolean = false) {
+    private fun openFile(path: String, chooser: Boolean = false, displayName: String = FsPath.name(path)) {
         setCompactSidebarOpen(false)
+        val isApk = com.droid.wayfinder.MainActivity.isApkName(displayName) ||
+            com.droid.wayfinder.MainActivity.isApkName(FsPath.name(path))
+        val isSingleApk = com.droid.wayfinder.MainActivity.isSingleApkName(displayName) ||
+            com.droid.wayfinder.MainActivity.isSingleApkName(FsPath.name(path))
+        if (isSingleApk && !chooser && trash.isInTrash(path)) {
+            toast(app.getString(com.droid.wayfinder.R.string.apk_install_restore_from_trash))
+            return
+        }
         if (FsPath.isLocalFile(path)) {
             if (isUnsafeToExpose(path)) { toast("This file can't be opened"); return }
-            if (!com.droid.wayfinder.data.LocalUriResolver.anyMayResolveExternalLocalUri(app, listOf(path))) {
+            // APKs always use a read-only WayfinderFileProvider URI rather than MediaStore or
+            // persisted ExternalStorageProvider SAF trees so Android's PackageInstaller receives
+            // an owned content:// grant with application/vnd.android.package-archive.
+            if (isApk || !com.droid.wayfinder.data.LocalUriResolver.anyMayResolveExternalLocalUri(app, listOf(path))) {
                 if (isDirectlyServableByFileProvider(path)) {
                     emit(UiEvent.OpenFile(path, chooser))
                 } else {
-                    stageAndOpenFile(path, chooser)
+                    stageAndOpenFile(path, chooser, displayName)
                 }
                 return
             }
@@ -2247,23 +2258,29 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 when {
                     directUri != null -> emit(UiEvent.OpenFile(path, chooser, uri = directUri))
                     isDirectlyServableByFileProvider(path) -> emit(UiEvent.OpenFile(path, chooser))
-                    else -> stageAndOpenFile(path, chooser)
+                    else -> stageAndOpenFile(path, chooser, displayName)
                 }
             }
             return
         }
         if (FsPath.isSaf(path) || FsPath.isDoc(path)) {
+            // Stage remote/cloud SAF & DocumentsProvider APKs to local read-only cache so
+            // PackageInstaller does not rely on cross-app forwarding of external provider URIs.
+            if (isApk) {
+                stageAndOpenFile(path, chooser, displayName)
+                return
+            }
             viewModelScope.launch {
                 val directUri = withContext(Dispatchers.IO) { resolveDirectOpenDocumentUri(path) }
                 if (directUri != null) {
                     emit(UiEvent.OpenFile(path, chooser, uri = directUri))
                 } else {
-                    stageAndOpenFile(path, chooser)
+                    stageAndOpenFile(path, chooser, displayName)
                 }
             }
             return
         }
-        stageAndOpenFile(path, chooser)
+        stageAndOpenFile(path, chooser, displayName)
     }
 
     private fun resolveDirectOpenDocumentUri(path: String): Uri? {
@@ -2275,7 +2292,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         return docUri.takeIf { hasSelfReadUriGrant(app, it) }
     }
 
-    private fun stageAndOpenFile(path: String, chooser: Boolean) {
+    private fun stageAndOpenFile(path: String, chooser: Boolean, displayName: String = FsPath.name(path)) {
         // Network files, archive entries, and removable/Linux local volumes outside FileProvider roots
         // are staged into cacheDir first so external apps receive a valid FileProvider URI.
         val zip = FsPath.isZip(path)
@@ -2309,13 +2326,21 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     archivePath = e.archivePath,
                     targetInnerPath = e.targetInnerPath,
                     error = zipPasswordErrorMessage(e),
-                ) { stageAndOpenFile(path, chooser) }
+                ) { stageAndOpenFile(path, chooser, displayName) }
             },
         ) { res ->
             val dir = stagedDir
-            val target = res.firstOrNull()?.target
-                ?: dir?.let { File(it, FileInfo.sanitizeFileName(FsPath.name(path), "file")).path }
+            val fallbackName = FileInfo.sanitizeFileName(displayName.ifBlank { FsPath.name(path) }, "file")
+            val staged = res.firstOrNull()?.target
+                ?: dir?.let { File(it, fallbackName).path }
                 ?: return@launchOp
+            // Opaque provider IDs (e.g. doc://…/msf:1234) stage without the real extension; restore it so
+            // MIME inference (e.g. application/vnd.android.package-archive for .apk) works downstream.
+            val wantedExt = fallbackName.substringAfterLast('.', "").lowercase()
+            val target = if (wantedExt.isNotEmpty() && !staged.lowercase().endsWith(".$wantedExt")) {
+                val renamed = File(File(staged).parentFile, fallbackName)
+                if (File(staged).renameTo(renamed)) renamed.path else staged
+            } else staged
             if (isEncryptedZipEntry && dir != null) {
                 trackEncryptedStagedFile(dir, target)
             }
@@ -3289,7 +3314,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                             } else {
                                 if (parent != null && tab.path != parent) navigate(parent, select = path)
                                 else if (parent != null) updateTab(tab.id) { it.copy(selection = setOf(path), anchor = path, focused = path) }
-                                openFile(path)
+                                openFile(path, displayName = localEntry.name)
                             }
                         }
                         return@launch
@@ -3305,7 +3330,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     } else {
                         if (parent != null && tab.path != parent) navigate(parent, select = path)
                         else if (parent != null) updateTab(tab.id) { it.copy(selection = setOf(path), anchor = path, focused = path) }
-                        openFile(path)
+                        openFile(path, displayName = stat.name)
                     }
                 } else {
                     if (newTab) newTab(path, activate = false) else navigate(path)

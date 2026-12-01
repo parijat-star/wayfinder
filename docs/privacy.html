@@ -131,6 +131,10 @@
       Used exclusively when you explicitly discover local-network SMB shares (mDNS / NetBIOS discovery on your local LAN), sign in to Microsoft OneDrive or Dropbox (communicating directly over HTTPS with Microsoft's or Dropbox's OAuth 2.0 + PKCE and REST API endpoints with zero intermediary servers), or connect to an SMB, WebDAV/WebDAVS, or FTP/FTPS server that you configure yourself. Files and credentials are transmitted only to the servers, cloud accounts, or applications you explicitly choose.
     </li>
     <li>
+      <strong>Install Unknown Apps (<code>REQUEST_INSTALL_PACKAGES</code>):</strong>
+      Used exclusively when you explicitly open an <code>.apk</code> file, so Wayfinder can hand a read-only file URI to Android's system package installer for you to review and confirm. Wayfinder never downloads, prompts for, or installs apps automatically or in the background.
+    </li>
+    <li>
       <strong>Cloud &amp; Storage Access Framework (<code>ACTION_OPEN_DOCUMENT_TREE</code>):</strong>
       When you mount a cloud storage provider (such as Google Drive) or a connected phone folder through Android's system document picker, Android grants Wayfinder scoped URI access strictly to the folder trees you select. You can unmount or sign out of connected cloud accounts at any time from Wayfinder's sidebar.
     </li>

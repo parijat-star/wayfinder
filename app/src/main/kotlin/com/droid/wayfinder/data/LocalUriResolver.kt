@@ -92,6 +92,7 @@ object LocalUriResolver {
         val dot = leaf.lastIndexOf('.')
         if (dot <= 0 || dot == leaf.length - 1) return null
         val ext = leaf.substring(dot + 1).lowercase()
+        if (ext == "apk") return "application/vnd.android.package-archive"
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
             ?: FALLBACK_MEDIA_MIMES[ext]
     }

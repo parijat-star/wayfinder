@@ -37,7 +37,10 @@ class ManifestAndPrivacyPolicyTest {
 
         assertFalse("READ_CONTACTS must not be requested", Manifest.permission.READ_CONTACTS in requested)
         assertFalse("GET_ACCOUNTS must not be requested", Manifest.permission.GET_ACCOUNTS in requested)
-        assertFalse("REQUEST_INSTALL_PACKAGES must not be requested", Manifest.permission.REQUEST_INSTALL_PACKAGES in requested)
+        assertTrue(
+            "REQUEST_INSTALL_PACKAGES must be declared for user-initiated APK installation",
+            Manifest.permission.REQUEST_INSTALL_PACKAGES in requested,
+        )
         assertFalse("Legacy READ_EXTERNAL_STORAGE must not be requested", Manifest.permission.READ_EXTERNAL_STORAGE in requested)
         assertFalse("Legacy WRITE_EXTERNAL_STORAGE must not be requested", Manifest.permission.WRITE_EXTERNAL_STORAGE in requested)
         assertTrue("MANAGE_EXTERNAL_STORAGE must remain declared", Manifest.permission.MANAGE_EXTERNAL_STORAGE in requested)
@@ -225,6 +228,7 @@ class ManifestAndPrivacyPolicyTest {
         assertTrue("PRIVACY.md must exist at repository root", privacyFile != null)
         val content = privacyFile!!.readText()
         assertTrue(content.contains("MANAGE_EXTERNAL_STORAGE"))
+        assertTrue(content.contains("REQUEST_INSTALL_PACKAGES"))
         assertTrue(content.contains("BLUETOOTH_CONNECT"))
     }
 
