@@ -287,11 +287,11 @@ class QuickLookAndMenusCoverageTest {
         idle()
         assertEquals(1, hh.s.tabs.size)
 
-        // driveAccountMenu: unmounted vs mounted
+        // driveAccountMenu: unmounted vs mounted (plus Hide Google Drive in sidebar & Customize sidebar…)
         val unmountedAcc = DriveAccount("alice@gmail.com", "Alice", isMounted = false, mountPath = null)
         val unmountedDriveItems = driveAccountMenu(hh.vm, unmountedAcc, null).filterIsInstance<MenuEntry.Item>()
         assertEquals(
-            listOf("Browse My Drive (REST API)", "Mount folder via picker (SAF)…"),
+            listOf("Browse My Drive (REST API)", "Mount folder via picker (SAF)…", "Hide Google Drive in sidebar", "Customize sidebar…"),
             unmountedDriveItems.map { it.label },
         )
         unmountedDriveItems.single { it.label == "Mount folder via picker (SAF)…" }.action()
@@ -301,7 +301,7 @@ class QuickLookAndMenusCoverageTest {
         val mountedAcc = DriveAccount("alice@gmail.com", "Alice", isMounted = true, mountPath = "saf://m1")
         val mountedDriveItems = driveAccountMenu(hh.vm, mountedAcc, safMount).filterIsInstance<MenuEntry.Item>()
         assertEquals(
-            listOf("Open", "Open in new tab", "Open in new window", "Unmount", "Forget"),
+            listOf("Open", "Open in new tab", "Open in new window", "Unmount", "Forget", "Hide Google Drive in sidebar", "Customize sidebar…"),
             mountedDriveItems.map { it.label },
         )
         mountedDriveItems.single { it.label == "Unmount" }.action()
