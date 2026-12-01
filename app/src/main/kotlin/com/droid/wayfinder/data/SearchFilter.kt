@@ -9,7 +9,15 @@ import java.util.TimeZone
 enum class SearchScope(val label: String) { Folder("This folder"), Everywhere("Everywhere") }
 
 enum class SearchCategory(val label: String) {
-    All("All"), Images("Images"), Videos("Videos"), Audio("Audio"), Docs("Docs"), Archives("Archives"), Code("Code"), Apks("APKs");
+    All("All"),
+    Images("Images"),
+    Videos("Videos"),
+    Audio("Audio"),
+    Docs("Docs"),
+    Archives("Archives"),
+    Code("Code"),
+    Apks("APKs"),
+    Other("Other");
 
     fun matches(e: FileEntry): Boolean = when (this) {
         All -> true
@@ -20,6 +28,26 @@ enum class SearchCategory(val label: String) {
         Archives -> e.kind == FileKind.Archive
         Code -> e.kind == FileKind.Code
         Apks -> e.kind == FileKind.Apk
+        Other -> !e.isDir && e.kind == FileKind.Other
+    }
+
+    companion object {
+        /**
+         * Maps [name] to its [SearchCategory] heap bucket. Extensionless files go to [Other] and
+         * unclassified files with extensions go to [All] so extensionless file floods never evict
+         * extension-bearing files in Recents.
+         */
+        fun bucketOf(name: String): SearchCategory = when (FileKind.fromName(name)) {
+            FileKind.Image -> Images
+            FileKind.Video -> Videos
+            FileKind.Audio -> Audio
+            FileKind.Pdf, FileKind.Document, FileKind.Sheet, FileKind.Slides, FileKind.Text -> Docs
+            FileKind.Archive -> Archives
+            FileKind.Code -> Code
+            FileKind.Apk -> Apks
+            FileKind.Folder -> All
+            FileKind.Other -> if (hasFileExtension(name)) All else Other
+        }
     }
 }
 
@@ -56,5 +84,49 @@ data class SearchFilter(
         if (!category.matches(e)) return false
         val since = modified.since(now, tz) ?: return true
         return e.modified >= since
+    }
+}
+
+/**
+ * Filters applied to the Recents view. Unlike [SearchFilter], the default [SearchCategory.All]
+ * view hides [FileKind.Code] files and extensionless files so source code and CLI/project files
+ * without extensions don't clutter everyday recent files; selecting [SearchCategory.Code] or
+ * [SearchCategory.Other] explicitly reveals them.
+ */
+data class RecentsFilter(
+    val category: SearchCategory = SearchCategory.All,
+    val modified: ModifiedRange = ModifiedRange.Month,
+) {
+    val isDefault: Boolean get() = this == RecentsFilter()
+
+    fun matches(e: FileEntry, now: Long, tz: TimeZone = TimeZone.getDefault()): Boolean {
+        if (e.isDir) return false
+        if (category == SearchCategory.All) {
+            if (e.kind == FileKind.Code || !hasFileExtension(e.name)) return false
+        } else if (!category.matches(e)) {
+            return false
+        }
+        val since = modified.since(now, tz) ?: return true
+        return e.modified >= since
+    }
+
+    companion object {
+        val CATEGORIES: List<SearchCategory> = listOf(
+            SearchCategory.All,
+            SearchCategory.Images,
+            SearchCategory.Videos,
+            SearchCategory.Audio,
+            SearchCategory.Docs,
+            SearchCategory.Archives,
+            SearchCategory.Apks,
+            SearchCategory.Code,
+            SearchCategory.Other,
+        )
+
+        val MODIFIED_RANGES: List<ModifiedRange> = listOf(
+            ModifiedRange.Today,
+            ModifiedRange.Week,
+            ModifiedRange.Month,
+        )
     }
 }

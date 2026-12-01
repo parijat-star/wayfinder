@@ -122,7 +122,14 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
             val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 400
             Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Protocol.entries.forEach { p -> FilterChip(p == protocol, { setProtocol(p) }, label = { Text(p.label) }) }
+                        Protocol.entries.forEach { p ->
+                            FilterChip(
+                                selected = p == protocol,
+                                onClick = { setProtocol(p) },
+                                elevation = null,
+                                label = { Text(p.label) },
+                            )
+                        }
                     }
                     if ((protocol == Protocol.FTP || protocol == Protocol.DAV) && !guest) {
                         val secureAlt = if (protocol == Protocol.FTP) Protocol.FTPS.label else Protocol.DAVS.label

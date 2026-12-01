@@ -70,6 +70,8 @@ data class TransferredTab(
     val searchResults: List<FileEntry>? = null,
     val wasSearching: Boolean = false,
     val searchFilter: SearchFilter = SearchFilter(),
+    val recentsFilter: RecentsFilter = RecentsFilter(),
+    val recentsNowMs: Long = 0L,
     /** True when moving the last tab out of the primary window so the receiving window takes over tab persistence. */
     val promoteTargetToPrimary: Boolean = false,
 )

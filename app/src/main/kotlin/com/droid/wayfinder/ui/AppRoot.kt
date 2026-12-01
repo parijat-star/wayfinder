@@ -875,7 +875,7 @@ fun AppRoot(vm: BrowserViewModel) {
             Key.F3 -> vm.toggleDualPane()
             Key.F5 -> if (st.dualPane) vm.transferToOtherPane(move = false) else vm.refresh()
             Key.F6 -> if (st.dualPane) {
-                if (tab.selection.isNotEmpty()) vm.transferToOtherPane(move = true) else vm.switchPane()
+                if (tab.selectedEntries(st.showHidden).isNotEmpty()) vm.transferToOtherPane(move = true) else vm.switchPane()
             } else {
                 return moveFocusWithWrap(fm, focusCoord, shift, showSidebarNow, fromFileList = true)
             }
@@ -884,7 +884,7 @@ fun AppRoot(vm: BrowserViewModel) {
             Key.Spacebar -> vm.toggleQuickLook()
             Key.Backspace, Key.Back -> vm.back()
             Key.Forward -> vm.forward()
-            Key.Escape -> if (st.compactSidebarOpen) vm.setCompactSidebarOpen(false) else if (tab.selection.isNotEmpty()) vm.clearSelection() else if (tab.query.isNotEmpty()) vm.setQuery("") else return false
+            Key.Escape -> if (st.compactSidebarOpen) vm.setCompactSidebarOpen(false) else if (tab.selectedEntries(st.showHidden).isNotEmpty()) vm.clearSelection() else if (tab.query.isNotEmpty()) vm.setQuery("") else return false
             Key.DirectionDown -> vm.moveFocus(cols, shift)
             Key.DirectionUp -> vm.moveFocus(-cols, shift)
             Key.DirectionRight -> if (columns) vm.columnEnter() else if (cols > 1) vm.moveFocus(1, shift) else return false
@@ -1190,7 +1190,14 @@ private fun PickerBanner(vm: BrowserViewModel, s: AppState) {
             val buttons: @Composable () -> Unit = {
                 when (req.mode) {
                     com.droid.wayfinder.data.PickerMode.OpenFile -> {
-                        val pickable = remember(s.active.selection, s.active.entries) { vm.pickableSelection() }
+                        val pickable = remember(
+                            s.active.selection,
+                            s.active.entries,
+                            s.active.searchResults,
+                            s.active.recentsFilter,
+                            s.active.recentsNowMs,
+                            s.showHidden,
+                        ) { vm.pickableSelection() }
                         OutlinedButton({ vm.cancelPick() }, modifier = btnMod) { Text("Cancel", maxLines = 1, softWrap = false) }
                         Button({ vm.pickSelection() }, modifier = btnMod, enabled = pickable.isNotEmpty()) {
                             Text(if (pickable.size > 1) "Select ${pickable.size} Files" else "Select File", maxLines = 1, softWrap = false)

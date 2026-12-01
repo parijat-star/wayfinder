@@ -118,6 +118,7 @@ import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
 import com.droid.wayfinder.data.ColorTag
 import com.droid.wayfinder.data.FsPath
+import com.droid.wayfinder.data.RecentsFilter
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.ViewMode
 import com.droid.wayfinder.data.fuzzyScore
@@ -274,6 +275,29 @@ fun paletteCommands(
         add(c(vm.str(R.string.palette_locate_folder), vm.str(R.string.palette_locate_folder_desc), "Alt+Shift+L", Icons.Outlined.MyLocation) { vm.locateInTree() })
         add(c(vm.str(R.string.palette_collapse_tree), vm.str(R.string.palette_collapse_tree_desc), null, Icons.Outlined.UnfoldLess) { vm.collapseTree() })
         add(c(vm.str(R.string.nav_recents), vm.str(R.string.palette_recents_desc), null, Icons.Outlined.History) { vm.navigate(FsPath.RECENTS_ROOT) })
+        if (tab.path == FsPath.RECENTS_ROOT) {
+            RecentsFilter.CATEGORIES.forEach { cat ->
+                val catLabel = vm.str(cat.labelRes())
+                add(
+                    c(
+                        vm.str(R.string.palette_filter_recents, catLabel),
+                        vm.str(R.string.palette_filter_recents_desc, catLabel),
+                        null,
+                        Icons.Outlined.History,
+                    ) { vm.setRecentsFilter(tab.recentsFilter.copy(category = cat), tab.id) },
+                )
+            }
+            if (!tab.recentsFilter.isDefault) {
+                add(
+                    c(
+                        vm.str(R.string.palette_clear_recents_filters),
+                        vm.str(R.string.palette_clear_recents_filters_desc),
+                        null,
+                        Icons.Outlined.Refresh,
+                    ) { vm.setRecentsFilter(RecentsFilter(), tab.id) },
+                )
+            }
+        }
         add(c(vm.str(R.string.nav_starred), vm.str(R.string.palette_starred_desc), null, Icons.Outlined.StarOutline) { vm.navigate(FsPath.STARRED_ROOT) })
         if (vis.phone && s.phoneConnected) {
             add(c(vm.str(R.string.palette_phone_quick_access), vm.str(R.string.palette_phone_quick_access_desc), null, Icons.Outlined.Smartphone) { vm.navigate(FsPath.PHONE_ROOT) })
@@ -281,7 +305,7 @@ fun paletteCommands(
         if (vis.linuxFiles) {
             s.linuxRootPath?.let { linuxPath ->
                 add(c(vm.str(R.string.palette_linux_files), vm.str(R.string.palette_linux_files_desc), null, Icons.Outlined.Dns) { vm.navigate(linuxPath) })
-                if (tab.selection.isNotEmpty() && tab.path != linuxPath) {
+                if (tab.selectedEntries(s.showHidden).isNotEmpty() && tab.path != linuxPath) {
                     add(c(vm.str(R.string.action_copy_to_linux_files), vm.str(R.string.palette_copy_linux_desc), null, Icons.AutoMirrored.Outlined.DriveFileMove) { vm.shareWithLinux() })
                 }
             }
@@ -378,6 +402,7 @@ fun CommandPalette(
         s.activeId,
         s.active.path,
         s.active.entries,
+        s.active.recentsFilter,
         s.active.selection,
         s.active.viewMode,
         s.active.sortKey,

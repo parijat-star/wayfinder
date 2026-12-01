@@ -122,12 +122,14 @@ fun ConnectOneDriveDialog(
                     FilterChip(
                         selected = mode == 0,
                         onClick = { if (!s.oneDriveSigningIn) mode = 0 },
+                        elevation = null,
                         leadingIcon = { Icon(Icons.Outlined.Web, null, Modifier.size(16.dp)) },
                         label = { Text(stringResource(R.string.onedrive_tab_browser)) },
                     )
                     FilterChip(
                         selected = mode == 1,
                         onClick = { if (!s.oneDriveSigningIn) mode = 1 },
+                        elevation = null,
                         leadingIcon = { Icon(Icons.Outlined.QrCode2, null, Modifier.size(16.dp)) },
                         label = { Text(stringResource(R.string.onedrive_tab_device_code)) },
                     )

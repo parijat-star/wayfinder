@@ -110,8 +110,9 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                 }
             when (sel.size) {
                 0 -> {
+                    val itemCount = if (tab.path == FsPath.RECENTS_ROOT) tab.visible(s.showHidden).size else tab.entries.size
                     Preview(null, FsPath.name(tab.path).ifEmpty { "/" }, "Folder")
-                    Fact("Items", tab.entries.size.toString())
+                    Fact("Items", itemCount.toString())
                     Fact("Location", s.titleOf(tab.path))
                 }
                 1 -> {
