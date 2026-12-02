@@ -647,7 +647,12 @@ internal fun AudioPlayerPreview(vm: BrowserViewModel, e: FileEntry, uri: Uri) {
                         .focusRequester(lastBodyReq)
                         .focusRing(RoundedCornerShape(20.dp)),
                 ) {
-                    Text(stringResource(R.string.action_open_external_player), maxLines = 1, softWrap = false)
+                    Text(
+                        stringResource(R.string.action_open_external_player),
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
                 }
             } else {
                 Column(
@@ -699,7 +704,12 @@ private fun MediaErrorFallback(
                 .focusRequester(lastFocusRequester)
                 .focusRing(RoundedCornerShape(20.dp)),
         ) {
-            Text(stringResource(R.string.action_open_external_player), maxLines = 1, softWrap = false)
+            Text(
+                stringResource(R.string.action_open_external_player),
+                maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

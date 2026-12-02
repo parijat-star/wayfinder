@@ -673,7 +673,7 @@ internal fun buildOutboundDragClipData(ctx: Context, paths: List<String>): Pair<
         }
     }
 
-    val label = if (paths.size == 1) FsPath.name(paths[0]).ifEmpty { "File" } else "${paths.size} items"
+    val label = if (paths.size == 1) FsPath.name(paths[0]).ifEmpty { ctx.getString(com.droid.wayfinder.R.string.file_kind_other) } else ctx.icuString(com.droid.wayfinder.R.string.item_count_plural, paths.size)
     if (uriItems.isEmpty()) {
         return ClipData.newPlainText(label, label) to false
     }
@@ -738,9 +738,9 @@ internal class WayfinderDragShadowBuilder(
 ) : View.DragShadowBuilder() {
     private val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
     private val title: String = when {
-        paths.isEmpty() -> "File"
+        paths.isEmpty() -> context.getString(com.droid.wayfinder.R.string.file_kind_other)
         paths.size == 1 -> FsPath.name(paths[0]).ifEmpty { paths[0] }.let { if (it.length > 28) it.take(25) + "…" else it }
-        else -> "${FsPath.name(paths[0]).take(20)} + ${paths.size - 1} more"
+        else -> context.icuString(com.droid.wayfinder.R.string.drag_more_items_plural, paths.size - 1, FsPath.name(paths[0]).take(20))
     }
     private val countBadge: String? = paths.size.takeIf { it > 1 }?.toString()
 

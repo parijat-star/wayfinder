@@ -52,6 +52,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.DropboxAuthManager
@@ -100,7 +102,7 @@ fun ConnectDropboxDialog(
                     ) {
                         Text(
                             text = if (reauthAcc != null) {
-                                "Sign in to ${reauthAcc.email}"
+                                stringResource(R.string.cloud_sign_in_to_email, reauthAcc.email)
                             } else {
                                 stringResource(R.string.dropbox_dialog_title)
                             },
@@ -161,9 +163,9 @@ fun ConnectDropboxDialog(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = if (mode == 0) {
-                                    "Signs in directly with Dropbox via OAuth 2.0 + PKCE in your browser and returns via ${DropboxAuthManager.REDIRECT_URI}. Refresh tokens are encrypted in Android hardware Keystore."
+                                    stringResource(R.string.dropbox_mode_browser_desc, DropboxAuthManager.REDIRECT_URI)
                                 } else {
-                                    "Opens Dropbox's no-redirect authorization page so you can approve on this device or another phone/laptop and paste the displayed code — no Redirect URI setup required."
+                                    stringResource(R.string.dropbox_mode_code_desc)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant,
@@ -197,7 +199,7 @@ fun ConnectDropboxDialog(
                             tint = cs.onSurfaceVariant,
                         )
                         Text(
-                            text = "Advanced: Custom Dropbox App Key",
+                            text = stringResource(R.string.dropbox_advanced_app_key),
                             style = MaterialTheme.typography.labelMedium,
                             color = cs.onSurfaceVariant,
                             modifier = Modifier.padding(start = 4.dp),
@@ -216,17 +218,16 @@ fun ConnectDropboxDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "1-time Dropbox App Key setup (free, 2 min)",
+                                text = stringResource(R.string.dropbox_setup_guide_title),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = cs.onSurface,
                             )
                             Text(
-                                text = "1. Open Dropbox App Console → Create app → Scoped access → Full Dropbox.\n" +
-                                    "2. Under Permissions, enable files.metadata.read, files.content.read, files.content.write, and account_info.read (click Submit).\n" +
-                                    "3. Under Settings → Redirect URIs, add ${DropboxAuthManager.REDIRECT_URI} (optional if using Paste Code mode), then paste your App key below.",
+                                text = stringResource(R.string.dropbox_setup_guide_steps, DropboxAuthManager.REDIRECT_URI),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant,
                             )
+                            val redirectUriLabel = stringResource(R.string.copy_label_redirect_uri)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -235,13 +236,13 @@ fun ConnectDropboxDialog(
                                     onClick = { vm.openExternalUrl(DropboxAuthManager.APP_CONSOLE_URL) },
                                 ) {
                                     Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
-                                    Text("Open App Console", Modifier.padding(start = 6.dp))
+                                    Text(stringResource(R.string.dropbox_open_app_console), Modifier.padding(start = 6.dp))
                                 }
                                 OutlinedButton(
-                                    onClick = { vm.copyValue(DropboxAuthManager.REDIRECT_URI, "Redirect URI") },
+                                    onClick = { vm.copyValue(DropboxAuthManager.REDIRECT_URI, redirectUriLabel) },
                                 ) {
                                     Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
-                                    Text("Copy Redirect URI", Modifier.padding(start = 6.dp))
+                                    Text(stringResource(R.string.dropbox_copy_redirect_uri), Modifier.padding(start = 6.dp))
                                 }
                             }
                         }
@@ -256,7 +257,7 @@ fun ConnectDropboxDialog(
                         label = { Text(stringResource(R.string.dropbox_app_key_label)) },
                         placeholder = { Text("a1b2c3d4e5f6g7h") },
                         supportingText = if (appKey.isNotBlank() && !validAppKey) {
-                            { Text("Must be an 8–64 character alphanumeric Dropbox App key") }
+                            { Text(stringResource(R.string.dropbox_app_key_invalid)) }
                         } else {
                             null
                         },
@@ -272,7 +273,7 @@ fun ConnectDropboxDialog(
                     enabled = !s.dropboxSigningIn,
                     singleLine = true,
                     label = { Text(stringResource(R.string.dropbox_label_optional)) },
-                    placeholder = { Text("Dropbox · Personal") },
+                    placeholder = { Text(stringResource(R.string.dropbox_alias_placeholder)) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .onFocusChanged { vm.setTextFocus(it.isFocused) },
@@ -289,10 +290,11 @@ fun ConnectDropboxDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "Approve access in your browser, then paste the authorization code shown by Dropbox:",
+                                text = stringResource(R.string.dropbox_code_paste_prompt),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant,
                             )
+                            val signInUrlLabel = stringResource(R.string.copy_label_sign_in_url)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -302,14 +304,14 @@ fun ConnectDropboxDialog(
                                     enabled = !s.dropboxSigningIn,
                                 ) {
                                     Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
-                                    Text("Reopen Sign-In Page", Modifier.padding(start = 6.dp))
+                                    Text(stringResource(R.string.dropbox_reopen_sign_in_page), Modifier.padding(start = 6.dp))
                                 }
                                 OutlinedButton(
-                                    onClick = { vm.copyValue(codeSession.authorizeUrl, "Sign-in URL") },
+                                    onClick = { vm.copyValue(codeSession.authorizeUrl, signInUrlLabel) },
                                     enabled = !s.dropboxSigningIn,
                                 ) {
                                     Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
-                                    Text("Copy Sign-In Link", Modifier.padding(start = 6.dp))
+                                    Text(stringResource(R.string.dropbox_copy_sign_in_link), Modifier.padding(start = 6.dp))
                                 }
                             }
                             OutlinedTextField(
@@ -318,7 +320,7 @@ fun ConnectDropboxDialog(
                                 enabled = !s.dropboxSigningIn,
                                 singleLine = true,
                                 label = { Text(stringResource(R.string.dropbox_auth_code_label)) },
-                                placeholder = { Text("Paste authorization code here") },
+                                placeholder = { Text(stringResource(R.string.dropbox_paste_code_placeholder)) },
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -345,17 +347,13 @@ fun ConnectDropboxDialog(
                             ) {
                                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                                 Text(
-                                    text = if (mode == 0) {
-                                        "Waiting for Dropbox sign-in in your browser…"
-                                    } else {
-                                        "Verifying authorization code with Dropbox…"
-                                    },
+                                    text = stringResource(if (mode == 0) R.string.dropbox_waiting_browser else R.string.dropbox_verifying_code),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSurface,
                                 )
                             }
                             TextButton(onClick = vm::cancelDropboxSignIn) {
-                                Text("Cancel sign-in")
+                                Text(stringResource(R.string.action_cancel_sign_in))
                             }
                         }
                     }
@@ -409,14 +407,15 @@ fun ConnectDropboxDialog(
                         codeSession == null || codeSession.appKey != appKey.trim() -> stringResource(R.string.dropbox_action_get_code)
                         else -> stringResource(R.string.dropbox_action_complete_code)
                     },
-                    maxLines = 1,
-                    softWrap = false,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
                 )
             }
         },
         dismissButton = {
             TextButton(onClick = vm::dismissDropboxDialog) {
-                Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false)
+                Text(stringResource(R.string.action_cancel), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         },
     )

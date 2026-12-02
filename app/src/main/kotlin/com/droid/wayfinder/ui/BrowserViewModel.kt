@@ -161,7 +161,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             allowMultiple = handle.get<Any>(EXTRA_PICKER_MULTIPLE) as? Boolean == true,
             mimeTypes = (handle.get<Any>(EXTRA_PICKER_MIME) as? Array<*>)?.filterIsInstance<String>().orEmpty(),
             mode = mode,
-            suggestedName = if (mode == com.droid.wayfinder.data.PickerMode.CreateDocument && suggested.isEmpty()) "Untitled" else suggested,
+            suggestedName = if (mode == com.droid.wayfinder.data.PickerMode.CreateDocument && suggested.isEmpty()) app.getString(com.droid.wayfinder.R.string.untitled_file_default) else suggested,
         )
     } else null
     private val servers = ServerStore(app)
@@ -375,6 +375,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             workProfiles = initialWorkProfiles,
             sidebarVisibility = initialVisibility,
             showSafMountTip = settings.showSafMountTip,
+            localizedVirtualLabels = buildLocalizedVirtualLabels(),
         )
         refreshMounts()
         refreshDirectoryIndex()
@@ -790,12 +791,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val disallowPhysicalMedia = GooglebookEcosystem.isPhysicalMediaMountDisallowed(app)
         val primaryFree = runCatching {
             val stat = android.os.StatFs(primary)
-            val gb = stat.availableBytes / (1024L * 1024 * 1024)
-            "$gb GB free"
+            str(com.droid.wayfinder.R.string.storage_free_format, com.droid.wayfinder.data.formatSize(stat.availableBytes, app.activeLocale()))
         }.getOrNull()
         val vols = sm.storageVolumes
             .filter { it.state == Environment.MEDIA_MOUNTED && it.directory != null && (!disallowPhysicalMedia || it.isPrimary) }
-            .map { RootVolume(it.directory!!.path, if (it.isPrimary) "Internal storage" else it.getDescription(app), !it.isPrimary, if (it.isPrimary) primaryFree else null) }
+            .map { RootVolume(it.directory!!.path, if (it.isPrimary) str(com.droid.wayfinder.R.string.nav_internal_storage) else it.getDescription(app), !it.isPrimary, if (it.isPrimary) primaryFree else null, isPrimary = it.isPrimary) }
             .toMutableList()
 
         // Also discover any additional mounted storage directories under /storage (SD cards, USB drives, MTP mounts)
@@ -813,10 +813,16 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
         GooglebookEcosystem.discoverLinuxRoot(app, primary, safMounts = safMounts)?.let { linuxRoot ->
             if (vols.none { it.path == linuxRoot.path }) {
-                vols += linuxRoot
+                val locLabel = if (linuxRoot.label.equals("Linux files", ignoreCase = true)) {
+                    str(com.droid.wayfinder.R.string.palette_linux_files)
+                } else linuxRoot.label
+                val locSub = if (linuxRoot.subtitle.equals("Linux development environment", ignoreCase = true)) {
+                    str(com.droid.wayfinder.R.string.settings_linux_default_subtitle)
+                } else linuxRoot.subtitle
+                vols += linuxRoot.copy(label = locLabel, subtitle = locSub)
             }
         }
-        return vols.ifEmpty { listOf(RootVolume(primary, "Internal storage", false, primaryFree)) }
+        return vols.ifEmpty { listOf(RootVolume(primary, str(com.droid.wayfinder.R.string.nav_internal_storage), false, primaryFree, isPrimary = true)) }
             .sortedByDescending { !it.removable }
     }
 
@@ -871,7 +877,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             Mount(sv.rootPath, sv.label, "${sv.protocol.label}${if (sv.user.isNotEmpty() && !sv.guest) " · ${sv.user}" else ""}", sv.key, saf = false)
         } + safMounts
             .filter { m -> (!isPhoneSafMount(m) || m.path == mountedPhonePath) && m.path != linuxPath }
-            .map { m -> Mount(m.path, m.label, "Cloud / storage provider", m.id, saf = true) }
+            .map { m -> Mount(m.path, m.label, str(com.droid.wayfinder.R.string.mount_cloud_provider_subtitle), m.id, saf = true) }
 
     /**
      * Synchronizes any persisted SAF tree URI permissions held by the app into [safMounts]
@@ -978,7 +984,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             }
         }
         val mountPaths = mounts.mapTo(HashSet()) { it.path }
-        return mounts + map.values.filter { it.path !in mountPaths }.sortedWith { a, b -> naturalCompare(a.name, b.name) }
+        val loc = app.activeLocale()
+        return mounts + map.values.filter { it.path !in mountPaths }.sortedWith { a, b -> naturalCompare(a.name, b.name, loc) }
     }
 
     private fun updateTab(id: Long, f: (TabState) -> TabState) =
@@ -998,6 +1005,43 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     internal fun str(@androidx.annotation.StringRes id: Int, vararg args: Any): String =
         if (args.isEmpty()) app.getString(id) else app.getString(id, *args)
     internal fun icuStr(@androidx.annotation.StringRes id: Int, vararg args: Any): String = app.icuString(id, *args)
+
+    private var lastLocaleTag: String? = app.activeLocale().toLanguageTag()
+
+    private fun buildLocalizedVirtualLabels(): Map<String, String> = buildMap {
+        put(FsPath.RECENTS_ROOT, str(com.droid.wayfinder.R.string.nav_recents))
+        put(FsPath.STARRED_ROOT, str(com.droid.wayfinder.R.string.nav_starred))
+        put(FsPath.TRASH_ROOT, str(com.droid.wayfinder.R.string.nav_trash))
+        put(FsPath.SMB_ROOT, str(com.droid.wayfinder.R.string.palette_network))
+        put(FsPath.PHONE_ROOT, str(com.droid.wayfinder.R.string.settings_phone_title))
+        put("__linux__", str(com.droid.wayfinder.R.string.palette_linux_files))
+        ColorTag.entries.forEach { tag -> put(FsPath.tagPath(tag), str(tag.labelRes())) }
+    }
+
+    /** Refreshes cached localized labels, dynamic shortcuts, and autocomplete seeds after a live locale change. */
+    fun onLocaleChanged(localeTag: String) {
+        if (localeTag.isBlank()) return
+        if (localeTag == lastLocaleTag && _state.value.localizedVirtualLabels.isNotEmpty()) return
+        lastLocaleTag = localeTag
+        viewModelScope.launch {
+            val newRoots = withContext(Dispatchers.IO) { loadRoots() }
+            val newWorkProfiles = withContext(Dispatchers.IO) { GooglebookEcosystem.discoverWorkProfiles(app) }
+            val vLabels = buildLocalizedVirtualLabels()
+            _state.update { s ->
+                val newMounts = computeMounts(s.savedServers, s.pairedPhone?.takeIf { it.isMounted }?.path, s.linuxRootPath)
+                val newNetwork = networkEntries(s.savedServers, newMounts)
+                val updated = s.copy(
+                    roots = newRoots,
+                    mounts = newMounts,
+                    network = newNetwork,
+                    workProfiles = newWorkProfiles,
+                    localizedVirtualLabels = vLabels,
+                )
+                updated.copy(directoryIndex = updated.directoryIndex.withEntries(seedKnownDirectories(updated)))
+            }
+            syncAppShortcuts()
+        }
+    }
 
     internal fun promoteToPrimaryWindow() {
         if (picker != null) return
@@ -1084,10 +1128,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             } catch (e: CancellationException) {
                 throw e
             } catch (e: RemoteAuthException) {
-                updateTab(id) { if (it.path == path) it.copy(loading = false, entries = emptyList(), error = TabError(e.message ?: "Sign in required", e.host)) else it }
+                updateTab(id) { if (it.path == path) it.copy(loading = false, entries = emptyList(), error = TabError(e.message ?: str(com.droid.wayfinder.R.string.error_sign_in_required), e.host)) else it }
                 if (tab.id == id) promptAuth(e.host)
             } catch (e: Exception) {
-                updateTab(id) { if (it.path == path) it.copy(loading = false, entries = emptyList(), error = TabError(e.message ?: "Couldn't open this folder")) else it }
+                updateTab(id) { if (it.path == path) it.copy(loading = false, entries = emptyList(), error = TabError(e.message ?: str(com.droid.wayfinder.R.string.error_cannot_open_folder))) else it }
             }
         }
     }
@@ -1257,7 +1301,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                updateTab(id) { if (it.path == FsPath.RECENTS_ROOT) it.copy(loading = false, error = TabError(e.message ?: "Couldn't open Recents")) else it }
+                updateTab(id) { if (it.path == FsPath.RECENTS_ROOT) it.copy(loading = false, error = TabError(e.message ?: str(com.droid.wayfinder.R.string.error_cannot_open_recents))) else it }
             }
         }
     }
@@ -1354,7 +1398,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 return
             } catch (_: Exception) {}
         }
-        toast("Unable to open settings")
+        toast(str(com.droid.wayfinder.R.string.toast_unable_open_settings))
     }
 
     /** Recently modified files across all storage roots (hybrid MediaStore + pruned scan, cached for a short while). */
@@ -1960,9 +2004,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val other = _state.value.otherPane ?: return
         val dest = other.path
         val sources = selectionPaths().filter { !FsPath.isVirtual(it) }
-        if (sources.isEmpty()) { toast("Select items to ${if (move) "move" else "copy"}"); return }
-        if (FsPath.isReadOnly(dest) || trash.isInTrash(dest) || dest == tab.path) { toast("Can't ${if (move) "move" else "copy"} there"); return }
-        if (move && sources.any { trash.isInTrash(it) }) { toast("Can't move items out of Trash"); return }
+        if (sources.isEmpty()) { toast(str(if (move) com.droid.wayfinder.R.string.toast_select_items_move else com.droid.wayfinder.R.string.toast_select_items_copy)); return }
+        if (FsPath.isReadOnly(dest) || trash.isInTrash(dest) || dest == tab.path) { toast(str(if (move) com.droid.wayfinder.R.string.toast_cannot_move_there else com.droid.wayfinder.R.string.toast_cannot_copy_there)); return }
+        if (move && sources.any { trash.isInTrash(it) }) { toast(str(com.droid.wayfinder.R.string.toast_cannot_move_out_of_trash)); return }
         transferWithPrompt(sources, dest, move && sources.none { FsPath.isZip(it) })
     }
 
@@ -1971,7 +2015,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun navigate(path: String, id: Long = tab.id, select: String? = null) {
         var p = localizeDocPath(FsPath.normalize(path))
         if (FsPath.isLocal(p) && !isStagedViewArchiveZip(p) && isLexicalPrivateLocalPath(FsPath.zipSplit(p)?.first ?: p)) {
-            toast("Can't open this location")
+            toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
             cancelAddressAutocomplete()
             _state.update { it.copy(addressEditing = false, addressTabCompletable = false) }
             return
@@ -1982,7 +2026,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         fileTarget(p)?.let { (folder, file) -> p = folder; sel = file; requestedFile = file }
             ?: archiveTarget(p)?.let { p = it }
         if (FsPath.isLocal(p) && !isStagedViewArchiveZip(p) && isLexicalPrivateLocalPath(FsPath.zipSplit(p)?.first ?: p)) {
-            toast("Can't open this location")
+            toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
             cancelAddressAutocomplete()
             _state.update { it.copy(addressEditing = false, addressTabCompletable = false) }
             return
@@ -2234,7 +2278,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             return
         }
         if (FsPath.isLocalFile(path)) {
-            if (isUnsafeToExpose(path)) { toast("This file can't be opened"); return }
+            if (isUnsafeToExpose(path)) { toast(str(com.droid.wayfinder.R.string.toast_file_cannot_be_opened)); return }
             // APKs always use a read-only WayfinderFileProvider URI rather than MediaStore or
             // persisted ExternalStorageProvider SAF trees so Android's PackageInstaller receives
             // an owned content:// grant with application/vnd.android.package-archive.
@@ -2299,7 +2343,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         var stagedDir: File? = null
         var isEncryptedZipEntry = false
         launchOp(
-            title = if (zip) "Extracting" else if (FsPath.isLocalFile(path)) "Preparing" else "Downloading",
+            title = str(if (zip) com.droid.wayfinder.R.string.op_extracting else if (FsPath.isLocalFile(path)) com.droid.wayfinder.R.string.op_preparing else com.droid.wayfinder.R.string.op_downloading),
             work = { report ->
                 if (zip) {
                     isEncryptedZipEntry = repo.zip.hasEncryptedEntry(path)
@@ -2666,8 +2710,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         SidebarModule.OneDrive -> str(com.droid.wayfinder.R.string.onedrive_section)
         SidebarModule.Dropbox -> str(com.droid.wayfinder.R.string.dropbox_section)
         SidebarModule.NetworkAndCloud -> str(com.droid.wayfinder.R.string.network_and_cloud_section)
-        SidebarModule.Phone -> "Phone"
-        SidebarModule.LinuxFiles -> "Linux files"
+        SidebarModule.Phone -> str(com.droid.wayfinder.R.string.settings_phone_title)
+        SidebarModule.LinuxFiles -> str(com.droid.wayfinder.R.string.palette_linux_files)
         SidebarModule.ColorTags -> str(com.droid.wayfinder.R.string.color_tags_section)
     }
 
@@ -2796,7 +2840,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             } catch (e: Throwable) {
                 clearStagedRemoteZip()
                 dismissDialog()
-                toast(e.message ?: "Couldn't unlock archive")
+                toast(e.message ?: str(com.droid.wayfinder.R.string.toast_cannot_unlock_archive))
             }
         }
     }
@@ -2841,7 +2885,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (_state.value.theme == mode) return
         SharedUi.setTheme(mode)
         toast(
-            msg = str(com.droid.wayfinder.R.string.toast_theme_changed, mode.label),
+            msg = str(com.droid.wayfinder.R.string.toast_theme_changed, str(mode.labelRes())),
             key = "theme",
             durationMs = EPHEMERAL_TOAST_DURATION_MS,
         )
@@ -2852,7 +2896,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val next = ThemeMode.entries[(_state.value.theme.ordinal + 1) % ThemeMode.entries.size]
         SharedUi.setTheme(next)
         toast(
-            msg = str(com.droid.wayfinder.R.string.toast_theme_changed, next.label),
+            msg = str(com.droid.wayfinder.R.string.toast_theme_changed, str(next.labelRes())),
             key = "theme",
             durationMs = EPHEMERAL_TOAST_DURATION_MS,
         )
@@ -3198,7 +3242,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                         accessDenied = true
                         throw java.io.IOException("Access denied")
                     }
-                    repo.list(path).filter { it.isDir && !it.isLink }.sortedWith { a, b -> naturalCompare(a.name, b.name) }
+                    val loc = app.activeLocale()
+                    repo.list(path).filter { it.isDir && !it.isLink }.sortedWith { a, b -> naturalCompare(a.name, b.name, loc) }
                 }
                 _state.update {
                     val knownRoots = allKnownRootPaths(it)
@@ -3282,7 +3327,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun pin(path: String) {
         val cur = currentPins()
         if (path in cur || FsPath.isVirtual(path) || trash.isInTrash(path)) return
-        if (FsPath.isZip(path)) { toast("Folders inside archives can't be pinned"); return }
+        if (FsPath.isZip(path)) { toast(str(com.droid.wayfinder.R.string.toast_archive_folders_cannot_be_pinned)); return }
         setPins(cur + path)
         toast(str(com.droid.wayfinder.R.string.toast_pinned_single, FsPath.name(path)))
     }
@@ -3291,7 +3336,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val cur = currentPins()
         if (path !in cur) return
         setPins(cur - path)
-        toast("Unpinned ${FsPath.name(path)}")
+        toast(str(com.droid.wayfinder.R.string.toast_unpinned_single, FsPath.name(path)))
     }
 
     /** Opens a pinned folder or file from the sidebar (navigates into folders/archives, opens and reveals regular files). */
@@ -3426,7 +3471,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 },
             )
             currentCoroutineContext().ensureActive()
-            val key = java.util.Locale.getDefault() to specs
+            val key = app.activeLocale() to specs
             val changed = lastPublishedShortcuts != key
             if (com.droid.wayfinder.AppShortcutSync.publish(app, specs, updateDynamic = changed)) {
                 lastPublishedShortcuts = key
@@ -3448,17 +3493,17 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             try {
                 val result = withContext(Dispatchers.IO) {
                     com.droid.wayfinder.data.CacheJanitor.pruneIfDue(app.cacheDir)
-                    work { p -> _state.update { s -> s.copy(ops = s.ops.map { if (it.id == id) it.copy(progress = p) else it }) } }
+                    work { p -> _state.update { s -> s.copy(ops = s.ops.map { if (it.id == id) it.copy(progress = p.copy(title = title)) else it }) } }
                 }
                 after(result)
             } catch (e: CancellationException) {
-                toast("Cancelled")
+                toast(str(com.droid.wayfinder.R.string.toast_cancelled))
             } catch (e: ZipPasswordRequiredException) {
                 if (e.wrongPassword) repo.zip.clearPassword(e.archivePath, e.targetInnerPath)
                 if (onPasswordRequired != null) onPasswordRequired(e)
-                else toast(e.message ?: "$title failed")
+                else toast(e.message ?: str(com.droid.wayfinder.R.string.toast_op_failed, title))
             } catch (e: Throwable) {
-                toast(e.message ?: "$title failed")
+                toast(e.message ?: str(com.droid.wayfinder.R.string.toast_op_failed, title))
             } finally {
                 opJobs.remove(id)
                 _state.update { s -> s.copy(ops = s.ops.filter { it.id != id }) }
@@ -3504,7 +3549,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             val markable = paths.filter { !FsPath.isVirtual(it) && !trash.isInTrash(it) }
             if (markable.isEmpty()) return
             SharedUi.updateMarks { m -> m.copy(tags = m.tags + markable.associateWith { p -> m.tagsOf(p) + t }) }
-            toast(str(com.droid.wayfinder.R.string.toast_tagged_color, t.label)); return
+            toast(str(com.droid.wayfinder.R.string.toast_tagged_color, str(t.labelRes()))); return
         }
         if (targetDir == FsPath.TRASH_ROOT) {
             val local = paths.filter { !FsPath.isRemote(it) && !trash.isInTrash(it) }
@@ -3639,7 +3684,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (trash.isInTrash(path) || FsPath.isReadOnly(path)) return
         val name = newName.trim()
         if (name.isEmpty() || name == FsPath.name(path)) return
-        FsPath.nameError(name)?.let { toast(it); return }
+        FsPath.nameError(name)?.let { toast(localizedNameError(app.resources, it)); return }
         launchOp(str(com.droid.wayfinder.R.string.op_renaming), { _ -> repo.fs(path).rename(path, name) }) { to ->
             record(Undo.Renames(listOf(path to to)))
             remapMarks(listOf(path to to))
@@ -3706,14 +3751,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val paths = selectionPaths().filter { !FsPath.isReadOnly(it) && !trash.isInTrash(it) }
         val t = tab
         if (paths.isEmpty() || FsPath.isReadOnly(t.path) || trash.isInTrash(t.path)) return
-        launchOp("Duplicating", { report -> ops.duplicate(paths, report) }) { out ->
+        launchOp(str(com.droid.wayfinder.R.string.op_duplicating), { report -> ops.duplicate(paths, report) }) { out ->
             record(Undo.Created(out))
             updateTab(t.id) { it.copy(selection = out.toSet(), focused = out.lastOrNull(), anchor = out.firstOrNull()) }
         }
     }
 
     fun requestNewItem(folder: Boolean) {
-        if (FsPath.isReadOnly(tab.path) || trash.isInTrash(tab.path)) { if (FsPath.isZip(tab.path)) toast("Archives are read-only"); return }
+        if (FsPath.isReadOnly(tab.path) || trash.isInTrash(tab.path)) { if (FsPath.isZip(tab.path)) toast(str(com.droid.wayfinder.R.string.toast_archives_read_only)); return }
         showDialog(Dialog.NewItem(folder))
     }
 
@@ -3722,10 +3767,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val n = name.trim()
         if (n.isEmpty()) return
         // Typed names must stay inside the current folder ("../x", "a/b", NUL, ...).
-        FsPath.nameError(n)?.let { toast(it); return }
+        FsPath.nameError(n)?.let { toast(localizedNameError(app.resources, it)); return }
         val dir = tab.path
         if (FsPath.isReadOnly(dir) || trash.isInTrash(dir)) return
-        launchOp("Creating", { _ ->
+        launchOp(str(com.droid.wayfinder.R.string.op_creating), { _ ->
             val target = FsPath.child(dir, n)
             if (repo.fs(dir).exists(target)) throw java.io.IOException("\"$n\" already exists")
             if (folder) repo.fs(dir).mkdir(target) else repo.fs(dir).createFile(target)
@@ -3752,7 +3797,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun requestCompress() {
         val paths = selectionPaths()
         if (paths.isEmpty() || FsPath.isReadOnly(tab.path) || trash.isInTrash(tab.path) || paths.any { trash.isInTrash(it) }) return
-        val suggested = if (paths.size == 1) FsPath.name(paths[0]).substringBeforeLast('.', FsPath.name(paths[0])) else FsPath.name(tab.path).ifEmpty { "Archive" }
+        val suggested = if (paths.size == 1) FsPath.name(paths[0]).substringBeforeLast('.', FsPath.name(paths[0])) else FsPath.name(tab.path).ifEmpty { str(com.droid.wayfinder.R.string.file_kind_archive) }
         showDialog(Dialog.Compress(paths, suggested))
     }
 
@@ -3761,8 +3806,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val dir = tab.path
         if (FsPath.isReadOnly(dir) || trash.isInTrash(dir) || sources.any { trash.isInTrash(it) }) return
         val wanted = name.trim().removeSuffix(".zip") + ".zip"
-        FsPath.nameError(wanted)?.let { toast(it); return }
-        launchOp("Compressing", { report ->
+        FsPath.nameError(wanted)?.let { toast(localizedNameError(app.resources, it)); return }
+        launchOp(str(com.droid.wayfinder.R.string.op_compressing), { report ->
             val fileName = ops.uniqueName(dir, wanted)
             ops.compress(sources, FsPath.child(dir, fileName), options, report)
         }) { zip ->
@@ -3794,7 +3839,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         var idx = 0
         val newlyDone = ArrayList<String>()
         launchOp(
-            title = "Extracting",
+            title = str(com.droid.wayfinder.R.string.op_extracting),
             work = { report ->
                 while (idx < remaining.size) {
                     val item = remaining[idx]
@@ -3863,8 +3908,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     fun share() {
         val files = tab.selectedEntries(hidden).filter { !it.isDir && FsPath.isLocalFile(it.path) }.map { it.path }
-        if (files.isEmpty()) { toast("Select local files to share"); return }
-        if (files.any { isUnsafeToExpose(it) }) { toast("This file can't be shared"); return }
+        if (files.isEmpty()) { toast(str(com.droid.wayfinder.R.string.toast_select_local_files_share)); return }
+        if (files.any { isUnsafeToExpose(it) }) { toast(str(com.droid.wayfinder.R.string.toast_file_cannot_be_shared)); return }
         if (!com.droid.wayfinder.data.LocalUriResolver.anyMayResolveExternalLocalUri(app, files)) {
             val (direct, needsStaging) = files.partition { isDirectlyServableByFileProvider(it) }
             if (needsStaging.isEmpty()) {
@@ -3906,7 +3951,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val base = File(app.cacheDir, "remote-open")
         val now = System.currentTimeMillis()
         val dir = File(base, "share-$now").apply { mkdirs() }
-        launchOp("Preparing share", { report ->
+        launchOp(str(com.droid.wayfinder.R.string.op_preparing_share), { report ->
             ops.transfer(needsStaging, dir.path, move = false, conflict = Conflict.KeepBoth, onProgress = report).map { it.target }
         }) { staged -> emit(UiEvent.Share(direct + staged, preferredUris)) }
     }
@@ -3939,7 +3984,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     fun copyPathToClipboard() {
         val p = selectionPaths().ifEmpty { listOf(tab.path) }
-        emit(UiEvent.CopyText(p.joinToString("\n")))
+        emit(UiEvent.CopyText(p.joinToString("\n"), str(com.droid.wayfinder.R.string.copy_label_path)))
     }
 
     fun showProperties() {
@@ -4035,21 +4080,21 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                         }
                     }
                 }
-                patch { it.copy(hashProgress = "Computing SHA-256 & CRC32…") }
+                patch { it.copy(hashProgress = str(com.droid.wayfinder.R.string.quicklook_computing_hashes)) }
                 hashJob?.cancel()
                 hashJob = viewModelScope.launch {
                     try {
                         val sums = withContext(Dispatchers.IO) {
                             FileInfo.checksums(repo.fs(single.path).openInput(single.path)) { done ->
-                                val pct = if (single.size > 0) " ${(done * 100 / single.size).coerceIn(0, 100)}%" else ""
-                                patch { it.copy(hashProgress = "Computing SHA-256 & CRC32…$pct") }
+                                val progress = if (single.size > 0) str(com.droid.wayfinder.R.string.quicklook_computing_hashes_pct, (done * 100 / single.size).coerceIn(0, 100).toInt()) else str(com.droid.wayfinder.R.string.quicklook_computing_hashes)
+                                patch { it.copy(hashProgress = progress) }
                             }
                         }
                         patch { it.copy(checksums = sums, hashProgress = null) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        patch { it.copy(hashProgress = "Couldn't read file: ${e.message}") }
+                        patch { it.copy(hashProgress = str(com.droid.wayfinder.R.string.quicklook_cant_read_file, e.message.orEmpty())) }
                     }
                 }
             }
@@ -4150,7 +4195,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                         }
                     }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
                     val name = FileInfo.sanitizeFileName(raw, "Imported file ${i + 1}")
-                    report(Progress("Importing", doneItems = i, totalItems = uris.size, current = name))
+                    report(Progress(str(com.droid.wayfinder.R.string.op_importing), doneItems = i, totalItems = uris.size, current = name))
                     val target = FsPath.child(destDir, ops.uniqueName(destDir, name))
                     val input = cr.openInputStream(uri) ?: throw java.io.IOException("Can't read $name")
                     input.use { inp ->
@@ -4184,7 +4229,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 listOfNotNull(_state.value.active, _state.value.otherPane).firstOrNull { it.path == destDir || it.path == dest }?.let { t ->
                     updateTab(t.id) { it.copy(selection = out.toSet()) }
                 }
-                toast(if (out.size == 1) "Copied \"${FsPath.name(out[0])}\" here" else "Copied ${out.size} items here")
+                toast(if (out.size == 1) str(com.droid.wayfinder.R.string.toast_copied_single_here, FsPath.name(out[0])) else icuStr(com.droid.wayfinder.R.string.toast_copied_many_here_plural, out.size))
             }
         }
     }
@@ -4205,8 +4250,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         syncUndo()
     }
 
-    fun undo() = replay(undoStack, redoStack, "Undoing")
-    fun redo() = replay(redoStack, undoStack, "Redoing")
+    fun undo() = replay(undoStack, redoStack, str(com.droid.wayfinder.R.string.op_undoing))
+    fun redo() = replay(redoStack, undoStack, str(com.droid.wayfinder.R.string.op_redoing))
 
     private fun replay(from: ArrayDeque<Undo>, to: ArrayDeque<Undo>, title: String) {
         val u = from.removeLastOrNull() ?: return
@@ -4274,7 +4319,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     /** "Test connection": signs in on a throw-away connection and lists the location; returns the latency in ms. */
     suspend fun testConnection(cfg: ConnectConfig): Result<Long> = withContext(Dispatchers.IO) {
         val addr = cfg.address
-        if (!RemoteUri.isValidHost(addr.host)) return@withContext Result.failure(java.io.IOException("Enter a valid server address"))
+        if (!RemoteUri.isValidHost(addr.host)) return@withContext Result.failure(java.io.IOException(str(com.droid.wayfinder.R.string.error_enter_valid_server)))
         val cred = effectiveCred(cfg)
         val creds = CredentialProvider { cred }
         val fs: RemoteFileSystem = when {
@@ -4289,7 +4334,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         } catch (e: CancellationException) {
             throw e
         } catch (e: RemoteAuthException) {
-            Result.failure(java.io.IOException(if (cred.user.isBlank()) "The server requires a user name and password" else "Sign-in failed: check the user name and password"))
+            Result.failure(java.io.IOException(str(if (cred.user.isBlank()) com.droid.wayfinder.R.string.error_server_needs_credentials else com.droid.wayfinder.R.string.error_sign_in_failed_creds)))
         } catch (e: Exception) {
             Result.failure(e)
         } finally {
@@ -4329,7 +4374,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (FsPath.isDoc(t) || FsPath.isPhone(t) || FsPath.isOneDrive(t) || FsPath.isDropbox(t)) {
             val resolved = resolveAddress(t, _state.value, allowPrimaryRelativeFallback = false) ?: return false
             if (!DirectoryIndex.isAllowedForPicker(resolved, pickerMode)) {
-                toast("Can't open this location")
+                toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
                 setAddressEditing(false)
                 return false
             }
@@ -4346,7 +4391,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             }
             val norm = "saf://${segs.joinToString("/")}"
             if (!DirectoryIndex.isAllowedForPicker(norm, pickerMode)) {
-                toast("Can't open this location")
+                toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
                 setAddressEditing(false)
                 return false
             }
@@ -4356,7 +4401,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val a = RemoteUri.parse(t) ?: return false
         if (a.host == "." || a.host == "..") return false
         if (!DirectoryIndex.isAllowedForPicker(a.rootPath, pickerMode)) {
-            toast("Can't open this location")
+            toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
             setAddressEditing(false)
             return false
         }
@@ -4402,16 +4447,16 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val knownRoots = allKnownRootPaths(s)
         val pickerMode = s.picker?.mode
         return buildList {
-            add(IndexedDirectory(FsPath.RECENTS_ROOT, "Recents", depth = 0, source = DirectorySource.VIRTUAL))
-            add(IndexedDirectory(FsPath.STARRED_ROOT, "Starred", depth = 0, source = DirectorySource.VIRTUAL))
-            add(IndexedDirectory(FsPath.TRASH_ROOT, "Trash", depth = 0, source = DirectorySource.VIRTUAL))
-            add(IndexedDirectory(FsPath.SMB_ROOT, "Network", depth = 0, source = DirectorySource.VIRTUAL))
+            add(IndexedDirectory(FsPath.RECENTS_ROOT, str(com.droid.wayfinder.R.string.nav_recents), depth = 0, source = DirectorySource.VIRTUAL))
+            add(IndexedDirectory(FsPath.STARRED_ROOT, str(com.droid.wayfinder.R.string.nav_starred), depth = 0, source = DirectorySource.VIRTUAL))
+            add(IndexedDirectory(FsPath.TRASH_ROOT, str(com.droid.wayfinder.R.string.nav_trash), depth = 0, source = DirectorySource.VIRTUAL))
+            add(IndexedDirectory(FsPath.SMB_ROOT, str(com.droid.wayfinder.R.string.palette_network), depth = 0, source = DirectorySource.VIRTUAL))
             if (s.phoneConnected || s.pairedPhone != null) {
                 val phonePath = s.pairedPhone?.takeIf { it.isMounted && it.path != FsPath.PHONE_ROOT }?.path ?: FsPath.PHONE_ROOT
-                add(IndexedDirectory(FsPath.normalize(phonePath), s.pairedPhone?.name ?: "Phone", depth = 0, source = DirectorySource.ROOT))
+                add(IndexedDirectory(FsPath.normalize(phonePath), s.pairedPhone?.name ?: str(com.droid.wayfinder.R.string.settings_phone_title), depth = 0, source = DirectorySource.ROOT))
             }
             ColorTag.entries.forEach { tag ->
-                add(IndexedDirectory(FsPath.tagPath(tag), tag.label, depth = 0, source = DirectorySource.VIRTUAL))
+                add(IndexedDirectory(FsPath.tagPath(tag), str(tag.labelRes()), depth = 0, source = DirectorySource.VIRTUAL))
             }
             s.roots.forEach { r ->
                 add(IndexedDirectory(FsPath.normalize(r.path), r.label, depth = 0, source = DirectorySource.ROOT))
@@ -4428,7 +4473,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 add(IndexedDirectory(FsPath.normalize(acc.rootPath), acc.sidebarTitle, depth = 0, source = DirectorySource.ROOT))
             }
             s.linuxRootPath?.let { lp ->
-                add(IndexedDirectory(FsPath.normalize(lp), "Linux files", depth = 0, source = DirectorySource.ROOT))
+                add(IndexedDirectory(FsPath.normalize(lp), str(com.droid.wayfinder.R.string.palette_linux_files), depth = 0, source = DirectorySource.ROOT))
             }
             s.recentFolders.forEach { rf ->
                 val norm = FsPath.normalize(rf)
@@ -4637,7 +4682,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private fun navigateValidatedFromAddress(target: String, rootPathsSnap: List<String>) {
         val pickerMode = _state.value.picker?.mode
         if (!DirectoryIndex.isAllowedForPicker(target, pickerMode)) {
-            toast("Can't open this location")
+            toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
             setAddressEditing(false)
             return
         }
@@ -4647,7 +4692,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
         val localPart = FsPath.normalize(FsPath.zipSplit(target)?.first ?: target)
         if (isLexicalPrivateLocalPath(localPart) || !isWithinKnownRoots(localPart, rootPathsSnap)) {
-            toast("Can't open this location")
+            toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
             setAddressEditing(false)
             return
         }
@@ -4658,7 +4703,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             if (allowed) {
                 navigate(target)
             } else {
-                toast("Can't open this location")
+                toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
                 setAddressEditing(false)
             }
         }
@@ -4772,7 +4817,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 if (chosen != null) {
                     navigate(chosen)
                 } else {
-                    toast("Can't open this location")
+                    toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
                     setAddressEditing(false)
                 }
             }
@@ -4784,7 +4829,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             return
         }
         if (isStrictlyLocalOrRestrictedAddressInput(trimmed, sNow)) {
-            toast("Can't open this location")
+            toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
             setAddressEditing(false)
             return
         }
@@ -4795,7 +4840,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 (FsPath.isLocal(localPart) &&
                     (isLexicalPrivateLocalPath(localPart) || !isWithinKnownRoots(localPart, rootPathsSnap)))
             ) {
-                toast("Can't open this location")
+                toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
                 setAddressEditing(false)
                 return
             }
@@ -4816,7 +4861,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 when (status) {
                     1 -> navigate(relCandidate)
                     -1 -> {
-                        toast("Can't open this location")
+                        toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
                         setAddressEditing(false)
                     }
                     else -> {
@@ -4825,7 +4870,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                                 setAddressEditing(false)
                             }
                         } else {
-                            toast("Can't open this location")
+                            toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
                             setAddressEditing(false)
                         }
                     }
@@ -4851,7 +4896,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     setAddressEditing(false)
                 }
             } else {
-                toast("Can't open this location")
+                toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
                 setAddressEditing(false)
             }
         }
@@ -4966,7 +5011,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun startOneDriveBrowserSignIn(clientId: String, aliasLabel: String) {
         val cid = clientId.trim()
         if (!OneDriveAuthManager.isValidClientId(cid)) {
-            _state.update { it.copy(oneDriveAuthError = "Enter a valid Entra Application (Client) ID UUID") }
+            _state.update { it.copy(oneDriveAuthError = str(com.droid.wayfinder.R.string.error_onedrive_invalid_client_id)) }
             return
         }
         oneDriveStore.defaultClientId = cid
@@ -4995,7 +5040,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 _state.update {
                     it.copy(
                         oneDriveSigningIn = false,
-                        oneDriveAuthError = e.message ?: "Microsoft OneDrive sign-in failed",
+                        oneDriveAuthError = e.message ?: str(com.droid.wayfinder.R.string.error_onedrive_sign_in_failed),
                     )
                 }
             }
@@ -5005,7 +5050,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun startOneDriveDeviceCodeSignIn(clientId: String, aliasLabel: String) {
         val cid = clientId.trim()
         if (!OneDriveAuthManager.isValidClientId(cid)) {
-            _state.update { it.copy(oneDriveAuthError = "Enter a valid Entra Application (Client) ID UUID") }
+            _state.update { it.copy(oneDriveAuthError = str(com.droid.wayfinder.R.string.error_onedrive_invalid_client_id)) }
             return
         }
         oneDriveStore.defaultClientId = cid
@@ -5035,7 +5080,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 _state.update {
                     it.copy(
                         oneDriveSigningIn = false,
-                        oneDriveAuthError = e.message ?: "Microsoft OneDrive device code sign-in failed",
+                        oneDriveAuthError = e.message ?: str(com.droid.wayfinder.R.string.error_onedrive_device_code_failed),
                     )
                 }
             }
@@ -5097,7 +5142,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             if (updated != null) {
                 toast("${updated.sidebarTitle}: ${updated.sidebarSubtitle}")
             } else {
-                toast("Couldn't refresh OneDrive storage quota")
+                toast(str(com.droid.wayfinder.R.string.toast_onedrive_quota_failed))
             }
         }
     }
@@ -5110,7 +5155,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             if (!url.isNullOrBlank()) {
                 emit(UiEvent.OpenExternalUrl(url))
             } else {
-                toast("Couldn't resolve OneDrive web link")
+                toast(str(com.droid.wayfinder.R.string.toast_onedrive_link_failed))
             }
         }
     }
@@ -5165,7 +5210,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun startDropboxBrowserSignIn(appKey: String, aliasLabel: String) {
         val key = appKey.trim()
         if (!DropboxAuthManager.isValidAppKey(key)) {
-            _state.update { it.copy(dropboxAuthError = "Enter a valid Dropbox App Key") }
+            _state.update { it.copy(dropboxAuthError = str(com.droid.wayfinder.R.string.error_dropbox_invalid_app_key)) }
             return
         }
         dropboxStore.defaultAppKey = key
@@ -5194,7 +5239,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 _state.update {
                     it.copy(
                         dropboxSigningIn = false,
-                        dropboxAuthError = e.message ?: "Dropbox sign-in failed",
+                        dropboxAuthError = e.message ?: str(com.droid.wayfinder.R.string.error_dropbox_sign_in_failed),
                     )
                 }
             }
@@ -5204,7 +5249,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun startDropboxCodePasteSession(appKey: String) {
         val key = appKey.trim()
         if (!DropboxAuthManager.isValidAppKey(key)) {
-            _state.update { it.copy(dropboxAuthError = "Enter a valid Dropbox App Key") }
+            _state.update { it.copy(dropboxAuthError = str(com.droid.wayfinder.R.string.error_dropbox_invalid_app_key)) }
             return
         }
         try {
@@ -5219,7 +5264,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             emit(UiEvent.OpenExternalUrl(session.authorizeUrl))
         } catch (e: Exception) {
             _state.update {
-                it.copy(dropboxAuthError = e.message ?: "Couldn't start Dropbox sign-in")
+                it.copy(dropboxAuthError = e.message ?: str(com.droid.wayfinder.R.string.error_dropbox_start_failed))
             }
         }
     }
@@ -5227,12 +5272,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun completeDropboxCodePasteSignIn(pastedCode: String, aliasLabel: String) {
         val session = _state.value.dropboxCodeSession
         if (session == null) {
-            _state.update { it.copy(dropboxAuthError = "Please request a Dropbox sign-in code first") }
+            _state.update { it.copy(dropboxAuthError = str(com.droid.wayfinder.R.string.error_dropbox_request_code_first)) }
             return
         }
         val code = pastedCode.trim()
         if (!DropboxAuthManager.isValidAuthorizationCode(code)) {
-            _state.update { it.copy(dropboxAuthError = "Paste the valid authorization code shown by Dropbox") }
+            _state.update { it.copy(dropboxAuthError = str(com.droid.wayfinder.R.string.error_dropbox_paste_valid_code)) }
             return
         }
         dropboxAuthJob?.cancel()
@@ -5256,7 +5301,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 _state.update {
                     it.copy(
                         dropboxSigningIn = false,
-                        dropboxAuthError = e.message ?: "Dropbox code verification failed",
+                        dropboxAuthError = e.message ?: str(com.droid.wayfinder.R.string.error_dropbox_code_verify_failed),
                     )
                 }
             }
@@ -5316,7 +5361,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             if (updated != null) {
                 toast("${updated.sidebarTitle}: ${updated.sidebarSubtitle}")
             } else {
-                toast("Couldn't refresh Dropbox storage quota")
+                toast(str(com.droid.wayfinder.R.string.toast_dropbox_quota_failed))
             }
         }
     }
@@ -5329,7 +5374,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             if (!url.isNullOrBlank()) {
                 emit(UiEvent.OpenExternalUrl(url))
             } else {
-                toast("Couldn't resolve Dropbox web link")
+                toast(str(com.droid.wayfinder.R.string.toast_dropbox_link_failed))
             }
         }
     }
@@ -5427,7 +5472,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             File(primary, Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }.path
         }
         launchOp(
-            title = "Importing",
+            title = str(com.droid.wayfinder.R.string.op_importing),
             work = { report ->
                 val created = mutableListOf<String>()
                 for ((idx, uri) in uris.withIndex()) {
@@ -5455,7 +5500,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     )
                     val finalName = ops.uniqueName(destDir, baseName)
                     val targetFile = File(destDir, finalName)
-                    report(Progress("Importing", 0L, declaredSize, idx, uris.size, finalName))
+                    val importingTitle = str(com.droid.wayfinder.R.string.op_importing)
+                    report(Progress(importingTitle, 0L, declaredSize, idx, uris.size, finalName))
                     try {
                         val inp = app.contentResolver.openInputStream(uri)
                             ?: throw java.io.IOException("Couldn't read \"$finalName\"")
@@ -5469,7 +5515,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                                     if (n < 0) break
                                     dst.write(buf, 0, n)
                                     copied += n
-                                    report(Progress("Importing", copied, declaredSize, idx, uris.size, finalName))
+                                    report(Progress(importingTitle, copied, declaredSize, idx, uris.size, finalName))
                                 }
                             }
                         }
@@ -5490,7 +5536,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     updateTab(tab.id) {
                         it.copy(selection = imported.toSet(), focused = imported.first())
                     }
-                    toast("Imported ${imported.size} file(s) to ${FsPath.name(destDir)}", undo = true)
+                    toast(icuStr(com.droid.wayfinder.R.string.toast_imported_files_plural, imported.size, FsPath.name(destDir)), undo = true)
                 }
             },
         )
@@ -5541,7 +5587,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             }
         }
         if (!persisted && cr.persistedUriPermissions.none { it.uri == uri }) {
-            toast("Couldn't keep access to this location"); return
+            toast(str(com.droid.wayfinder.R.string.toast_cannot_keep_access)); return
         }
         safMounts.firstOrNull { it.uri == uri.toString() }?.let {
             if (_state.value.dialog is Dialog.Settings) closeSettings()
@@ -5637,7 +5683,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (p.mode != com.droid.wayfinder.data.PickerMode.CreateDocument) return
         val dir = tab.path
         if (FsPath.isReadOnly(dir) || trash.isInTrash(dir)) {
-            toast("Cannot save files in this location"); return
+            toast(str(com.droid.wayfinder.R.string.toast_cannot_save_here)); return
         }
         if (FsPath.isLocalFile(dir) && (
                 FileInfo.isSymlink(dir) ||
@@ -5651,12 +5697,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                         ) == null)
                 )
         ) {
-            toast("Cannot save files in this location"); return
+            toast(str(com.droid.wayfinder.R.string.toast_cannot_save_here)); return
         }
         val name = _state.value.createFileName.trim()
         val err = FsPath.nameError(name)
         if (err != null) {
-            toast(err); return
+            toast(localizedNameError(app.resources, err)); return
         }
         val requestedMime = p.mimeTypes.firstOrNull { it.isNotBlank() && it != "*/*" }
             ?: mimeOf(name)
@@ -5699,7 +5745,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 emit(UiEvent.CreateDocumentResult(createdPath, uri, requestedMime))
             }.onFailure { e ->
                 if (e is CancellationException) throw e
-                toast(e.message ?: "Couldn't create file")
+                toast(e.message ?: str(com.droid.wayfinder.R.string.toast_cannot_create_file))
             }
         }
     }
@@ -5708,11 +5754,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun pick(entries: List<FileEntry>) {
         val p = picker ?: return
         val files = entries.filter { !it.isDir }
-        if (files.isEmpty()) { toast("Select a file"); return }
-        if (!p.allowMultiple && files.size > 1) { toast("The requesting app accepts a single file"); return }
-        if (files.any { !acceptsForPick(it) }) { toast("The requesting app expects ${p.description ?: "a different kind of file"}"); return }
+        if (files.isEmpty()) { toast(str(com.droid.wayfinder.R.string.toast_select_a_file)); return }
+        if (!p.allowMultiple && files.size > 1) { toast(str(com.droid.wayfinder.R.string.toast_picker_single_file_only)); return }
+        if (files.any { !acceptsForPick(it) }) { toast(str(com.droid.wayfinder.R.string.toast_picker_expects_kind, p.localizedDescription(app.resources) ?: str(com.droid.wayfinder.R.string.picker_different_file_kind))); return }
         // Never hand out symbolic links or the app's private files (settings, saved servers) to external apps.
-        if (files.any { FsPath.isLocalFile(it.path) && isUnsafeToExpose(it.path) }) { toast("This file can't be shared"); return }
+        if (files.any { FsPath.isLocalFile(it.path) && isUnsafeToExpose(it.path) }) { toast(str(com.droid.wayfinder.R.string.toast_file_cannot_be_shared)); return }
         val cachedPerms = runCatching { app.contentResolver.persistedUriPermissions }.getOrDefault(emptyList())
         fun isServableForPick(path: String): Boolean =
             FsPath.isLocalFile(path) && (
@@ -5731,7 +5777,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val hasZip = toStage.any { FsPath.isZip(it) }
         var usedEncryptedDir = false
         launchOp(
-            title = "Downloading",
+            title = str(com.droid.wayfinder.R.string.op_downloading),
             work = { report ->
                 if (hasZip) {
                     for (src in toStage) {

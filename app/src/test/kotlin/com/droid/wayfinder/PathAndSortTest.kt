@@ -84,9 +84,9 @@ class SortingTest {
     }
 
     @Test fun sizeFormatting() {
-        assertEquals("512 B", formatSize(512))
-        assertEquals("1 KB", formatSize(1024))
-        assertEquals("1.5 MB", formatSize(1_572_864))
+        assertEquals("512 B", formatSize(512, java.util.Locale.US))
+        assertEquals("1 KB", formatSize(1024, java.util.Locale.US))
+        assertEquals("1.5 MB", formatSize(1_572_864, java.util.Locale.US))
     }
 
     @Test fun localizedDateFormattingRespectsLocaleAndZeroTimestamps() {
