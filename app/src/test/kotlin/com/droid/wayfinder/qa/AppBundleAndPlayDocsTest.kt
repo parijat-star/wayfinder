@@ -68,5 +68,29 @@ class AppBundleAndPlayDocsTest {
         assertTrue("Short Description (${shortDesc.length} chars) must be 1..80 chars", shortDesc.length in 1..80)
         assertTrue("Full Description (${fullDesc.length} chars) must be 1..4000 chars", fullDesc.length in 1..4000)
         assertTrue("Release Notes (${releaseNotes.length} chars) must be 1..500 chars", releaseNotes.length in 1..500)
+
+        for (tag in listOf("FR_FR", "FR_CA")) {
+            val locAppName = extractFencedBlock(submissionMd, "<!-- PLAY_APP_NAME_${tag}_START -->", "<!-- PLAY_APP_NAME_${tag}_END -->")
+            val locShortDesc = extractFencedBlock(submissionMd, "<!-- PLAY_SHORT_DESC_${tag}_START -->", "<!-- PLAY_SHORT_DESC_${tag}_END -->")
+            val locFullDesc = extractFencedBlock(submissionMd, "<!-- PLAY_FULL_DESC_${tag}_START -->", "<!-- PLAY_FULL_DESC_${tag}_END -->")
+            val locReleaseNotes = extractFencedBlock(submissionMd, "<!-- PLAY_RELEASE_NOTES_${tag}_START -->", "<!-- PLAY_RELEASE_NOTES_${tag}_END -->")
+
+            assertTrue("$tag App Name '${locAppName}' (${locAppName.length} chars) must be 1..30 chars", locAppName.length in 1..30)
+            assertTrue("$tag Short Description (${locShortDesc.length} chars) must be 1..80 chars", locShortDesc.length in 1..80)
+            assertTrue("$tag Full Description (${locFullDesc.length} chars) must be 1..4000 chars", locFullDesc.length in 1..4000)
+            assertTrue("$tag Release Notes (${locReleaseNotes.length} chars) must be 1..500 chars", locReleaseNotes.length in 1..500)
+        }
+
+        // Validate every row in the Additional Supported Locales quick-reference table
+        val tableRowRegex = Regex("""^\|\s*`([a-z]{2}-[A-Z]{2})`\s*\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|$""", RegexOption.MULTILINE)
+        val tableRows = tableRowRegex.findAll(submissionMd).toList()
+        assertTrue("Expected at least 11 additional locale rows in Play Store table, found ${tableRows.size}", tableRows.size >= 11)
+        for (match in tableRows) {
+            val locale = match.groupValues[1]
+            val title = match.groupValues[2]
+            val short = match.groupValues[3]
+            assertTrue("$locale table App Name '$title' (${title.length} chars) must be 1..30 chars", title.length in 1..30)
+            assertTrue("$locale table Short Description '$short' (${short.length} chars) must be 1..80 chars", short.length in 1..80)
+        }
     }
 }

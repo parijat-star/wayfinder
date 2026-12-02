@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 The Wayfinder Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="color_tags_section">Colour tags</string>
+    <string name="nav_trash">Bin</string>
+    <string name="empty_trash_title">Bin is empty</string>
+    <string name="action_empty_trash">Empty bin</string>
+    <string name="palette_move_to_trash">Move to bin</string>
+    <string name="palette_delete_permanently_desc">Delete without using the bin</string>
+    <string name="palette_trash_desc">Open the bin</string>
+    <string name="palette_empty_trash_desc">Permanently delete everything in the bin</string>
+    <string name="properties_media_color_label">Colour</string>
+    <string name="properties_image_colorspace_label">Colour space</string>
+    <string name="toast_moved_single_to_trash">Moved \"%1$s\" to bin</string>
+    <string name="toast_moved_many_to_trash_plural">{0, plural, =1 {Moved # item to bin} other {Moved # items to bin}}</string>
+    <string name="toast_trash_emptied">Bin emptied</string>
+    <string name="op_moving_to_trash">Moving to bin</string>
+    <string name="op_emptying_trash">Emptying bin</string>
+    <string name="dropbox_auth_code_label">Authorisation Code</string>
+    <string name="action_customize_sidebar">Customise sidebar…</string>
+    <string name="apk_install_restore_from_trash">Restore this APK from the bin before installing</string>
+    <string name="perm_all_files_body">Wayfinder needs “All files access” to browse, copy and organise folders on this device. Nothing leaves your device except files you explicitly copy to a network share.</string>
+    <string name="settings_open_source_licenses">Open-source licences</string>
+    <string name="settings_hide_open_source_licenses">Hide open-source licences</string>
+    <string name="empty_tag_body">Right-click items and choose Colour tags to organise files.</string>
+    <string name="empty_trash_body">Deleted files appear here until you empty the bin.</string>
+    <string name="dropbox_mode_code_desc">Opens Dropbox’s no-redirect authorisation page so you can approve on this device or another phone/laptop and paste the displayed code — no Redirect URI setup required.</string>
+    <string name="dropbox_code_paste_prompt">Approve access in your browser, then paste the authorisation code shown by Dropbox:</string>
+    <string name="dropbox_paste_code_placeholder">Paste authorisation code here</string>
+    <string name="dropbox_verifying_code">Verifying authorisation code with Dropbox…</string>
+    <string name="onedrive_setup_guide_steps">1. Open Entra App Registrations → New registration → select Personal &amp; organisational accounts.\n2. Under Authentication → Mobile &amp; desktop applications, add redirect URI http://localhost and enable Allow public client flows (for Device Code).\n3. Paste the Application (client) ID UUID below — Wayfinder remembers it for future accounts.</string>
+    <string name="drag_move_to_trash">Move %1$s to bin</string>
+    <string name="toast_cannot_move_out_of_trash">Can’t move items out of the bin</string>
+    <string name="error_dropbox_paste_valid_code">Paste the valid authorisation code shown by Dropbox</string>
+    <string name="palette_tag_desc">Toggle the %1$s colour tag on the selection</string>
+    <string name="palette_show_tag_items_desc">Open the %1$s colour tag view</string>
+    <string name="palette_about_desc">Version and open-source licences</string>
+</resources>
