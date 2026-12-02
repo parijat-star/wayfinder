@@ -23,7 +23,13 @@ import com.droid.wayfinder.data.PosixInfo
 import com.droid.wayfinder.data.Progress
 import com.droid.wayfinder.data.ThemeMode
 
-data class RootVolume(val path: String, val label: String, val removable: Boolean, val subtitle: String? = null)
+data class RootVolume(
+    val path: String,
+    val label: String,
+    val removable: Boolean,
+    val subtitle: String? = null,
+    val isPrimary: Boolean = false,
+)
 
 /**
  * A mounted location in the sidebar's "Network & cloud" section: a saved server ([key] = credential key)
@@ -265,6 +271,8 @@ data class AppState(
     val directoryIndexing: Boolean = false,
     /** True while the address bar has an active suggestion that `Tab` should complete rather than moving focus. */
     val addressTabCompletable: Boolean = false,
+    /** Localized display labels for virtual locations (`Recents`, `Starred`, `Trash`, `Network`, tags, Linux). */
+    val localizedVirtualLabels: Map<String, String> = emptyMap(),
 ) {
     /** Tabs currently rendered in the tab strip (excludes [detachedTabId] while torn off mid-drag). */
     val visibleTabs: List<TabState>
@@ -282,7 +290,8 @@ data class AppState(
     val otherPane: TabState? get() = if (!dualPane || secondary == null) null else if (rightActive) mainTab else secondary
     fun tabById(id: Long): TabState? = tabs.firstOrNull { it.id == id } ?: secondary?.takeIf { it.id == id }
     val rootLabels: Map<String, String>
-        get() = roots.associate { com.droid.wayfinder.data.FsPath.normalize(it.path) to it.label } +
+        get() = localizedVirtualLabels +
+            roots.associate { com.droid.wayfinder.data.FsPath.normalize(it.path) to it.label } +
             mounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.path) to it.label } +
             driveAccounts.mapNotNull { acc -> acc.mountPath?.let { com.droid.wayfinder.data.FsPath.normalize(it) to "Drive (${acc.email})" } }.toMap() +
             oneDriveAccounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.rootPath) to it.sidebarTitle } +
@@ -294,7 +303,9 @@ data class AppState(
                         com.droid.wayfinder.data.FsPath.PHONE_ROOT to it.name,
                     )
                 }.orEmpty() +
-            linuxRootPath?.let { mapOf(com.droid.wayfinder.data.FsPath.normalize(it) to "Linux files") }.orEmpty()
+            linuxRootPath?.let {
+                mapOf(com.droid.wayfinder.data.FsPath.normalize(it) to (localizedVirtualLabels["__linux__"] ?: "Linux files"))
+            }.orEmpty()
 
     fun titleOf(path: String): String = when {
         com.droid.wayfinder.data.FsPath.isVirtual(path) -> rootLabels[path] ?: com.droid.wayfinder.data.FsPath.name(path)
@@ -303,7 +314,8 @@ data class AppState(
 
     /** Normalized path of the primary non-removable Internal storage root, if present. */
     val primaryRootPath: String?
-        get() = roots.firstOrNull { !it.removable && it.label.equals("Internal storage", ignoreCase = true) }
+        get() = (roots.firstOrNull { !it.removable && it.isPrimary }
+            ?: roots.firstOrNull { !it.removable && it.label.equals("Internal storage", ignoreCase = true) })
             ?.path
             ?.let { com.droid.wayfinder.data.FsPath.normalize(it) }
 

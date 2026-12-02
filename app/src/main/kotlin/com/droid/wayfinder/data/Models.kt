@@ -25,8 +25,8 @@ val DEFAULT_COLUMN_WIDTHS: Map<SortKey, Float> = mapOf(
     SortKey.Modified to 168f,
     SortKey.Type to 132f,
     SortKey.Size to 88f,
-    SortKey.Tags to 84f,
-    SortKey.Permissions to 100f,
+    SortKey.Tags to 96f,
+    SortKey.Permissions to 118f,
 )
 
 fun defaultColumnWidth(key: SortKey): Float = DEFAULT_COLUMN_WIDTHS[key] ?: 100f

@@ -129,6 +129,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -225,7 +226,11 @@ private fun Pane(vm: BrowserViewModel, s: AppState, tab: TabState, right: Boolea
 
 @Composable
 private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active: Boolean) {
-    val visible = remember(tab.entries, tab.searchResults, tab.recentsFilter, tab.recentsNowMs, tab.sortKey, tab.sortAsc, s.showHidden, s.marks) { tab.visible(s.showHidden) }
+    val locale = activeLocale()
+    val res = LocalResources.current
+    val visible = remember(tab.entries, tab.searchResults, tab.recentsFilter, tab.recentsNowMs, tab.sortKey, tab.sortAsc, s.showHidden, s.marks, locale, res) {
+        tab.visible(s.showHidden, locale = locale, typeLabelProvider = { it.localizedTypeLabel(res) })
+    }
     val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
     val focusCoord = LocalFocusCoordinator.current
     val emptyPaneFocusable = active && visible.isEmpty()
@@ -287,8 +292,8 @@ internal fun PhoneQuickAccessBanner(
     quickAccessAvailable: Boolean,
 ) {
     val cs = MaterialTheme.colorScheme
-    val phoneName = phone?.name ?: "Phone"
-    val subtitle = phone?.subtitle ?: if (quickAccessAvailable) "Cross-Device Services" else "Internal Storage"
+    val phoneName = phone?.name ?: stringResource(R.string.settings_phone_title)
+    val subtitle = phone?.subtitle ?: stringResource(if (quickAccessAvailable) R.string.phone_cross_device_services else R.string.phone_internal_storage)
     val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp))
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
@@ -302,21 +307,21 @@ internal fun PhoneQuickAccessBanner(
                 if (quickAccessAvailable) {
                     Button(onClick = { vm.openCrossDevicePhoneInSystemFiles() }, modifier = btnMod, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                         Icon(Icons.Outlined.Smartphone, null, Modifier.size(16.dp))
-                        Text("Browse in Files", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        Text(stringResource(R.string.phone_action_browse_files), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(onClick = { vm.openQuickShareFolder() }, modifier = btnMod, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                         Icon(Icons.Outlined.Folder, null, Modifier.size(16.dp))
-                        Text("Quick Share", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        Text(stringResource(R.string.phone_action_quick_share), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
                 } else {
                     Button(onClick = { vm.openQuickShareFolder() }, modifier = btnMod, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                         Icon(Icons.Outlined.Folder, null, Modifier.size(16.dp))
-                        Text("Quick Share", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        Text(stringResource(R.string.phone_action_quick_share), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                     }
                 }
                 OutlinedButton(onClick = { vm.openPhoneHubSettings() }, modifier = btnMod, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                     Icon(Icons.Outlined.Settings, null, Modifier.size(16.dp))
-                    Text("Phone Hub", Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                    Text(stringResource(R.string.phone_action_phone_hub), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 }
             }
             if (compact) {
@@ -325,7 +330,7 @@ internal fun PhoneQuickAccessBanner(
                         Icon(Icons.Outlined.Smartphone, null, Modifier.size(24.dp), tint = cs.primary)
                         Column(Modifier.padding(start = 12.dp)) {
                             Text("$phoneName · $subtitle", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-                            Text("Paired with laptop via Cross-Device Services / Phone Hub", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            Text(stringResource(R.string.phone_paired_subtitle), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                             Text(stringResource(R.string.phone_privilege_note), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                         }
                     }
@@ -345,7 +350,7 @@ internal fun PhoneQuickAccessBanner(
                         Icon(Icons.Outlined.Smartphone, null, Modifier.size(24.dp), tint = cs.primary)
                         Column(Modifier.padding(start = 12.dp, end = 12.dp)) {
                             Text("$phoneName · $subtitle", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-                            Text("Paired with laptop via Cross-Device Services / Phone Hub", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            Text(stringResource(R.string.phone_paired_subtitle), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                             Text(stringResource(R.string.phone_privilege_note), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                         }
                     }
@@ -427,12 +432,13 @@ fun MarkBadges(s: AppState, path: String, modifier: Modifier = Modifier, dot: Dp
     val tags = if (showTags) s.marks.tagsOf(path).sortedBy { it.ordinal } else emptyList()
     if (!starred && !pinned && tags.isEmpty()) return
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-        if (pinned) Icon(androidx.compose.material.icons.Icons.Filled.PushPin, "Pinned", Modifier.size(dot + 6.dp), tint = MaterialTheme.colorScheme.primary)
-        if (starred) Icon(Icons.Filled.Star, "Starred", Modifier.size(dot + 6.dp), tint = StarColor)
+        if (pinned) Icon(androidx.compose.material.icons.Icons.Filled.PushPin, stringResource(R.string.a11y_pinned), Modifier.size(dot + 6.dp), tint = MaterialTheme.colorScheme.primary)
+        if (starred) Icon(Icons.Filled.Star, stringResource(R.string.a11y_starred), Modifier.size(dot + 6.dp), tint = StarColor)
         tags.forEach { t ->
+            val tagA11y = stringResource(R.string.a11y_tagged_color, t.localizedLabel())
             Box(
                 Modifier.size(dot)
-                    .semantics { contentDescription = "Tagged ${t.label}" }
+                    .semantics { contentDescription = tagA11y }
                     .clip(CircleShape)
                     .background(Color(t.argb)),
             )
@@ -466,24 +472,24 @@ private fun emptyBtnMod(): Modifier = Modifier.sizeIn(minWidth = 48.dp, minHeigh
 private fun ErrorView(vm: BrowserViewModel, tab: TabState) {
     val e = tab.error!!
     val btnMod = emptyBtnMod()
-    CenterMessage(Icons.Outlined.ErrorOutline, "Can't open this location", e.message) {
+    CenterMessage(Icons.Outlined.ErrorOutline, stringResource(R.string.error_cannot_open_location), e.message) {
         if (FsPath.isGdrive(tab.path)) {
             val email = tab.path.removePrefix("gdrive://").substringBefore('/')
-            Button({ vm.requestMountSaf(email) }, modifier = btnMod) { Text("Mount via File Picker (SAF)") }
+            Button({ vm.requestMountSaf(email) }, modifier = btnMod) { Text(stringResource(R.string.action_mount_saf_picker)) }
         }
         if (e.authHost != null) {
             if (FsPath.isOneDrive(e.authHost)) {
                 val accId = e.authHost.removePrefix("onedrive://").substringBefore('/').takeIf { it.isNotBlank() }
-                Button({ vm.showConnectOneDriveDialog(accId) }, modifier = btnMod) { Text("Sign in") }
+                Button({ vm.showConnectOneDriveDialog(accId) }, modifier = btnMod) { Text(stringResource(R.string.action_sign_in)) }
             } else if (FsPath.isDropbox(e.authHost)) {
                 val accId = e.authHost.removePrefix("dropbox://").substringBefore('/').takeIf { it.isNotBlank() }
-                Button({ vm.showConnectDropboxDialog(accId) }, modifier = btnMod) { Text("Sign in") }
+                Button({ vm.showConnectDropboxDialog(accId) }, modifier = btnMod) { Text(stringResource(R.string.action_sign_in)) }
             } else {
-                Button({ vm.showDialog(Dialog.SmbAuth(e.authHost)) }, modifier = btnMod) { Text("Sign in") }
+                Button({ vm.showDialog(Dialog.SmbAuth(e.authHost)) }, modifier = btnMod) { Text(stringResource(R.string.action_sign_in)) }
             }
         }
-        OutlinedButton({ vm.refresh() }, modifier = btnMod) { Text("Retry") }
-        if (tab.canGoBack) OutlinedButton({ vm.back() }, modifier = btnMod) { Text("Go back") }
+        OutlinedButton({ vm.refresh() }, modifier = btnMod) { Text(stringResource(R.string.action_retry)) }
+        if (tab.canGoBack) OutlinedButton({ vm.back() }, modifier = btnMod) { Text(stringResource(R.string.action_go_back)) }
     }
 }
 
@@ -554,11 +560,16 @@ private fun EmptyView(vm: BrowserViewModel, s: AppState, tab: TabState) {
     ) {
         when {
             tab.query.isNotBlank() -> if (tab.searching) Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
-            else CenterMessage(
-                Icons.Outlined.SearchOff, stringResource(R.string.empty_search_title),
-                "Nothing matches “${tab.query}” " + (if (tab.searchFilter.scope == SearchScope.Everywhere) "on this device" else "in this folder or its subfolders") +
-                    (if (tab.searchFilter.category.ordinal != 0 || tab.searchFilter.modified.ordinal != 0) " with the current filters." else "."),
-            )
+            else {
+                val filtered = tab.searchFilter.category.ordinal != 0 || tab.searchFilter.modified.ordinal != 0
+                val msgRes = when {
+                    tab.searchFilter.scope == SearchScope.Everywhere && filtered -> R.string.empty_search_everywhere_filtered
+                    tab.searchFilter.scope == SearchScope.Everywhere -> R.string.empty_search_everywhere
+                    filtered -> R.string.empty_search_in_folder_filtered
+                    else -> R.string.empty_search_in_folder
+                }
+                CenterMessage(Icons.Outlined.SearchOff, stringResource(R.string.empty_search_title), stringResource(msgRes, tab.query))
+            }
             tab.path == FsPath.RECENTS_ROOT && !tab.recentsFilter.isDefault -> CenterMessage(
                 Icons.Outlined.SearchOff,
                 stringResource(R.string.empty_recents_filtered_title),
@@ -568,69 +579,75 @@ private fun EmptyView(vm: BrowserViewModel, s: AppState, tab: TabState) {
                     Text(stringResource(R.string.action_clear_filters))
                 }
             }
-            tab.path == FsPath.RECENTS_ROOT -> CenterMessage(Icons.Outlined.History, stringResource(R.string.empty_recents_title), "Files changed in the last 30 days appear here.")
-            tab.path == FsPath.STARRED_ROOT -> CenterMessage(Icons.Outlined.StarOutline, stringResource(R.string.empty_starred_title), "Right-click a file or folder and choose “Add to Starred”.")
+            tab.path == FsPath.RECENTS_ROOT -> CenterMessage(Icons.Outlined.History, stringResource(R.string.empty_recents_title), stringResource(R.string.empty_recents_body))
+            tab.path == FsPath.STARRED_ROOT -> CenterMessage(Icons.Outlined.StarOutline, stringResource(R.string.empty_starred_title), stringResource(R.string.empty_starred_body))
             tab.path == FsPath.PHONE_ROOT -> {
                 val isUsbMtp = s.pairedPhone?.transport == com.droid.wayfinder.data.PhoneTransport.USB_MTP
                 val note = stringResource(R.string.phone_privilege_note)
                 val btnMod = emptyBtnMod()
                 CenterMessage(
                     Icons.Outlined.Smartphone,
-                    s.pairedPhone?.name ?: if (s.quickAccessAvailable) "Cross-Device Phone" else "Connect Phone Storage",
+                    s.pairedPhone?.name ?: stringResource(if (s.quickAccessAvailable) R.string.empty_phone_cross_device_title else R.string.empty_phone_connect_title),
                     when {
                         s.pairedPhone != null && !s.pairedPhone.isMounted && isUsbMtp ->
-                            "Select ${s.pairedPhone.name} in the system folder picker once to browse all folders over USB File Transfer (MTP)."
+                            stringResource(R.string.empty_phone_usb_body, s.pairedPhone.name)
                         s.quickAccessAvailable ->
-                            "Open your Cross-Device phone in a side-by-side Files window (and drag files straight into Wayfinder), import files wirelessly, or connect over USB File Transfer (MTP) to mount phone folders."
+                            stringResource(R.string.empty_phone_quick_access_body)
                         s.pairedPhone != null && !s.pairedPhone.isMounted ->
-                            "Import files wirelessly from ${s.pairedPhone.name} via Cross-Device Services, or connect over USB File Transfer (MTP) to mount full phone folders."
+                            stringResource(R.string.empty_phone_paired_body, s.pairedPhone.name)
                         else ->
-                            "Import files wirelessly from a phone linked in Cross-Device Services (Phone Hub), or connect via USB File Transfer (MTP) to mount phone folders."
+                            stringResource(R.string.empty_phone_generic_body)
                     } + "\n\n$note",
                 ) {
                     if (isUsbMtp) {
                         Button({ vm.requestMountPhoneStorage(s.pairedPhone) }, modifier = btnMod) {
                             Icon(Icons.Outlined.Smartphone, null, Modifier.size(18.dp))
-                            Text("Mount USB phone folders…", Modifier.padding(start = 6.dp))
+                            Text(stringResource(R.string.action_mount_usb_phone_folders), Modifier.padding(start = 6.dp))
                         }
                         if (s.quickAccessAvailable) {
-                            OutlinedButton({ vm.openCrossDevicePhoneInSystemFiles() }, modifier = btnMod) { Text("Browse phone in Files window") }
+                            OutlinedButton({ vm.openCrossDevicePhoneInSystemFiles() }, modifier = btnMod) { Text(stringResource(R.string.action_browse_phone_files_window)) }
                         }
-                        OutlinedButton({ vm.requestImportFromPhone() }, modifier = btnMod) { Text("Import files…") }
+                        OutlinedButton({ vm.requestImportFromPhone() }, modifier = btnMod) { Text(stringResource(R.string.action_import_files_ellipsis)) }
                     } else if (s.quickAccessAvailable) {
                         Button({ vm.openCrossDevicePhoneInSystemFiles() }, modifier = btnMod) {
                             Icon(Icons.Outlined.Smartphone, null, Modifier.size(18.dp))
-                            Text("Browse phone in Files window", Modifier.padding(start = 6.dp))
+                            Text(stringResource(R.string.action_browse_phone_files_window), Modifier.padding(start = 6.dp))
                         }
-                        OutlinedButton({ vm.requestImportFromPhone() }, modifier = btnMod) { Text("Import files from phone…") }
-                        OutlinedButton({ vm.requestMountPhoneStorage(s.pairedPhone) }, modifier = btnMod) { Text("Mount USB phone (MTP)…") }
+                        OutlinedButton({ vm.requestImportFromPhone() }, modifier = btnMod) { Text(stringResource(R.string.action_import_files_from_phone_ellipsis)) }
+                        OutlinedButton({ vm.requestMountPhoneStorage(s.pairedPhone) }, modifier = btnMod) { Text(stringResource(R.string.action_mount_usb_phone_mtp)) }
                     } else {
                         Button({ vm.requestImportFromPhone() }, modifier = btnMod) {
                             Icon(Icons.Outlined.Smartphone, null, Modifier.size(18.dp))
-                            Text("Import files from phone…", Modifier.padding(start = 6.dp))
+                            Text(stringResource(R.string.action_import_files_from_phone_ellipsis), Modifier.padding(start = 6.dp))
                         }
-                        OutlinedButton({ vm.requestMountPhoneStorage(s.pairedPhone) }, modifier = btnMod) { Text("Mount USB phone (MTP)…") }
+                        OutlinedButton({ vm.requestMountPhoneStorage(s.pairedPhone) }, modifier = btnMod) { Text(stringResource(R.string.action_mount_usb_phone_mtp)) }
                     }
                     if (!s.bluetoothPermissionGranted) {
-                        OutlinedButton({ vm.requestBluetoothPermission() }, modifier = btnMod) { Text("Allow Bluetooth detection") }
+                        OutlinedButton({ vm.requestBluetoothPermission() }, modifier = btnMod) { Text(stringResource(R.string.action_allow_bluetooth_detection)) }
                     }
-                    OutlinedButton({ vm.openPhoneHubSettings() }, modifier = btnMod) { Text("Phone Hub settings") }
-                    OutlinedButton({ vm.openQuickShareFolder() }, modifier = btnMod) { Text("Quick Share folder") }
+                    OutlinedButton({ vm.openPhoneHubSettings() }, modifier = btnMod) { Text(stringResource(R.string.action_phone_hub_settings)) }
+                    OutlinedButton({ vm.openQuickShareFolder() }, modifier = btnMod) { Text(stringResource(R.string.action_quick_share_folder)) }
                 }
             }
-            FsPath.tagOf(tab.path) != null -> CenterMessage(Icons.AutoMirrored.Outlined.Label, "Nothing tagged “${FsPath.name(tab.path)}”", "Right-click items and choose Color tags to label them.")
-            FsPath.isZip(tab.path) -> CenterMessage(Icons.Outlined.FolderOpen, "This folder in the archive is empty", null)
+            FsPath.tagOf(tab.path) != null -> {
+                val tagName = FsPath.tagOf(tab.path)?.localizedLabel() ?: FsPath.name(tab.path)
+                CenterMessage(Icons.AutoMirrored.Outlined.Label, stringResource(R.string.empty_tag_title, tagName), stringResource(R.string.empty_tag_body))
+            }
+            FsPath.isZip(tab.path) -> CenterMessage(Icons.Outlined.FolderOpen, stringResource(R.string.empty_archive_folder_title), null)
             tab.path == FsPath.SMB_ROOT -> CenterMessage(
-                Icons.Outlined.WifiFind, if (s.scanning) "Looking for servers…" else "No servers found",
-                "Connect to a server by address, e.g. smb://nas/media, davs://cloud/dav or ftp://host",
-            ) { Button({ vm.showConnectDialog() }, modifier = emptyBtnMod()) { Text("Connect to server") }; OutlinedButton({ vm.refresh() }, modifier = emptyBtnMod()) { Text("Rescan") } }
-            tab.path == FsPath.TRASH_ROOT -> CenterMessage(Icons.Outlined.FolderOpen, stringResource(R.string.empty_trash_title), "Deleted files appear here until you empty the Trash.")
+                Icons.Outlined.WifiFind, stringResource(if (s.scanning) R.string.empty_network_scanning_title else R.string.empty_network_none_title),
+                stringResource(R.string.empty_network_body),
+            ) {
+                Button({ vm.showConnectDialog() }, modifier = emptyBtnMod()) { Text(stringResource(R.string.palette_connect_server)) }
+                OutlinedButton({ vm.refresh() }, modifier = emptyBtnMod()) { Text(stringResource(R.string.action_rescan_network)) }
+            }
+            tab.path == FsPath.TRASH_ROOT -> CenterMessage(Icons.Outlined.FolderOpen, stringResource(R.string.empty_trash_title), stringResource(R.string.empty_trash_body))
             !s.showHidden && tab.entries.any { it.isHidden } -> CenterMessage(
                 Icons.Outlined.FolderOpen,
                 stringResource(R.string.empty_only_hidden_title),
                 icuStringResource(R.string.empty_only_hidden_body_plural, tab.entries.count { it.isHidden }),
             ) { Button({ vm.toggleHidden() }, modifier = emptyBtnMod()) { Text(stringResource(R.string.action_show_hidden_files)) } }
-            else -> CenterMessage(Icons.Outlined.FolderOpen, stringResource(R.string.empty_folder_title), "Right-click or press Ctrl+Shift+N to create a new folder.")
+            else -> CenterMessage(Icons.Outlined.FolderOpen, stringResource(R.string.empty_folder_title), stringResource(R.string.empty_folder_body))
         }
     }
 }
@@ -951,23 +968,23 @@ private fun DetailsHeader(vm: BrowserViewModel, s: AppState, tab: TabState, widt
                         .trackContentAuxFocus("details_header_${key.name}")
                         .focusRing(RoundedCornerShape(10.dp))
                         .then(dragMod)
-                        .clickable(role = Role.Button, onClickLabel = "Sort by $label") { vm.setSort(key) },
+                        .clickable(role = Role.Button, onClickLabel = stringResource(R.string.sort_by_format, label)) { vm.setSort(key) },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Start,
                 ) {
                     Text(label, style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (tab.sortKey == key) Icon(
                         if (tab.sortAsc) Icons.Outlined.ArrowUpward else Icons.Outlined.ArrowDownward,
-                        if (tab.sortAsc) "Sorted ascending" else "Sorted descending", Modifier.padding(start = 4.dp).size(14.dp), tint = cs.onSurfaceVariant,
+                        stringResource(if (tab.sortAsc) R.string.a11y_sorted_ascending else R.string.a11y_sorted_descending), Modifier.padding(start = 4.dp).size(14.dp), tint = cs.onSurfaceVariant,
                     )
                 }
             }
             Box(Modifier.width(34.dp))
-            headerLabel("Name", SortKey.Name, Modifier.weight(1f).widthIn(min = MIN_NAME_COLUMN_WIDTH_DP.dp).padding(end = COLUMN_END_PAD))
+            headerLabel(SortKey.Name.localizedLabel(), SortKey.Name, Modifier.weight(1f).widthIn(min = MIN_NAME_COLUMN_WIDTH_DP.dp).padding(end = COLUMN_END_PAD))
             for (col in visibleCols) {
                 key(col) {
                     val colW = (s.columnWidth(col) * fontScale).dp
-                    val label = col.headerLabel
+                    val label = col.localizedLabel()
                     Row(
                         Modifier.width(colW).fillMaxHeightCompat(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1202,7 +1219,7 @@ private fun Modifier.entryInteractions(
             e.path,
             role = Role.Button,
             selected = selected,
-            onClickLabel = "Open ${e.name}",
+            onClickLabel = stringResource(R.string.a11y_open_item, e.name),
             onClick = { ctrl, shift, touch ->
                 if (touch) {
                     val st = vm.state.value
@@ -1303,20 +1320,21 @@ private fun EntryRow(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEn
             )
         }
         if (details) {
+            val locale = activeLocale()
             for (col in visibleCols) {
                 val colW = (s.columnWidth(col) * fontScale).dp
                 val cellMod = Modifier.width(colW).padding(start = COLUMN_DIVIDER_GUTTER, end = COLUMN_END_PAD)
                 when (col) {
                     SortKey.Modified -> Text(
-                        formatDate(e.modified), cellMod,
+                        formatDate(e.modified, locale), cellMod,
                         style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     SortKey.Type -> Text(
-                        e.typeLabel, cellMod,
+                        e.localizedTypeLabel(), cellMod,
                         style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     SortKey.Size -> Text(
-                        if (e.isDir) "—" else formatSize(e.size), cellMod,
+                        if (e.isDir) "—" else formatSize(e.size, locale), cellMod,
                         style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     SortKey.Tags -> Box(cellMod) { MarkBadges(s, e.path, showStar = false) }
@@ -1374,17 +1392,22 @@ private fun GridCell(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEn
 private fun StatusBar(vm: BrowserViewModel, s: AppState) {
     val cs = MaterialTheme.colorScheme
     val tab = s.active
-    val visible = remember(tab.entries, tab.searchResults, tab.recentsFilter, tab.recentsNowMs, s.showHidden) { tab.visible(s.showHidden) }
+    val locale = activeLocale()
+    val res = LocalResources.current
+    val visible = remember(tab.entries, tab.searchResults, tab.recentsFilter, tab.recentsNowMs, s.showHidden, locale, res) {
+        tab.visible(s.showHidden, locale = locale, typeLabelProvider = { it.localizedTypeLabel(res) })
+    }
     val sel = remember(visible, tab.selection) { visible.filter { it.path in tab.selection } }
     val itemCountLabel = icuStringResource(R.string.item_count_plural, visible.size)
     val selectedCountLabel = if (sel.isNotEmpty()) icuStringResource(R.string.selected_count_plural, sel.size) else ""
     val searchingLabel = stringResource(R.string.status_searching)
+    val percentFmt = remember(locale) { android.icu.text.NumberFormat.getPercentInstance(locale) }
     val text = buildString {
         append(itemCountLabel)
         if (sel.isNotEmpty()) {
             append("  •  $selectedCountLabel")
             val bytes = sel.filter { !it.isDir }.sumOf { it.size }
-            if (sel.any { !it.isDir }) append(" (${formatSize(bytes)})")
+            if (sel.any { !it.isDir }) append(" (${formatSize(bytes, locale)})")
         }
         if (tab.searching) append("  •  $searchingLabel")
     }
@@ -1398,7 +1421,7 @@ private fun StatusBar(vm: BrowserViewModel, s: AppState) {
                 Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (op == null && sel.isEmpty() && roomForHint) {
                     Text(
-                        "Space: Quick Look • F3: Split view • Ctrl+K: Commands • F1: Shortcuts",
+                        stringResource(R.string.status_bar_shortcuts_hint),
                         style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -1413,7 +1436,7 @@ private fun StatusBar(vm: BrowserViewModel, s: AppState) {
                         Modifier.widthIn(max = 280.dp).padding(end = 10.dp), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     if (f != null) LinearProgressIndicator({ f }, Modifier.width(120.dp)) else LinearProgressIndicator(Modifier.width(120.dp))
-                    Text(if (f != null) "  ${(f * 100).toInt()}%" else "", style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(44.dp))
+                    Text(if (f != null) "  ${percentFmt.format(f.toDouble())}" else "", style = MaterialTheme.typography.bodySmall, modifier = Modifier.widthIn(min = 44.dp))
                     ActionTooltip(cancelDesc) {
                         IconButton({ vm.cancelOp(op.id) }, Modifier.size(48.dp).focusRing(CircleShape)) { Icon(Icons.Outlined.Close, cancelDesc, Modifier.size(18.dp)) }
                     }
@@ -1435,7 +1458,7 @@ private fun StatusBar(vm: BrowserViewModel, s: AppState) {
                         Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     if (f != null) LinearProgressIndicator({ f }, Modifier.width(84.dp)) else LinearProgressIndicator(Modifier.width(84.dp))
-                    if (f != null) Text("${(f * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                    if (f != null) Text(percentFmt.format(f.toDouble()), style = MaterialTheme.typography.bodySmall)
                     ActionTooltip(cancelDesc) {
                         IconButton({ vm.cancelOp(op.id) }, Modifier.size(48.dp).focusRing(CircleShape)) { Icon(Icons.Outlined.Close, cancelDesc, Modifier.size(18.dp)) }
                     }
@@ -1494,7 +1517,11 @@ private fun MillerColumns(vm: BrowserViewModel, s: AppState, tab: TabState, entr
 private fun AncestorColumn(vm: BrowserViewModel, s: AppState, tab: TabState, dir: String, next: String, cache: HashMap<String, List<FileEntry>>) {
     val menu = LocalMenu.current
     val list by produceState(cache[dir] ?: emptyList(), dir, tab.entries) { value = vm.listForColumn(dir).also { cache[dir] = it } }
-    val visible = remember(list, tab.sortKey, tab.sortAsc, s.showHidden) { sortEntries(list.filter { s.showHidden || !it.isHidden }, tab.sortKey, tab.sortAsc) }
+    val locale = activeLocale()
+    val res = LocalResources.current
+    val visible = remember(list, tab.sortKey, tab.sortAsc, s.showHidden, locale, res) {
+        sortEntries(list.filter { s.showHidden || !it.isHidden }, tab.sortKey, tab.sortAsc, locale = locale, typeLabelProvider = { it.localizedTypeLabel(res) })
+    }
     val state = rememberLazyListState()
     LaunchedEffect(visible.size, next) {
         val i = visible.indexOfFirst { it.path == next }
@@ -1518,7 +1545,7 @@ private fun AncestorColumn(vm: BrowserViewModel, s: AppState, tab: TabState, dir
                         .mouseGestures(
                             e.path,
                             role = Role.Button,
-                            onClickLabel = "Open ${e.name}",
+                            onClickLabel = stringResource(R.string.a11y_open_item, e.name),
                             onClick = { _, _, _ -> vm.columnClick(e) },
                             onDoubleClick = { if (!e.isDir) vm.open(e) },
                             onSecondary = { off -> if (e.isDir) menu.show(off, sidebarMenu(vm, vm.state.value, e.path, e.path in vm.state.value.pins)) },
@@ -1578,7 +1605,7 @@ private fun CurrentColumn(vm: BrowserViewModel, s: AppState, tab: TabState, entr
         ) {
             when {
                 tab.loading && tab.entries.isEmpty() -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(28.dp))
-                entries.isEmpty() -> Text("Empty folder", Modifier.align(Alignment.Center), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                entries.isEmpty() -> Text(stringResource(R.string.empty_column_folder), Modifier.align(Alignment.Center), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
                 else -> {
                     LazyColumn(Modifier.fillMaxSize(), state, contentPadding = PaddingValues(vertical = 4.dp)) {
                         items(entries, key = { it.path }) { e ->
@@ -1641,7 +1668,7 @@ private fun CurrentColumn(vm: BrowserViewModel, s: AppState, tab: TabState, entr
                                         e.path,
                                         role = Role.Button,
                                         selected = selected,
-                                        onClickLabel = "Open ${e.name}",
+                                        onClickLabel = stringResource(R.string.a11y_open_item, e.name),
                                         onClick = { ctrl, shift, touch ->
                                             val st = vm.state.value
                                             val t = st.tabById(tab.id) ?: st.active
@@ -1728,6 +1755,7 @@ private fun MillerRow(
 @Composable
 private fun MillerPreview(vm: BrowserViewModel, e: FileEntry) {
     val cs = MaterialTheme.colorScheme
+    val locale = activeLocale()
     Column(Modifier.width(280.dp).fillMaxHeight().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
             Modifier.fillMaxWidth().aspectRatio(1.2f).clip(RoundedCornerShape(12.dp)).background(cs.surfaceContainerLow),
@@ -1736,7 +1764,7 @@ private fun MillerPreview(vm: BrowserViewModel, e: FileEntry) {
             EntryThumbnail(vm, e, sizePx = 560, iconSize = 64.dp, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
         }
         Text(e.name, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
-        Text("${e.typeLabel} • ${formatSize(e.size)}", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-        Text("Modified ${formatDate(e.modified)}", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text("${e.localizedTypeLabel()} • ${formatSize(e.size, locale)}", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text(stringResource(R.string.file_modified_format, formatDate(e.modified, locale)), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
     }
 }

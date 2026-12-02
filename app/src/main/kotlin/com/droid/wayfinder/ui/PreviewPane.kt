@@ -108,22 +108,23 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                         }
                     }
                 }
+            val locale = activeLocale()
             when (sel.size) {
                 0 -> {
                     val itemCount = if (tab.path == FsPath.RECENTS_ROOT) tab.visible(s.showHidden).size else tab.entries.size
-                    Preview(null, FsPath.name(tab.path).ifEmpty { "/" }, "Folder")
-                    Fact("Items", itemCount.toString())
-                    Fact("Location", s.titleOf(tab.path))
+                    Preview(null, s.titleOf(tab.path).ifEmpty { "/" }, stringResource(R.string.file_kind_folder))
+                    Fact(stringResource(R.string.preview_items_label), formatLocalizedNumber(itemCount.toLong(), locale))
+                    Fact(stringResource(R.string.preview_location_label), s.titleOf(tab.path))
                 }
                 1 -> {
                     val e = sel[0]
-                    Preview(null, e.name, e.kind.label, e, vm)
-                    Fact("Type", e.typeLabel)
+                    Preview(null, e.name, e.kind.localizedLabel(), e, vm)
+                    Fact(stringResource(R.string.preview_type_label), e.localizedTypeLabel())
                     if (e.isEncrypted) Fact(stringResource(R.string.preview_encryption_label), stringResource(R.string.archive_password_protected))
-                    e.subtitle?.takeIf { it.isNotBlank() }?.let { Fact("Summary", it) }
-                    if (!e.isDir) Fact("Size", formatSize(e.size))
-                    Fact("Modified", formatDateFull(e.modified))
-                    Fact("Location", s.displayPath(FsPath.parent(e.path) ?: e.path, " / "))
+                    e.subtitle?.takeIf { it.isNotBlank() }?.let { Fact(stringResource(R.string.preview_summary_label), it) }
+                    if (!e.isDir) Fact(stringResource(R.string.properties_size_label), formatSize(e.size, locale))
+                    Fact(stringResource(R.string.properties_modified_label), formatDateFull(e.modified, locale))
+                    Fact(stringResource(R.string.preview_location_label), s.displayPath(FsPath.parent(e.path) ?: e.path, " / "))
                     val inTrash = vm.isInTrash(e.path) || vm.isInTrash(tab.path)
                     if (FsPath.isLocalFile(e.path)) PosixFact(e)
                     if (!e.isServer && !e.isShare && !inTrash) MarksEditor(vm, s, e)
@@ -134,7 +135,7 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        FilledTonalButton({ vm.openSelection() }, modifier = btnMod, contentPadding = btnPadding) { Text("Open", maxLines = 1, softWrap = false) }
+                        FilledTonalButton({ vm.openSelection() }, modifier = btnMod, contentPadding = btnPadding) { Text(stringResource(R.string.action_open), maxLines = 1, softWrap = false) }
                         if (FsPath.isOneDrive(e.path)) {
                             FilledTonalButton({ vm.openInOneDriveWeb(e.path) }, modifier = btnMod, contentPadding = btnPadding) {
                                 Text(stringResource(R.string.onedrive_action_open_web), maxLines = 1, softWrap = false)
@@ -145,22 +146,22 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                                 Text(stringResource(R.string.dropbox_action_open_web), maxLines = 1, softWrap = false)
                             }
                         }
-                        if (FsPath.isLocalFile(e.path) && !e.isDir && !inTrash) FilledTonalButton({ vm.share() }, modifier = btnMod, contentPadding = btnPadding) { Text("Share", maxLines = 1, softWrap = false) }
+                        if (FsPath.isLocalFile(e.path) && !e.isDir && !inTrash) FilledTonalButton({ vm.share() }, modifier = btnMod, contentPadding = btnPadding) { Text(stringResource(R.string.action_share), maxLines = 1, softWrap = false) }
                         if (!e.isServer && !e.isShare && !FsPath.isZip(e.path) && !FsPath.isVirtual(e.path) && !inTrash) {
                             val pinned = e.path in s.pins
                             FilledTonalButton({ vm.togglePin(e.path) }, modifier = btnMod, contentPadding = btnPadding) {
-                                Text(if (pinned) "Unpin" else "Pin", maxLines = 1, softWrap = false)
+                                Text(stringResource(if (pinned) R.string.action_unpin else R.string.action_pin), maxLines = 1, softWrap = false)
                             }
                         }
-                        if (!e.isServer && !e.isShare && !FsPath.isZip(e.path) && !inTrash) FilledTonalButton({ vm.requestRename() }, modifier = btnMod, contentPadding = btnPadding) { Text("Rename", maxLines = 1, softWrap = false) }
+                        if (!e.isServer && !e.isShare && !FsPath.isZip(e.path) && !inTrash) FilledTonalButton({ vm.requestRename() }, modifier = btnMod, contentPadding = btnPadding) { Text(stringResource(R.string.action_rename), maxLines = 1, softWrap = false) }
                     }
                     if (!e.isDir && !e.isLink && FsPath.isLocalFile(e.path) && (e.kind == FileKind.Text || e.kind == FileKind.Code)) TextSnippet(vm, e)
                 }
                 else -> {
-                    Preview(null, icuStringResource(R.string.selected_count_plural, sel.size), "Multiple")
-                    Fact("Total size", formatSize(sel.filter { !it.isDir }.sumOf { it.size }))
-                    Fact("Folders", sel.count { it.isDir }.toString())
-                    Fact("Files", sel.count { !it.isDir }.toString())
+                    Preview(null, icuStringResource(R.string.selected_count_plural, sel.size), stringResource(R.string.preview_multiple_subtitle))
+                    Fact(stringResource(R.string.preview_total_size_label), formatSize(sel.filter { !it.isDir }.sumOf { it.size }, locale))
+                    Fact(stringResource(R.string.preview_folders_label), formatLocalizedNumber(sel.count { it.isDir }.toLong(), locale))
+                    Fact(stringResource(R.string.properties_files_label), formatLocalizedNumber(sel.count { !it.isDir }.toLong(), locale))
                 }
             }
             }
@@ -241,7 +242,7 @@ private fun PosixFact(e: FileEntry) {
     val info by produceState<com.droid.wayfinder.data.PosixInfo?>(null, e.path, e.modified) {
         value = withContext(Dispatchers.IO) { FileInfo.lstat(e.path) }
     }
-    info?.let { p -> Fact("Mode", "${FileInfo.posixString(p.mode)} (${FileInfo.octal(p.mode)})\nuid ${p.uid} / gid ${p.gid}", mono = true) }
+    info?.let { p -> Fact(stringResource(R.string.preview_mode_label), "${FileInfo.posixString(p.mode)} (${FileInfo.octal(p.mode)})\nuid ${p.uid} / gid ${p.gid}", mono = true) }
 }
 
 /** Star, pin, and color-tag chips for one item. */
@@ -252,7 +253,7 @@ private fun MarksEditor(vm: BrowserViewModel, s: AppState, e: FileEntry) {
     val pinned = e.path in s.pins
     val tags = s.marks.tagsOf(e.path)
     Column(Modifier.padding(top = 10.dp)) {
-        Text("Tags", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+        Text(stringResource(R.string.preview_tags_label), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
         FlowRow(
             Modifier.padding(top = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -304,9 +305,10 @@ private fun MarksEditor(vm: BrowserViewModel, s: AppState, e: FileEntry) {
             }
             ColorTag.entries.forEach { t ->
                 val on = t in tags
-                val tagDesc = stringResource(if (on) R.string.action_remove_color_tag else R.string.action_add_color_tag, t.label)
-                val tagTooltip = stringResource(R.string.tooltip_color_tag, t.label)
-                val tagA11y = stringResource(R.string.a11y_color_tag, t.label)
+                val tagLabel = t.localizedLabel()
+                val tagDesc = stringResource(if (on) R.string.action_remove_color_tag else R.string.action_add_color_tag, tagLabel)
+                val tagTooltip = stringResource(R.string.tooltip_color_tag, tagLabel)
+                val tagA11y = stringResource(R.string.a11y_color_tag, tagLabel)
                 ActionTooltip(tagTooltip) {
                     Box(
                         Modifier.size(48.dp)
@@ -326,17 +328,20 @@ private fun MarksEditor(vm: BrowserViewModel, s: AppState, e: FileEntry) {
                                 .then(if (on) Modifier.border(2.dp, cs.onSurface.copy(alpha = 0.5f), CircleShape) else Modifier),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (on) Icon(Icons.Filled.Check, t.label, Modifier.size(14.dp), tint = Color.White)
+                            if (on) Icon(Icons.Filled.Check, tagLabel, Modifier.size(14.dp), tint = Color.White)
                         }
                     }
                 }
             }
         }
     }
-    if (tags.isNotEmpty()) Text(
-        tags.sortedBy { it.ordinal }.joinToString(" • ") { it.label }, Modifier.padding(start = 84.dp, top = 4.dp),
-        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
-    )
+    if (tags.isNotEmpty()) {
+        val tagSummary = tags.sortedBy { it.ordinal }.map { it.localizedLabel() }.joinToString(" • ")
+        Text(
+            tagSummary, Modifier.padding(start = 84.dp, top = 4.dp),
+            style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+        )
+    }
 }
 
 /** First lines of a text/code file. */
@@ -356,7 +361,7 @@ private fun TextSnippet(vm: BrowserViewModel, e: FileEntry) {
         }
     }
     val t = text?.takeIf { it.isNotBlank() } ?: return
-    Text("Preview", Modifier.padding(top = 16.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
+    Text(stringResource(R.string.preview_section_heading), Modifier.padding(top = 16.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
     Surface(shape = RoundedCornerShape(10.dp), color = cs.surfaceContainerLow) {
         Text(t, Modifier.fillMaxWidth().padding(10.dp), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, maxLines = 14)
     }

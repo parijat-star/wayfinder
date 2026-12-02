@@ -192,12 +192,14 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
             }
         }
     }
-    val phoneRows = remember(s.pairedPhone, s.quickAccessAvailable, s.tree, s.showHidden, vis.phone) {
+    val defaultPhoneName = stringResource(R.string.settings_phone_title)
+    val defaultPhoneSub = stringResource(R.string.sidebar_phone_subtitle)
+    val phoneRows = remember(s.pairedPhone, s.quickAccessAvailable, s.tree, s.showHidden, vis.phone, defaultPhoneName, defaultPhoneSub) {
         if (!vis.phone) emptyList() else buildList {
             val phone = s.pairedPhone ?: if (s.quickAccessAvailable) {
                 com.droid.wayfinder.data.PairedPhone(
-                    name = "Phone",
-                    subtitle = "Cross-Device · Browse or import",
+                    name = defaultPhoneName,
+                    subtitle = defaultPhoneSub,
                     path = FsPath.PHONE_ROOT,
                     isConnected = true,
                     authority = com.droid.wayfinder.data.PhoneDetector.QUICK_ACCESS_AUTHORITY,
@@ -315,7 +317,7 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
         item { SectionTitle(stringResource(R.string.pinned_section)) }; n++
         if (s.pins.isEmpty()) {
             item {
-                Text("Right-click a file or folder and choose “Pin to sidebar”", Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                Text(stringResource(R.string.sidebar_pin_hint), Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
             }
             n++
@@ -354,12 +356,12 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
         if (vis.linuxFiles && s.linuxProviderAuthority != null && s.linuxRootPath == null) {
             item(key = "linux_mount_prompt") {
                 SidebarItem(
-                    label = "Linux files",
+                    label = stringResource(R.string.palette_linux_files),
                     icon = Icons.Outlined.Dns,
                     depth = 0,
                     selected = false,
                     dropPath = null,
-                    subtitle = "Click to mount Linux folder",
+                    subtitle = stringResource(R.string.sidebar_linux_click_mount),
                     badge = stringResource(R.string.badge_beta),
                     onClick = { vm.requestMountLinuxFiles() },
                     onSecondary = { menu.show(it, sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.LinuxFiles)) },
@@ -384,7 +386,7 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                     depth = 0,
                     selected = false,
                     dropPath = null,
-                    subtitle = "Managed profile",
+                    subtitle = stringResource(R.string.sidebar_managed_profile),
                     onClick = { vm.openWorkProfile(wp) },
                 )
             }
@@ -407,12 +409,12 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
             if (driveRows.isEmpty()) {
                 item {
                     SidebarItem(
-                        label = "Sign in to Google Drive…",
+                        label = stringResource(R.string.sidebar_drive_sign_in),
                         icon = Icons.Outlined.Cloud,
                         depth = 0,
                         selected = false,
                         dropPath = null,
-                        subtitle = "Connect account or mount Drive folder",
+                        subtitle = stringResource(R.string.sidebar_drive_subtitle),
                         iconComposable = { GoogleDriveIcon(Modifier.size(20.dp)) },
                         onClick = { vm.requestGoogleAccountSignIn() },
                         onSecondary = { menu.show(it, sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.GoogleDrive)) },
@@ -512,10 +514,10 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
             }
             items(network, key = { "net${it.path}" }) { r -> TreeItem(vm, s, r, activePath, menu) }
             item {
-                SidebarItem("Connect to Server…", Icons.Outlined.Add, 0, false, null, null, onClick = { vm.showConnectDialog() })
+                SidebarItem(stringResource(R.string.action_connect_to_server_ellipsis), Icons.Outlined.Add, 0, false, null, null, onClick = { vm.showConnectDialog() })
             }
             item {
-                SidebarItem("Mount Cloud / SAF…", Icons.Outlined.AddToDrive, 0, false, null, null, onClick = { vm.requestMountSaf() })
+                SidebarItem(stringResource(R.string.sidebar_mount_cloud_saf), Icons.Outlined.AddToDrive, 0, false, null, null, onClick = { vm.requestMountSaf() })
             }
         }
 
@@ -539,8 +541,8 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                 val path = FsPath.tagPath(t)
                 val count = s.marks.tags.count { t in it.value }
                 SidebarItem(
-                    t.label, Icons.Filled.Circle, 0, activePath == path, path, tint = Color(t.argb),
-                    trailing = if (count > 0) ({ Text(count.toString(), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant) }) else null,
+                    t.localizedLabel(), Icons.Filled.Circle, 0, activePath == path, path, tint = Color(t.argb),
+                    trailing = if (count > 0) ({ Text(formatLocalizedNumber(count.toLong(), activeLocale()), style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant) }) else null,
                     onClick = { vm.navigate(path) }, onMiddle = { vm.newTab(path, activate = false) },
                     onSecondary = { menu.show(it, sidebarMenu(vm, s, path, false) + sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.ColorTags)) },
                 )
@@ -804,7 +806,7 @@ private fun SidebarItem(
                 label + depth + dropPath + subtitle.orEmpty(),
                 role = Role.Button,
                 selected = selected,
-                onClickLabel = "Open $label",
+                onClickLabel = stringResource(R.string.a11y_open_item, label),
                 onClick = { _, _, _ -> onClick() }, onMiddle = onMiddle,
                 onSecondary = onSecondary ?: {}, onLongPress = onSecondary ?: {},
             )

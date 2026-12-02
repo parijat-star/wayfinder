@@ -1065,7 +1065,11 @@ object ConnectedDisplays {
             val density = dmMetrics.density.takeIf { it.isFinite() && it > 0f } ?: 1f
             val rawName = runCatching { display.name }.getOrNull()?.trim().orEmpty()
             val label = rawName.ifEmpty {
-                if (display.displayId == Display.DEFAULT_DISPLAY) "Built-in display" else "Display ${display.displayId}"
+                if (display.displayId == Display.DEFAULT_DISPLAY) {
+                    context.getString(com.droid.wayfinder.R.string.display_built_in)
+                } else {
+                    context.getString(com.droid.wayfinder.R.string.display_numbered_fallback, display.displayId)
+                }
             }
             result += DisplayTarget(
                 displayId = display.displayId,

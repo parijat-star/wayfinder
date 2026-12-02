@@ -1275,34 +1275,6 @@ private fun SearchField(
     }
 }
 
-@androidx.annotation.StringRes
-internal fun SearchScope.labelRes(): Int = when (this) {
-    SearchScope.Folder -> R.string.filter_scope_folder
-    SearchScope.Everywhere -> R.string.filter_scope_everywhere
-}
-
-@androidx.annotation.StringRes
-internal fun SearchCategory.labelRes(): Int = when (this) {
-    SearchCategory.All -> R.string.filter_cat_all
-    SearchCategory.Images -> R.string.filter_cat_images
-    SearchCategory.Videos -> R.string.filter_cat_videos
-    SearchCategory.Audio -> R.string.filter_cat_audio
-    SearchCategory.Docs -> R.string.filter_cat_docs
-    SearchCategory.Archives -> R.string.filter_cat_archives
-    SearchCategory.Code -> R.string.filter_cat_code
-    SearchCategory.Apks -> R.string.filter_cat_apks
-    SearchCategory.Other -> R.string.filter_cat_other
-}
-
-@androidx.annotation.StringRes
-internal fun ModifiedRange.labelRes(): Int = when (this) {
-    ModifiedRange.Any -> R.string.filter_date_any
-    ModifiedRange.Today -> R.string.filter_date_today
-    ModifiedRange.Week -> R.string.filter_date_week
-    ModifiedRange.Month -> R.string.filter_date_month
-    ModifiedRange.Year -> R.string.filter_date_year
-}
-
 /** Chip row under the toolbar while searching: scope, category and modified-date filters. */
 @Composable
 private fun SearchFilterRow(vm: BrowserViewModel, tab: TabState) {
@@ -1368,7 +1340,7 @@ private fun SearchFilterRow(vm: BrowserViewModel, tab: TabState) {
         }
         val n = tab.searchResults?.size
         if (n != null) Text(
-            if (tab.searching) "${formatLocalizedNumber(n.toLong())} found so far…" else icuStringResource(R.string.search_result_count_plural, n),
+            if (tab.searching) stringResource(R.string.search_found_so_far, formatLocalizedNumber(n.toLong(), activeLocale())) else icuStringResource(R.string.search_result_count_plural, n),
             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
         )
     }
@@ -1725,7 +1697,7 @@ private fun SelectionMoreButton(
                             { Icon(it, null, Modifier.size(20.dp), tint = entry.tint ?: LocalContentColor.current) }
                         },
                         trailingIcon = when {
-                            entry.checked -> ({ Icon(Icons.Filled.Check, "On", Modifier.size(18.dp)) })
+                            entry.checked -> ({ Icon(Icons.Filled.Check, stringResource(R.string.a11y_checked_on), Modifier.size(18.dp)) })
                             entry.submenu != null -> ({ Text("›", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) })
                             entry.shortcut != null -> ({ Hint(entry.shortcut) })
                             else -> null
@@ -1851,23 +1823,20 @@ private fun SortButton(vm: BrowserViewModel, s: AppState) {
             }
         }
         DropdownMenu(open, { open = false }) {
-            listOf(
-                SortKey.Name to "Name", SortKey.Modified to "Date modified", SortKey.Type to "Type", SortKey.Size to "Size",
-                SortKey.Tags to "Tags", SortKey.Permissions to "Permissions",
-            ).filter { (k, _) -> s.isSortKeyAvailable(k, tab.viewMode) }.forEach { (k, label) ->
+            SortKey.entries.filter { s.isSortKeyAvailable(it, tab.viewMode) }.forEach { k ->
                 DropdownMenuItem(
-                    { Text(label) },
+                    { Text(k.localizedLabel()) },
                     { vm.setSort(k, if (tab.sortKey == k) tab.sortAsc else true); open = false },
                     leadingIcon = { if (tab.sortKey == k) Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) else Box(Modifier.size(18.dp)) },
                 )
             }
             HorizontalDivider()
             DropdownMenuItem(
-                { Text("Ascending") }, { vm.setSort(tab.sortKey, true); open = false },
+                { Text(stringResource(R.string.sort_ascending)) }, { vm.setSort(tab.sortKey, true); open = false },
                 leadingIcon = { if (tab.sortAsc) Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) else Box(Modifier.size(18.dp)) },
             )
             DropdownMenuItem(
-                { Text("Descending") }, { vm.setSort(tab.sortKey, false); open = false },
+                { Text(stringResource(R.string.sort_descending)) }, { vm.setSort(tab.sortKey, false); open = false },
                 leadingIcon = { if (!tab.sortAsc) Icon(Icons.Filled.Check, null, Modifier.size(18.dp)) else Box(Modifier.size(18.dp)) },
             )
         }
@@ -1914,49 +1883,49 @@ private fun OverflowMenu(
         DropdownMenu(open, { open = false }) {
             if (showCompactNavItems) {
                 DropdownMenuItem(
-                    { Text("Forward") },
+                    { Text(stringResource(R.string.palette_forward)) },
                     { open = false; vm.forward() },
                     enabled = s.active.canGoForward,
                     trailingIcon = { Hint("Alt+→") },
                 )
                 DropdownMenuItem(
-                    { Text("Refresh") },
+                    { Text(stringResource(R.string.action_refresh)) },
                     { open = false; vm.refresh() },
                     trailingIcon = { Hint(if (s.dualPane) "Ctrl+R" else "F5") },
                 )
                 HorizontalDivider()
             }
-            DropdownMenuItem({ Text("New folder") }, { open = false; vm.requestNewItem(true) }, enabled = !virtual, trailingIcon = { Hint("Ctrl+Shift+N") })
-            DropdownMenuItem({ Text("New text file") }, { open = false; vm.requestNewItem(false) }, enabled = !virtual, trailingIcon = { Hint("Ctrl+Shift+M") })
-            DropdownMenuItem({ Text("Select all") }, { open = false; vm.selectAll() }, trailingIcon = { Hint("Ctrl+A") })
+            DropdownMenuItem({ Text(stringResource(R.string.action_new_folder)) }, { open = false; vm.requestNewItem(true) }, enabled = !virtual, trailingIcon = { Hint("Ctrl+Shift+N") })
+            DropdownMenuItem({ Text(stringResource(R.string.action_new_text_file)) }, { open = false; vm.requestNewItem(false) }, enabled = !virtual, trailingIcon = { Hint("Ctrl+Shift+M") })
+            DropdownMenuItem({ Text(stringResource(R.string.action_select_all)) }, { open = false; vm.selectAll() }, trailingIcon = { Hint("Ctrl+A") })
             val pinTargets = s.active.selectedEntries(s.showHidden).filter { !it.isServer && !it.isShare && !FsPath.isZip(it.path) && !FsPath.isVirtual(it.path) && !vm.isInTrash(it.path) }.map { it.path }
                 .ifEmpty { listOf(s.active.path).filter { !FsPath.isVirtual(it) && !FsPath.isZip(it) && !vm.isInTrash(it) } }
             if (pinTargets.isNotEmpty()) {
                 val pinned = pinTargets.all { it in s.pins }
                 DropdownMenuItem(
-                    { Text(if (pinned) "Unpin from sidebar" else "Pin to sidebar") },
+                    { Text(stringResource(if (pinned) R.string.action_unpin_from_sidebar else R.string.action_pin_to_sidebar)) },
                     { open = false; vm.togglePins(pinTargets) },
                     trailingIcon = { Hint("Ctrl+B") },
                 )
             }
-            DropdownMenuItem({ Text("Batch rename…") }, { open = false; vm.requestBatchRename() }, enabled = !virtual, trailingIcon = { Hint("Ctrl+Shift+R") })
-            DropdownMenuItem({ Text("Undo") }, { open = false; vm.undo() }, enabled = s.canUndo, trailingIcon = { Hint("Ctrl+Z") })
-            DropdownMenuItem({ Text("Redo") }, { open = false; vm.redo() }, enabled = s.canRedo, trailingIcon = { Hint("Ctrl+Y") })
+            DropdownMenuItem({ Text(stringResource(R.string.menu_batch_rename_ellipsis)) }, { open = false; vm.requestBatchRename() }, enabled = !virtual, trailingIcon = { Hint("Ctrl+Shift+R") })
+            DropdownMenuItem({ Text(stringResource(R.string.action_undo)) }, { open = false; vm.undo() }, enabled = s.canUndo, trailingIcon = { Hint("Ctrl+Z") })
+            DropdownMenuItem({ Text(stringResource(R.string.action_redo)) }, { open = false; vm.redo() }, enabled = s.canRedo, trailingIcon = { Hint("Ctrl+Y") })
             HorizontalDivider()
-            DropdownMenuItem({ Text("Show hidden files") }, { open = false; vm.toggleHidden() }, leadingIcon = check(s.showHidden), trailingIcon = { Hint("Ctrl+H") })
-            DropdownMenuItem({ Text("Preview pane") }, { open = false; vm.togglePreview() }, leadingIcon = check(s.previewVisible), trailingIcon = { Hint("Alt+P") })
+            DropdownMenuItem({ Text(stringResource(R.string.action_show_hidden_files)) }, { open = false; vm.toggleHidden() }, leadingIcon = check(s.showHidden), trailingIcon = { Hint("Ctrl+H") })
+            DropdownMenuItem({ Text(stringResource(R.string.details_pane_title)) }, { open = false; vm.togglePreview() }, leadingIcon = check(s.previewVisible), trailingIcon = { Hint("Alt+P") })
             DropdownMenuItem(
-                { Text("Sidebar") },
+                { Text(stringResource(R.string.menu_sidebar)) },
                 { open = false; if (isCompactViewport) vm.toggleCompactSidebar() else vm.toggleSidebar() },
                 leadingIcon = check(if (isCompactViewport) s.compactSidebarOpen else s.sidebarVisible),
                 trailingIcon = { Hint("Ctrl+\\") },
             )
-            DropdownMenuItem({ Text("Dual pane") }, { open = false; vm.toggleDualPane() }, leadingIcon = check(s.dualPane), trailingIcon = { Hint("Ctrl+4") })
+            DropdownMenuItem({ Text(stringResource(R.string.action_dual_pane)) }, { open = false; vm.toggleDualPane() }, leadingIcon = check(s.dualPane), trailingIcon = { Hint("Ctrl+4") })
             HorizontalDivider()
-            DropdownMenuItem({ Text("New window") }, { open = false; vm.newWindow() }, trailingIcon = { Hint("Ctrl+N") })
-            DropdownMenuItem({ Text("Command palette…") }, { open = false; vm.openPalette() }, trailingIcon = { Hint("Ctrl+K") })
+            DropdownMenuItem({ Text(stringResource(R.string.menu_new_window)) }, { open = false; vm.newWindow() }, trailingIcon = { Hint("Ctrl+N") })
+            DropdownMenuItem({ Text(stringResource(R.string.menu_command_palette_ellipsis)) }, { open = false; vm.openPalette() }, trailingIcon = { Hint("Ctrl+K") })
             DropdownMenuItem({ Text(stringResource(R.string.action_settings)) }, { open = false; vm.showSettings() }, trailingIcon = { Hint("Ctrl+,") })
-            DropdownMenuItem({ Text("Keyboard shortcuts") }, { open = false; vm.showDialog(Dialog.Shortcuts) }, trailingIcon = { Hint("F1") })
+            DropdownMenuItem({ Text(stringResource(R.string.shortcut_help)) }, { open = false; vm.showDialog(Dialog.Shortcuts) }, trailingIcon = { Hint("F1") })
             if (showViewItems) {
                 HorizontalDivider()
                 listOf(
@@ -1974,22 +1943,15 @@ private fun OverflowMenu(
             }
             if (showSortItems) {
                 HorizontalDivider()
-                listOf(
-                    SortKey.Name to "Sort by Name",
-                    SortKey.Modified to "Sort by Date modified",
-                    SortKey.Type to "Sort by Type",
-                    SortKey.Size to "Sort by Size",
-                    SortKey.Tags to "Sort by Tags",
-                    SortKey.Permissions to "Sort by Permissions",
-                ).filter { (k, _) -> s.isSortKeyAvailable(k, s.active.viewMode) }.forEach { (k, label) ->
+                SortKey.entries.filter { s.isSortKeyAvailable(it, s.active.viewMode) }.forEach { k ->
                     DropdownMenuItem(
-                        { Text(label) },
+                        { Text(stringResource(R.string.sort_by_format, k.localizedLabel())) },
                         { open = false; vm.setSort(k, if (s.active.sortKey == k) s.active.sortAsc else true) },
                         leadingIcon = check(s.active.sortKey == k),
                     )
                 }
                 DropdownMenuItem(
-                    { Text(if (s.active.sortAsc) "Sort descending" else "Sort ascending") },
+                    { Text(stringResource(if (s.active.sortAsc) R.string.sort_descending_action else R.string.sort_ascending_action)) },
                     { open = false; vm.setSort(s.active.sortKey, !s.active.sortAsc) },
                     leadingIcon = { Box(Modifier.size(18.dp)) },
                 )

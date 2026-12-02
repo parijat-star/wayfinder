@@ -1,9 +1,9 @@
-<resources>
-    <string name="app_name" description="Application name displayed in the Android system launcher, recent apps switcher, and window title bar. [CHAR_LIMIT=45]">Wayfinder</string>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:locale="en">
+    <string name="app_name" translatable="false" description="Application name displayed in the Android system launcher, recent apps switcher, and window title bar. [CHAR_LIMIT=45]">Wayfinder</string>
     <string name="quick_access_section" description="Section header in the left navigation sidebar above Recents and Starred items. [CHAR_LIMIT=25]">Quick access</string>
     <string name="pinned_section" description="Section header in the left navigation sidebar above user-pinned folders. [CHAR_LIMIT=20]">Pinned</string>
     <string name="locations_section" description="Section header in the left navigation sidebar above local storage volumes and connected devices. [CHAR_LIMIT=25]">Locations</string>
-    <string name="google_drive_section" description="Section header in the left navigation sidebar above signed-in Google Drive accounts. [CHAR_LIMIT=25]">Google Drive</string>
+    <string name="google_drive_section" translatable="false" description="Section header in the left navigation sidebar above signed-in Google Drive accounts. [CHAR_LIMIT=25]">Google Drive</string>
     <string name="network_and_cloud_section" description="Section header in the left navigation sidebar above SMB, WebDAV, FTP, and cloud mounts. [CHAR_LIMIT=30]">Network &amp; cloud</string>
     <string name="color_tags_section" description="Section header in the left navigation sidebar above color tag filter rows. [CHAR_LIMIT=25]">Color tags</string>
     <string name="nav_recents" description="Navigation item label in the sidebar and breadcrumb bar for recently modified files. [CHAR_LIMIT=20]">Recents</string>
@@ -414,10 +414,10 @@
     <string name="nav_drawer_label" description="Accessibility container label for the compact modal navigation sidebar drawer. [CHAR_LIMIT=30]">Navigation drawer</string>
     <string name="action_close_search" description="Accessibility label for the compact toolbar back button that closes the expanded search field. [CHAR_LIMIT=25]">Close search</string>
     <string name="action_close_address" description="Accessibility label for the compact toolbar back button that exits address bar editing. [CHAR_LIMIT=25]">Close address bar</string>
-    <string name="drawer_app_title" description="Short application title displayed in the header of the compact modal navigation drawer. [CHAR_LIMIT=20]">Wayfinder</string>
+    <string name="drawer_app_title" translatable="false" description="Short application title displayed in the header of the compact modal navigation drawer. [CHAR_LIMIT=20]">Wayfinder</string>
 
     <!-- Microsoft OneDrive integration -->
-    <string name="onedrive_section" description="Section header in the left navigation sidebar above connected Microsoft OneDrive accounts. [CHAR_LIMIT=25]">OneDrive</string>
+    <string name="onedrive_section" translatable="false" description="Section header in the left navigation sidebar above connected Microsoft OneDrive accounts. [CHAR_LIMIT=25]">OneDrive</string>
     <string name="onedrive_add_account" description="Accessibility label and context menu item to connect a Microsoft OneDrive account. [CHAR_LIMIT=40]">Add Microsoft OneDrive account</string>
     <string name="onedrive_sign_in_prompt" description="Empty-state row label in the OneDrive sidebar section prompting the user to sign in. [CHAR_LIMIT=35]">Sign in to OneDrive…</string>
     <string name="onedrive_sign_in_subtitle" description="Subtitle under the Sign in to OneDrive sidebar item describing supported account types. [CHAR_LIMIT=55]">Personal (@outlook.com) or Work / School</string>
@@ -434,12 +434,12 @@
     <string name="onedrive_action_sign_out" description="Sidebar context menu action to sign out and disconnect a Microsoft OneDrive account. [CHAR_LIMIT=35]">Sign out of OneDrive</string>
     <string name="palette_connect_onedrive" description="Command palette command title to open the Connect Microsoft OneDrive dialog. [CHAR_LIMIT=40]">Connect Microsoft OneDrive…</string>
     <string name="palette_connect_onedrive_desc" description="Command palette subtitle describing the Connect Microsoft OneDrive command. [CHAR_LIMIT=65]">Mount a Personal or Microsoft 365 OneDrive account</string>
-    <string name="palette_kind_onedrive" description="Category badge in command palette folder jump entries for connected OneDrive roots. [CHAR_LIMIT=20]">OneDrive</string>
+    <string name="palette_kind_onedrive" translatable="false" description="Category badge in command palette folder jump entries for connected OneDrive roots. [CHAR_LIMIT=20]">OneDrive</string>
     <string name="toast_onedrive_connected" description="Toast notification shown after connecting a Microsoft OneDrive account. %1$s is the account email or label. [CHAR_LIMIT=50]">Connected %1$s</string>
     <string name="toast_onedrive_signed_out" description="Toast notification shown after signing out of a Microsoft OneDrive account. %1$s is the account email or label. [CHAR_LIMIT=50]">Signed out of %1$s</string>
 
     <!-- Dropbox integration -->
-    <string name="dropbox_section" description="Section header in the left navigation sidebar above connected Dropbox accounts. [CHAR_LIMIT=25]">Dropbox</string>
+    <string name="dropbox_section" translatable="false" description="Section header in the left navigation sidebar above connected Dropbox accounts. [CHAR_LIMIT=25]">Dropbox</string>
     <string name="dropbox_add_account" description="Accessibility label and context menu item to connect a Dropbox account. [CHAR_LIMIT=40]">Add Dropbox account</string>
     <string name="dropbox_sign_in_prompt" description="Empty-state row label in the Dropbox sidebar section prompting the user to sign in. [CHAR_LIMIT=35]">Sign in to Dropbox…</string>
     <string name="dropbox_sign_in_subtitle" description="Subtitle under the Sign in to Dropbox sidebar item describing supported account types. [CHAR_LIMIT=55]">Personal or Business / Team Space</string>
@@ -458,7 +458,7 @@
     <string name="dropbox_action_sign_out" description="Sidebar context menu action to sign out and disconnect a Dropbox account. [CHAR_LIMIT=35]">Sign out of Dropbox</string>
     <string name="palette_connect_dropbox" description="Command palette command title to open the Connect Dropbox dialog. [CHAR_LIMIT=40]">Connect Dropbox…</string>
     <string name="palette_connect_dropbox_desc" description="Command palette subtitle describing the Connect Dropbox command. [CHAR_LIMIT=65]">Mount a Personal or Business Dropbox account</string>
-    <string name="palette_kind_dropbox" description="Category badge in command palette folder jump entries for connected Dropbox roots. [CHAR_LIMIT=20]">Dropbox</string>
+    <string name="palette_kind_dropbox" translatable="false" description="Category badge in command palette folder jump entries for connected Dropbox roots. [CHAR_LIMIT=20]">Dropbox</string>
     <string name="dropbox_beta_cap_note" description="Informational note in the Connect Dropbox dialog explaining the 50-user Beta cap and custom App Key fallback while Dropbox Production review is pending. [CHAR_LIMIT=NONE]">Beta: Shared sign-in currently supports up to 50 tester accounts. If Dropbox says its user limit is reached, expand \"Advanced: Custom Dropbox App Key\" below to connect with your own free key.</string>
     <string name="toast_dropbox_connected" description="Toast notification shown after connecting a Dropbox account. %1$s is the account email or label. [CHAR_LIMIT=50]">Connected %1$s</string>
     <string name="toast_dropbox_signed_out" description="Toast notification shown after signing out of a Dropbox account. %1$s is the account email or label. [CHAR_LIMIT=50]">Signed out of %1$s</string>
@@ -671,8 +671,8 @@
     <string name="shortcut_pictures" description="Launcher and taskbar app shortcut label for the Pictures folder. [CHAR_LIMIT=25]">Pictures</string>
     <string name="shortcut_music" description="Launcher and taskbar app shortcut label for the Music folder. [CHAR_LIMIT=25]">Music</string>
     <string name="shortcut_movies" description="Launcher and taskbar app shortcut label for the Movies folder. [CHAR_LIMIT=25]">Movies</string>
-    <string name="shortcut_google_drive" description="Privacy-safe launcher app shortcut label and disambiguation name for Google Drive folders. [CHAR_LIMIT=25]">Google Drive</string>
-    <string name="shortcut_onedrive" description="Privacy-safe launcher app shortcut label and disambiguation name for Microsoft OneDrive folders. [CHAR_LIMIT=25]">OneDrive</string>
+    <string name="shortcut_google_drive" translatable="false" description="Privacy-safe launcher app shortcut label and disambiguation name for Google Drive folders. [CHAR_LIMIT=25]">Google Drive</string>
+    <string name="shortcut_onedrive" translatable="false" description="Privacy-safe launcher app shortcut label and disambiguation name for Microsoft OneDrive folders. [CHAR_LIMIT=25]">OneDrive</string>
     <string name="shortcut_cloud_storage" description="Privacy-safe launcher app shortcut fallback label for mounted cloud or document-provider folders. [CHAR_LIMIT=25]">Cloud storage</string>
     <string name="shortcut_network_share" description="Privacy-safe launcher app shortcut fallback and disambiguation label for SMB, WebDAV, or FTP network folders. [CHAR_LIMIT=25]">Network share</string>
     <string name="shortcut_disabled_unavailable" description="Message shown by the Android launcher when a pinned home-screen folder shortcut is no longer available. [CHAR_LIMIT=40]">Folder is no longer available</string>
@@ -738,4 +738,393 @@
     <string name="apk_install_restricted_by_admin" description="Toast shown when installing APK files from unknown sources is blocked by a device or profile administrator. [CHAR_LIMIT=85]">Installing apps from unknown sources is restricted by your administrator</string>
     <string name="apk_install_no_installer" description="Toast shown when no Android PackageInstaller is available to handle an APK file. %1$s is the APK filename. [CHAR_LIMIT=75]">No app installer is available to install %1$s</string>
     <string name="apk_install_failed" description="Toast shown when launching the Android PackageInstaller for an APK fails due to missing URI access. %1$s is the APK filename. [CHAR_LIMIT=65]">Can\u2019t install %1$s from this location</string>
+
+    <!-- Core model enum labels (SortKey, ThemeMode, ColorTag, FileKind, FileEntry, Conflict) -->
+    <string name="sort_key_name" description="Table column header and sort option for sorting by item name. [CHAR_LIMIT=20]">Name</string>
+    <string name="sort_key_modified" description="Table column header and sort option for sorting by last modified date. [CHAR_LIMIT=28]">Date modified</string>
+    <string name="sort_key_type" description="Table column header and sort option for sorting by file type. [CHAR_LIMIT=20]">Type</string>
+    <string name="sort_key_size" description="Table column header and sort option for sorting by file size. [CHAR_LIMIT=20]">Size</string>
+    <string name="sort_key_tags" description="Table column header and sort option for sorting by color tags. [CHAR_LIMIT=20]">Tags</string>
+    <string name="sort_key_permissions" description="Table column header and sort option for sorting by POSIX file permissions. [CHAR_LIMIT=24]">Permissions</string>
+    <string name="theme_mode_system" description="Theme preference chip matching the Android system light/dark theme. [CHAR_LIMIT=20]">System</string>
+    <string name="theme_mode_light" description="Theme preference chip forcing light appearance. [CHAR_LIMIT=20]">Light</string>
+    <string name="theme_mode_dark" description="Theme preference chip forcing dark appearance. [CHAR_LIMIT=20]">Dark</string>
+    <string name="color_tag_urgent" description="Color tag label for urgent items (red dot). [CHAR_LIMIT=20]">Urgent</string>
+    <string name="color_tag_review" description="Color tag label for items needing review (orange dot). [CHAR_LIMIT=20]">Review</string>
+    <string name="color_tag_wip" description="Color tag label for work-in-progress items (yellow dot). [CHAR_LIMIT=20]">WIP</string>
+    <string name="color_tag_approved" description="Color tag label for approved items (green dot). [CHAR_LIMIT=20]">Approved</string>
+    <string name="color_tag_spec" description="Color tag label for specifications or design docs (blue dot). [CHAR_LIMIT=20]">Spec</string>
+    <string name="color_tag_build" description="Color tag label for build artifacts (purple dot). [CHAR_LIMIT=20]">Build</string>
+    <string name="color_tag_archive" description="Color tag label for archived items (gray dot). [CHAR_LIMIT=20]">Archive</string>
+    <string name="file_kind_folder" description="File type label for a directory/folder. [CHAR_LIMIT=24]">Folder</string>
+    <string name="file_kind_image" description="File type label for an image file. [CHAR_LIMIT=24]">Image</string>
+    <string name="file_kind_video" description="File type label for a video file. [CHAR_LIMIT=24]">Video</string>
+    <string name="file_kind_audio" description="File type label for an audio file. [CHAR_LIMIT=24]">Audio</string>
+    <string name="file_kind_pdf" description="File type label for a PDF document. [CHAR_LIMIT=28]">PDF document</string>
+    <string name="file_kind_document" description="File type label for a word-processing document. [CHAR_LIMIT=24]">Document</string>
+    <string name="file_kind_sheet" description="File type label for a spreadsheet file. [CHAR_LIMIT=28]">Spreadsheet</string>
+    <string name="file_kind_slides" description="File type label for a slide presentation file. [CHAR_LIMIT=28]">Presentation</string>
+    <string name="file_kind_archive" description="File type label for a compressed archive file. [CHAR_LIMIT=24]">Archive</string>
+    <string name="file_kind_code" description="File type label for a source code file. [CHAR_LIMIT=28]">Source code</string>
+    <string name="file_kind_apk" description="File type label for an Android APK application package. [CHAR_LIMIT=28]">Android app</string>
+    <string name="file_kind_text" description="File type label for a plain text file. [CHAR_LIMIT=24]">Text file</string>
+    <string name="file_kind_other" description="Fallback file type label for a generic file. [CHAR_LIMIT=20]">File</string>
+    <string name="file_type_server" description="File type label for a network server entry. [CHAR_LIMIT=24]">Server</string>
+    <string name="file_type_network_share" description="File type label for a network share folder. [CHAR_LIMIT=28]">Network share</string>
+    <string name="file_type_ext_format" description="File type label for an unrecognized extension. %1$s is the uppercase file extension (e.g. CSV, ISO). [CHAR_LIMIT=28]">%1$s file</string>
+
+    <!-- MainActivity permission screen & defaults -->
+    <string name="perm_all_files_title" description="Headline on the full-screen storage permission gate requesting All files access. [CHAR_LIMIT=45]">Allow access to all files</string>
+    <string name="perm_all_files_body" description="Explanation paragraph on the storage permission gate clarifying why Wayfinder needs All files access and that files stay local unless copied to a network share. [CHAR_LIMIT=240]">Wayfinder needs “All files access” to browse, copy and organize folders on this device. Nothing leaves your device except files you explicitly copy to a network share.</string>
+    <string name="perm_open_settings" description="Primary button on the storage permission gate opening Android settings. [CHAR_LIMIT=30]">Open settings</string>
+    <string name="untitled_file_default" description="Default suggested filename when another app launches Save As without a suggested title. [CHAR_LIMIT=24]">Untitled</string>
+
+    <!-- Settings dialog & Language selector -->
+    <string name="settings_integrations_intro" description="Introductory helper paragraph at the top of the Sidebar &amp; Integrations settings section. [CHAR_LIMIT=200]">Choose which cloud accounts, devices, and sections appear in the sidebar. Hiding a section keeps saved sign-ins and mounts intact.</string>
+    <string name="settings_drive_connect_subtitle" description="Subtitle on the Google Drive card in Settings when no Drive accounts are connected yet. [CHAR_LIMIT=70]">Connect Google Account or mount a Drive folder</string>
+    <string name="settings_accounts_connected_plural" description="ICU plural subtitle in Settings showing how many cloud accounts are connected for OneDrive or Dropbox. [CHAR_LIMIT=35]">{0, plural, =1 {# account connected} other {# accounts connected}}</string>
+    <string name="settings_saved_servers_plural" description="ICU plural count of saved network servers shown inside the Network &amp; cloud card in Settings. [CHAR_LIMIT=30]">{0, plural, =1 {# saved server} other {# saved servers}}</string>
+    <string name="settings_network_subtitle" description="Subtitle on the Network &amp; cloud card in Settings when visible. %1$s is the formatted saved server count. [CHAR_LIMIT=80]">SMB, WebDAV, FTP &amp; SAF mounts · %1$s</string>
+    <string name="settings_network_hidden_subtitle" description="Subtitle on the Network &amp; cloud card in Settings when hidden. %1$s is the formatted saved server count. [CHAR_LIMIT=95]">Hidden · Background LAN discovery paused (%1$s)</string>
+    <string name="settings_phone_title" description="Section and sidebar label for the paired companion phone integration. [CHAR_LIMIT=24]">Phone</string>
+    <string name="settings_phone_hidden_subtitle" description="Subtitle on the Phone card in Settings when the section is hidden. [CHAR_LIMIT=95]">Hidden · Background Bluetooth &amp; Cross-Device polling paused</string>
+    <string name="settings_phone_default_subtitle" description="Subtitle on the Phone card in Settings when enabled and no paired phone is currently detected. [CHAR_LIMIT=80]">Cross-Device &amp; USB MTP companion phone integration</string>
+    <string name="settings_linux_mounted_subtitle" description="Subtitle on the Linux files card in Settings when mounted. %1$s is the mount path. [CHAR_LIMIT=80]">Mounted (%1$s)</string>
+    <string name="settings_linux_available_subtitle" description="Subtitle on the Linux files card in Settings when a Linux document provider is detected. [CHAR_LIMIT=70]">Linux development environment available</string>
+    <string name="settings_linux_default_subtitle" description="Subtitle on the Linux files card in Settings when no Linux folder is mounted yet. [CHAR_LIMIT=70]">Android Linux development environment</string>
+    <string name="settings_theme_title" description="Card title in Appearance settings for Light/Dark/System theme selection. [CHAR_LIMIT=24]">Theme</string>
+    <string name="settings_theme_subtitle" description="Card subtitle in Appearance settings explaining that the theme applies across all Wayfinder windows. [CHAR_LIMIT=120]">Choose light, dark, or match Android\'s system theme across all Wayfinder windows.</string>
+    <string name="settings_zoom_title" description="Card title in Appearance settings showing the current interface zoom percentage. %1$d is the zoom percent (70-160). [CHAR_LIMIT=40]">Interface zoom (%1$d%%)</string>
+    <string name="settings_zoom_subtitle" formatted="false" description="Card subtitle in Appearance settings describing the interface zoom slider range. [CHAR_LIMIT=95]">Scale text, icons, and rows across the browser (70%–160%).</string>
+    <string name="settings_zoom_a11y" description="Accessibility label for the interface zoom slider in Settings. [CHAR_LIMIT=30]">Interface zoom</string>
+    <string name="settings_zoom_reset" formatted="false" description="Button label in Appearance settings to reset interface zoom to 100%. [CHAR_LIMIT=30]">Reset (100%)</string>
+    <string name="settings_status_bars_title" description="Card title in Appearance settings for toggling app and system status bars. [CHAR_LIMIT=30]">Status bars</string>
+    <string name="settings_browsing_title" description="Card title in Files &amp; View settings for browsing preferences. [CHAR_LIMIT=30]">Browsing</string>
+    <string name="settings_show_hidden_subtitle" description="Subtitle under Show hidden files toggle in Settings. [CHAR_LIMIT=75]">Display dotfiles and folders starting with ‘.\'</string>
+    <string name="settings_grid_size_title" description="Card title in Files &amp; View settings showing the current grid thumbnail size in dp. %1$d is the dp value. [CHAR_LIMIT=45]">Grid thumbnail size (%1$d dp)</string>
+    <string name="settings_grid_size_subtitle" description="Card subtitle in Files &amp; View settings describing the grid thumbnail slider range. [CHAR_LIMIT=80]">Adjust tile size used in Grid view (80–280 dp).</string>
+    <string name="settings_grid_size_a11y" description="Accessibility label for the grid thumbnail size slider in Settings. [CHAR_LIMIT=35]">Grid thumbnail size</string>
+    <string name="settings_grid_size_reset" description="Button label in Files &amp; View settings resetting grid thumbnail size to 128 dp. [CHAR_LIMIT=30]">Reset (128 dp)</string>
+    <string name="settings_columns_title" description="Card title in Files &amp; View settings for configuring Details view metadata columns. [CHAR_LIMIT=35]">Details view columns</string>
+    <string name="settings_columns_subtitle" description="Card subtitle in Files &amp; View settings explaining column visibility and reordering. [CHAR_LIMIT=110]">Toggle visible metadata columns and change their left-to-right display order.</string>
+    <string name="settings_system_prompts_title" description="Card title in System &amp; About settings for system behavior and prompts. [CHAR_LIMIT=35]">System &amp; prompts</string>
+    <string name="settings_saf_tip_title" description="Toggle row title in System settings for showing the folder-picker mount guidance dialog. [CHAR_LIMIT=45]">Show folder-picker mount tip</string>
+    <string name="settings_saf_tip_subtitle" description="Toggle row subtitle in System settings explaining the folder-picker mount guidance dialog. [CHAR_LIMIT=120]">Display setup guidance before opening Android\'s folder picker for cloud or external storage</string>
+    <string name="settings_about_title" description="Card and dialog title for the About Wayfinder section. [CHAR_LIMIT=30]">About Wayfinder</string>
+    <string name="settings_version_format" description="Version label in About Wayfinder. %1$s is the version name (e.g. 3.1). [CHAR_LIMIT=30]">Version %1$s</string>
+    <string name="settings_about_description" description="Product summary paragraph in Settings About Wayfinder card. [CHAR_LIMIT=220]">Desktop-class file manager for Android laptops, tablets, and phones with multi-tab browsing, dual-pane transfers, archive support, and cloud / LAN storage.</string>
+    <string name="settings_about_copyright" description="Copyright and Apache 2.0 license notice in About Wayfinder. [CHAR_LIMIT=120]">Copyright 2026 The Wayfinder Authors. Licensed under the Apache License, Version 2.0.</string>
+    <string name="settings_privacy_policy" description="Button label opening Wayfinder’s privacy policy webpage. [CHAR_LIMIT=30]">Privacy policy</string>
+    <string name="settings_open_source_licenses" description="Button label revealing third-party open-source license notices. [CHAR_LIMIT=35]">Open-source licenses</string>
+    <string name="settings_hide_open_source_licenses" description="Button label hiding expanded third-party open-source license notices. [CHAR_LIMIT=40]">Hide open-source licenses</string>
+    <string name="settings_loading_notices" description="Placeholder text while open-source license notices are loading from assets. [CHAR_LIMIT=30]">Loading notices…</string>
+    <string name="settings_notices_unavailable" description="Fallback message if THIRD_PARTY_NOTICES.md cannot be read. [CHAR_LIMIT=45]">Open-source notices unavailable.</string>
+    <string name="settings_language_title" description="Card title in System &amp; About settings for app language selection. [CHAR_LIMIT=25]">Language</string>
+    <string name="settings_language_subtitle" description="Card subtitle explaining that Wayfinder follows the device language by default and can be overridden per app. [CHAR_LIMIT=120]">Follows your device language by default, or choose a specific language for Wayfinder.</string>
+    <string name="settings_language_system_default" description="Option label in the Language picker to follow the Android system language. [CHAR_LIMIT=35]">System default</string>
+    <string name="settings_language_system_default_named" description="Current language status when following the system language. %1$s is the active system language display name. [CHAR_LIMIT=65]">System default (%1$s)</string>
+    <string name="settings_language_dialog_title" description="Dialog title for choosing the app language in Settings. [CHAR_LIMIT=35]">Choose language</string>
+    <string name="settings_language_change" description="Button label opening the language picker dialog in Settings. [CHAR_LIMIT=25]">Change language</string>
+    <string name="settings_language_system_settings" description="Secondary button label opening Android’s system per-app language settings screen. [CHAR_LIMIT=40]">System language settings</string>
+
+    <!-- Preview pane -->
+    <string name="preview_items_label" description="Metadata row label in the Details preview pane showing folder item count. [CHAR_LIMIT=20]">Items</string>
+    <string name="preview_location_label" description="Metadata row label in the Details preview pane showing the parent folder location. [CHAR_LIMIT=24]">Location</string>
+    <string name="preview_type_label" description="Metadata row label in the Details preview pane showing the item type. [CHAR_LIMIT=20]">Type</string>
+    <string name="preview_summary_label" description="Metadata row label in the Details preview pane showing an item’s subtitle or summary. [CHAR_LIMIT=24]">Summary</string>
+    <string name="preview_total_size_label" description="Metadata row label in the Details preview pane showing combined size of multi-selected files. [CHAR_LIMIT=24]">Total size</string>
+    <string name="preview_folders_label" description="Metadata row label in the Details preview pane showing count of selected folders. [CHAR_LIMIT=20]">Folders</string>
+    <string name="preview_multiple_subtitle" description="Subtitle in the Details preview pane when multiple items are selected. [CHAR_LIMIT=24]">Multiple</string>
+    <string name="preview_mode_label" description="Metadata row label in the Details preview pane for POSIX file mode/permissions. [CHAR_LIMIT=20]">Mode</string>
+    <string name="preview_tags_label" description="Section heading in the Details preview pane above color tag toggles. [CHAR_LIMIT=20]">Tags</string>
+    <string name="preview_section_heading" description="Section heading in the Details preview pane above an inline text snippet preview. [CHAR_LIMIT=24]">Preview</string>
+    <string name="action_pin" description="Compact action button label in the Details preview pane to pin an item to the sidebar. [CHAR_LIMIT=18]">Pin</string>
+    <string name="action_unpin" description="Compact action button label in the Details preview pane to unpin an item from the sidebar. [CHAR_LIMIT=18]">Unpin</string>
+
+    <!-- Toolbar, menus & sorting -->
+    <string name="sort_ascending" description="Sort menu option to order items ascending (A-Z, oldest-newest, smallest-largest). [CHAR_LIMIT=24]">Ascending</string>
+    <string name="sort_descending" description="Sort menu option to order items descending (Z-A, newest-oldest, largest-smallest). [CHAR_LIMIT=24]">Descending</string>
+    <string name="sort_by_format" description="Menu item and accessibility label for sorting by a given field. %1$s is the sort column label (e.g. Name, Size). [CHAR_LIMIT=38]">Sort by %1$s</string>
+    <string name="sort_ascending_action" description="Overflow menu option to switch sort order to ascending. [CHAR_LIMIT=28]">Sort ascending</string>
+    <string name="sort_descending_action" description="Overflow menu option to switch sort order to descending. [CHAR_LIMIT=28]">Sort descending</string>
+    <string name="tab_default_title" description="Fallback title for a browser tab when no folder name is available. [CHAR_LIMIT=16]">Tab</string>
+    <string name="search_found_so_far" description="Live search counter shown while a recursive search is still running. %1$s is the localized integer count. [CHAR_LIMIT=35]">%1$s found so far…</string>
+    <string name="a11y_checked_on" description="Accessibility description for a checkmark icon next to an enabled menu option. [CHAR_LIMIT=16]">On</string>
+    <string name="menu_sidebar" description="Overflow menu item toggling the navigation sidebar. [CHAR_LIMIT=24]">Sidebar</string>
+    <string name="menu_command_palette_ellipsis" description="Overflow menu item opening the command palette. [CHAR_LIMIT=30]">Command palette…</string>
+    <string name="menu_batch_rename_ellipsis" description="Overflow menu item opening the batch rename dialog. [CHAR_LIMIT=28]">Batch rename…</string>
+    <string name="menu_new_window" description="Overflow menu item opening a new independent Wayfinder window. [CHAR_LIMIT=24]">New window</string>
+
+    <!-- FileList, Phone Hub banner & empty states -->
+    <string name="phone_action_browse_files" description="Button label on the Phone banner opening the Cross-Device phone in the system Files app. [CHAR_LIMIT=28]">Browse in Files</string>
+    <string name="phone_action_quick_share" description="Button label on the Phone banner opening Quick Share received files. [CHAR_LIMIT=24]">Quick Share</string>
+    <string name="phone_action_phone_hub" description="Button label on the Phone banner opening Phone Hub settings. [CHAR_LIMIT=24]">Phone Hub</string>
+    <string name="phone_paired_subtitle" description="Subtitle on the Phone banner indicating the phone is paired via Cross-Device Services / Phone Hub. [CHAR_LIMIT=80]">Paired with laptop via Cross-Device Services / Phone Hub</string>
+    <string name="phone_cross_device_services" description="Default subtitle for a Cross-Device companion phone. [CHAR_LIMIT=35]">Cross-Device Services</string>
+    <string name="phone_internal_storage" description="Default subtitle for a phone’s internal storage. [CHAR_LIMIT=30]">Internal Storage</string>
+    <string name="a11y_pinned" description="Accessibility description for the pin icon badge on a file row. [CHAR_LIMIT=18]">Pinned</string>
+    <string name="a11y_starred" description="Accessibility description for the star icon badge on a file row. [CHAR_LIMIT=18]">Starred</string>
+    <string name="a11y_tagged_color" description="Accessibility description for a color tag dot on a file row. %1$s is the tag label. [CHAR_LIMIT=30]">Tagged %1$s</string>
+    <string name="error_cannot_open_location" description="Error heading shown when a folder or remote location fails to open. [CHAR_LIMIT=40]">Can\'t open this location</string>
+    <string name="action_mount_saf_picker" description="Button label on an error state to mount a folder via Android’s Storage Access Framework picker. [CHAR_LIMIT=38]">Mount via File Picker (SAF)</string>
+    <string name="action_retry" description="Button label to retry loading a failed folder. [CHAR_LIMIT=18]">Retry</string>
+    <string name="action_go_back" description="Button label to navigate back from an error state. [CHAR_LIMIT=20]">Go back</string>
+    <string name="empty_search_in_folder" description="Empty search body when no items match in the current folder without extra filters. %1$s is the search query. [CHAR_LIMIT=100]">Nothing matches “%1$s” in this folder or its subfolders.</string>
+    <string name="empty_search_in_folder_filtered" description="Empty search body when no items match in the current folder with active category/date filters. %1$s is the search query. [CHAR_LIMIT=125]">Nothing matches “%1$s” in this folder or its subfolders with the current filters.</string>
+    <string name="empty_search_everywhere" description="Empty search body when no items match across the device without extra filters. %1$s is the search query. [CHAR_LIMIT=95]">Nothing matches “%1$s” on this device.</string>
+    <string name="empty_search_everywhere_filtered" description="Empty search body when no items match across the device with active filters. %1$s is the search query. [CHAR_LIMIT=115]">Nothing matches “%1$s” on this device with the current filters.</string>
+    <string name="empty_recents_body" description="Empty state subtitle for the Recents view. [CHAR_LIMIT=75]">Files changed in the last 30 days appear here.</string>
+    <string name="empty_starred_body" description="Empty state subtitle for the Starred view. [CHAR_LIMIT=90]">Right-click a file or folder and choose “Add to Starred”.</string>
+    <string name="empty_phone_cross_device_title" description="Empty state heading for the Phone view when Cross-Device Services is available. [CHAR_LIMIT=35]">Cross-Device Phone</string>
+    <string name="empty_phone_connect_title" description="Empty state heading for the Phone view when prompting to connect phone storage. [CHAR_LIMIT=35]">Connect Phone Storage</string>
+    <string name="empty_phone_usb_body" description="Empty state body explaining how to grant USB MTP access for a detected phone. %1$s is the phone name. [CHAR_LIMIT=150]">Select %1$s in the system folder picker once to browse all folders over USB File Transfer (MTP).</string>
+    <string name="empty_phone_quick_access_body" description="Empty state body explaining how to browse or import files from a Cross-Device phone. [CHAR_LIMIT=220]">Open your Cross-Device phone in a side-by-side Files window (and drag files straight into Wayfinder), import files wirelessly, or connect over USB File Transfer (MTP) to browse phone folders directly inside Wayfinder.</string>
+    <string name="empty_phone_paired_body" description="Empty state body explaining wireless import or USB MTP mount for a paired phone. %1$s is the phone name. [CHAR_LIMIT=180]">Import files wirelessly from %1$s via Cross-Device Services, or connect over USB File Transfer (MTP) to mount full phone folders.</string>
+    <string name="empty_phone_generic_body" description="Empty state body explaining wireless import or USB MTP mount when no phone is paired yet. [CHAR_LIMIT=180]">Import files wirelessly from a phone linked in Cross-Device Services (Phone Hub), or connect via USB File Transfer (MTP) to mount phone folders.</string>
+    <string name="action_mount_usb_phone_folders" description="Primary button in Phone empty state to open the USB MTP folder picker. [CHAR_LIMIT=36]">Mount USB phone folders…</string>
+    <string name="action_browse_phone_files_window" description="Button in Phone empty state opening the phone in a side-by-side system Files window. [CHAR_LIMIT=40]">Browse phone in Files window</string>
+    <string name="action_import_files_ellipsis" description="Button in Phone empty state to import files wirelessly. [CHAR_LIMIT=28]">Import files…</string>
+    <string name="action_import_files_from_phone_ellipsis" description="Button in Phone empty state to import files from the phone. [CHAR_LIMIT=36]">Import files from phone…</string>
+    <string name="action_mount_usb_phone_mtp" description="Button in Phone empty state to mount USB phone storage via MTP. [CHAR_LIMIT=36]">Mount USB phone (MTP)…</string>
+    <string name="action_allow_bluetooth_detection" description="Button in Phone empty state requesting Bluetooth permission to detect paired phones. [CHAR_LIMIT=38]">Allow Bluetooth detection</string>
+    <string name="empty_tag_title" description="Empty state heading for a color tag view with no matching items. %1$s is the color tag name. [CHAR_LIMIT=45]">Nothing tagged “%1$s”</string>
+    <string name="empty_tag_body" description="Empty state subtitle for a color tag view. [CHAR_LIMIT=95]">Right-click items and choose Color tags to organize files.</string>
+    <string name="empty_archive_folder_title" description="Empty state heading when an archive subfolder has no entries. [CHAR_LIMIT=50]">This folder in the archive is empty</string>
+    <string name="empty_network_scanning_title" description="Heading shown in Network view while scanning the LAN for servers. [CHAR_LIMIT=35]">Looking for servers…</string>
+    <string name="empty_network_none_title" description="Heading shown in Network view when LAN discovery finds no servers. [CHAR_LIMIT=30]">No servers found</string>
+    <string name="empty_network_body" description="Helper subtitle in Network empty state showing example server URLs. [CHAR_LIMIT=110]">Connect to a server by address, e.g. smb://nas/media, davs://cloud/dav or ftp://host</string>
+    <string name="empty_trash_body" description="Empty state subtitle for the Trash view. [CHAR_LIMIT=85]">Deleted files appear here until you empty the Trash.</string>
+    <string name="empty_folder_body" description="Empty state subtitle for an ordinary empty folder. [CHAR_LIMIT=90]">Right-click or press Ctrl+Shift+N to create a new folder.</string>
+    <string name="a11y_sorted_ascending" description="Accessibility description for the ascending sort arrow icon in Details column headers. [CHAR_LIMIT=28]">Sorted ascending</string>
+    <string name="a11y_sorted_descending" description="Accessibility description for the descending sort arrow icon in Details column headers. [CHAR_LIMIT=28]">Sorted descending</string>
+    <string name="a11y_open_item" description="Accessibility click action label for opening a file or folder. %1$s is the item name. [CHAR_LIMIT=45]">Open %1$s</string>
+    <string name="status_bar_shortcuts_hint" description="Compact keyboard shortcut hint shown on the right side of the bottom status bar on wide screens. [CHAR_LIMIT=95]">Space: Quick Look • F3: Split view • Ctrl+K: Commands • F1: Shortcuts</string>
+    <string name="empty_column_folder" description="Placeholder text inside an empty Miller column in Columns view. [CHAR_LIMIT=24]">Empty folder</string>
+    <string name="file_modified_format" description="Modified timestamp caption in Column preview card. %1$s is the formatted date string. [CHAR_LIMIT=45]">Modified %1$s</string>
+
+    <!-- Connect to Server dialog -->
+    <string name="connect_server_title" description="Title of the Connect to Server dialog. [CHAR_LIMIT=30]">Connect to Server</string>
+    <string name="connect_cleartext_warning" description="Security warning in Connect to Server dialog when plaintext FTP or HTTP WebDAV is selected with credentials. %1$s is the selected protocol, %2$s is the secure alternative. [CHAR_LIMIT=130]">Warning: Credentials and files are sent unencrypted over %1$s. Prefer %2$s.</string>
+    <string name="connect_address_label" description="Label for the combined server URL or UNC path field in Connect to Server dialog. [CHAR_LIMIT=40]">Server address or UNC path</string>
+    <string name="connect_host_label" description="Label for the hostname or IP address field in Connect to Server dialog. [CHAR_LIMIT=20]">Host</string>
+    <string name="connect_port_label" description="Label for the network port number field in Connect to Server dialog. [CHAR_LIMIT=16]">Port</string>
+    <string name="connect_share_optional_label" description="Label for the optional SMB share/folder field in Connect to Server dialog. [CHAR_LIMIT=38]">Share / folder (optional)</string>
+    <string name="connect_base_path_optional_label" description="Label for the optional WebDAV/FTP base path field in Connect to Server dialog. [CHAR_LIMIT=34]">Base path (optional)</string>
+    <string name="connect_guest_label" description="Toggle label for SMB guest sign-in in Connect to Server dialog. [CHAR_LIMIT=20]">Guest</string>
+    <string name="connect_anonymous_label" description="Toggle label for anonymous FTP/WebDAV access in Connect to Server dialog. [CHAR_LIMIT=24]">Anonymous</string>
+    <string name="connect_username_label" description="Label for the user name field in Connect to Server dialog. [CHAR_LIMIT=24]">User name</string>
+    <string name="connect_password_saved_label" description="Label for the password field when a saved password already exists in Connect to Server dialog. [CHAR_LIMIT=30]">Password (saved)</string>
+    <string name="connect_sidebar_name_optional_label" description="Label for the optional custom sidebar alias field in Connect to Server dialog. [CHAR_LIMIT=36]">Sidebar name (optional)</string>
+    <string name="connect_remember_credentials" description="Checkbox label in Connect to Server dialog to save encrypted credentials. [CHAR_LIMIT=55]">Remember credentials (stored encrypted)</string>
+    <string name="connect_connected_ms" description="Success status after testing a server connection. %1$d is the round-trip latency in milliseconds. [CHAR_LIMIT=35]">Connected (%1$d ms)</string>
+    <string name="connect_failed" description="Fallback error status when testing a server connection fails without a message. [CHAR_LIMIT=30]">Connection failed</string>
+    <string name="connect_test_connection" description="Button label to test server connectivity before mounting. [CHAR_LIMIT=28]">Test connection</string>
+    <string name="connect_saved_servers" description="Section heading above saved server chips in Connect to Server dialog. [CHAR_LIMIT=28]">Saved servers</string>
+    <string name="connect_and_mount" description="Confirm button label in Connect to Server dialog. [CHAR_LIMIT=28]">Connect &amp; Mount</string>
+
+    <!-- Dropbox & OneDrive sign-in dialogs -->
+    <string name="cloud_sign_in_to_email" description="Dialog title when re-authenticating an existing Dropbox or OneDrive account. %1$s is the account email. [CHAR_LIMIT=60]">Sign in to %1$s</string>
+    <string name="dropbox_mode_browser_desc" description="Info callout describing Dropbox browser OAuth + PKCE sign-in. %1$s is the redirect URI. [CHAR_LIMIT=220]">Signs in directly with Dropbox via OAuth 2.0 + PKCE in your browser and returns via %1$s. Refresh tokens are encrypted in Android hardware Keystore.</string>
+    <string name="dropbox_mode_code_desc" description="Info callout describing Dropbox no-redirect code paste sign-in. [CHAR_LIMIT=220]">Opens Dropbox\'s no-redirect authorization page so you can approve on this device or another phone/laptop and paste the displayed code — no Redirect URI setup required.</string>
+    <string name="dropbox_advanced_app_key" description="Expandable section header in Dropbox dialog for configuring a custom Dropbox App Key. [CHAR_LIMIT=48]">Advanced: Custom Dropbox App Key</string>
+    <string name="dropbox_setup_guide_title" description="Heading for the 1-time custom Dropbox App Key setup instructions. [CHAR_LIMIT=55]">1-time Dropbox App Key setup (free, 2 min)</string>
+    <string name="dropbox_setup_guide_steps" description="Numbered steps explaining how to create a Dropbox App Key. %1$s is the redirect URI. [CHAR_LIMIT=420]">1. Open Dropbox App Console → Create app → Scoped access → Full Dropbox.\n2. Under Permissions, enable files.metadata.read, files.content.read, files.content.write, and account_info.read (click Submit).\n3. Under Settings → Redirect URIs, add %1$s (optional if using Paste Code mode), then paste your App key below.</string>
+    <string name="dropbox_open_app_console" description="Button label opening the Dropbox App Console in the browser. [CHAR_LIMIT=30]">Open App Console</string>
+    <string name="dropbox_copy_redirect_uri" description="Button label copying the Dropbox OAuth redirect URI to the clipboard. [CHAR_LIMIT=30]">Copy Redirect URI</string>
+    <string name="dropbox_app_key_invalid" description="Validation helper text shown when the entered Dropbox App Key format is invalid. [CHAR_LIMIT=75]">Must be an 8–64 character alphanumeric Dropbox App key</string>
+    <string name="dropbox_alias_placeholder" description="Placeholder example for the optional Dropbox sidebar alias field. [CHAR_LIMIT=30]">Dropbox · Personal</string>
+    <string name="dropbox_code_paste_prompt" description="Instruction text shown above the authorization code field in Dropbox Paste Code mode. [CHAR_LIMIT=110]">Approve access in your browser, then paste the authorization code shown by Dropbox:</string>
+    <string name="dropbox_reopen_sign_in_page" description="Button label reopening the Dropbox authorization webpage. [CHAR_LIMIT=30]">Reopen Sign-In Page</string>
+    <string name="dropbox_copy_sign_in_link" description="Button label copying the Dropbox authorization URL to the clipboard. [CHAR_LIMIT=30]">Copy Sign-In Link</string>
+    <string name="dropbox_paste_code_placeholder" description="Placeholder hint inside the Dropbox authorization code text field. [CHAR_LIMIT=40]">Paste authorization code here</string>
+    <string name="dropbox_waiting_browser" description="Progress message while waiting for the user to complete Dropbox browser sign-in. [CHAR_LIMIT=65]">Waiting for Dropbox sign-in in your browser…</string>
+    <string name="dropbox_verifying_code" description="Progress message while exchanging the pasted Dropbox authorization code. [CHAR_LIMIT=65]">Verifying authorization code with Dropbox…</string>
+    <string name="action_cancel_sign_in" description="Button label canceling an in-progress cloud OAuth sign-in flow. [CHAR_LIMIT=25]">Cancel sign-in</string>
+    <string name="onedrive_mode_browser_desc" description="Info callout describing Microsoft OneDrive browser OAuth + PKCE sign-in. [CHAR_LIMIT=220]">Signs in directly with Microsoft via OAuth 2.0 + PKCE in your browser. Mounts your full top-level OneDrive root, and encrypts your refresh token in Android hardware Keystore.</string>
+    <string name="onedrive_mode_device_code_desc" description="Info callout describing Microsoft OneDrive Device Code sign-in. [CHAR_LIMIT=240]">Displays an 8-character Microsoft code you can approve at microsoft.com/devicelogin on your phone or laptop — ideal for hardware keys, passkeys, or enterprise Conditional Access.</string>
+    <string name="onedrive_advanced_client_id" description="Expandable section header in OneDrive dialog for configuring a custom Entra Client ID. [CHAR_LIMIT=60]">Advanced: Custom Entra Application (Client) ID</string>
+    <string name="onedrive_setup_guide_title" description="Heading for the 1-time Entra Client ID setup instructions. [CHAR_LIMIT=55]">1-time Entra Client ID setup (free, 2 min)</string>
+    <string name="onedrive_setup_guide_steps" description="Numbered steps explaining how to register a Microsoft Entra app for OneDrive. [CHAR_LIMIT=440]">1. Open Entra App Registrations → New registration → select Personal &amp; organizational accounts.\n2. Under Authentication → Mobile &amp; desktop applications, add redirect URI http://localhost and enable Allow public client flows (for Device Code).\n3. Paste the Application (client) ID UUID below — Wayfinder remembers it for future accounts.</string>
+    <string name="onedrive_open_entra_portal" description="Button label opening the Microsoft Entra App Registrations portal. [CHAR_LIMIT=30]">Open Entra Portal</string>
+    <string name="onedrive_copy_localhost" description="Button label copying http://localhost to the clipboard. [CHAR_LIMIT=32]">Copy http://localhost</string>
+    <string name="onedrive_client_id_invalid" description="Validation helper text shown when the entered Entra Client ID is not a valid UUID. [CHAR_LIMIT=85]">Must be a 36-character Microsoft Entra Application (Client) ID UUID</string>
+    <string name="onedrive_alias_placeholder" description="Placeholder example for the optional OneDrive sidebar alias field. [CHAR_LIMIT=30]">OneDrive · Personal</string>
+    <string name="onedrive_enter_code_at" description="Instruction above the 8-character Microsoft device code. %1$s is the verification host (e.g. microsoft.com/devicelogin). [CHAR_LIMIT=65]">Enter this code at %1$s</string>
+    <string name="onedrive_copy_code" description="Button label copying the Microsoft device sign-in code. [CHAR_LIMIT=22]">Copy code</string>
+    <string name="onedrive_open_sign_in_page" description="Button label opening Microsoft’s device sign-in webpage. [CHAR_LIMIT=28]">Open sign-in page</string>
+    <string name="onedrive_waiting_browser" description="Progress message while waiting for the user to finish Microsoft browser sign-in. [CHAR_LIMIT=65]">Waiting for Microsoft sign-in in your browser…</string>
+    <string name="onedrive_waiting_approval" description="Progress message while polling for Microsoft Device Code approval. [CHAR_LIMIT=40]">Waiting for approval…</string>
+    <string name="onedrive_requesting_code" description="Progress message while requesting a Microsoft Device Code. [CHAR_LIMIT=55]">Requesting sign-in code from Microsoft…</string>
+
+    <!-- Sidebar -->
+    <string name="sidebar_phone_subtitle" description="Sidebar subtitle under Phone when Cross-Device integration is available. [CHAR_LIMIT=45]">Cross-Device · Browse or import</string>
+    <string name="sidebar_pin_hint" description="Placeholder helper text inside the Pinned section of the sidebar when nothing is pinned yet. [CHAR_LIMIT=80]">Right-click a file or folder and choose “Pin to sidebar”</string>
+    <string name="sidebar_linux_click_mount" description="Sidebar subtitle under Linux files prompting the user to click to mount. [CHAR_LIMIT=40]">Click to mount Linux folder</string>
+    <string name="sidebar_managed_profile" description="Sidebar subtitle under a Work/School managed profile switcher item. [CHAR_LIMIT=30]">Managed profile</string>
+    <string name="sidebar_drive_sign_in" description="Sidebar action row prompting the user to sign in to Google Drive. [CHAR_LIMIT=36]">Sign in to Google Drive…</string>
+    <string name="sidebar_drive_subtitle" description="Sidebar subtitle under Sign in to Google Drive. [CHAR_LIMIT=50]">Connect account or mount Drive folder</string>
+    <string name="sidebar_mount_cloud_saf" description="Sidebar action row to mount a cloud or SAF storage provider. [CHAR_LIMIT=32]">Mount Cloud / SAF…</string>
+
+    <!-- Dialogs, Shortcuts dialog & QuickLook -->
+    <string name="shortcuts_dialog_title" description="Title of the Keyboard &amp; trackpad shortcuts help dialog. [CHAR_LIMIT=42]">Keyboard &amp; trackpad shortcuts</string>
+    <string name="shortcuts_group_quick_look" description="Section heading for Quick Look shortcuts inside the Keyboard shortcuts dialog. [CHAR_LIMIT=24]">Quick Look</string>
+    <string name="shortcut_row_next_prev_tab" description="Shortcut description for cycling to next or previous tab. [CHAR_LIMIT=34]">Next / previous tab</string>
+    <string name="shortcut_row_move_tab_lr" description="Shortcut description for moving a tab left or right. [CHAR_LIMIT=34]">Move tab left / right</string>
+    <string name="shortcut_row_back_forward" description="Shortcut description for browser back and forward navigation. [CHAR_LIMIT=28]">Back / forward</string>
+    <string name="shortcut_row_ql_open_close" description="Shortcut description for opening or closing Quick Look. [CHAR_LIMIT=36]">Open / close Quick Look</string>
+    <string name="shortcut_row_ql_prev_next" description="Shortcut description for moving to previous or next item in Quick Look. [CHAR_LIMIT=32]">Previous / next item</string>
+    <string name="shortcut_row_ql_play_pause" description="Shortcut description for playing or pausing media/GIF in Quick Look. [CHAR_LIMIT=38]">Play / pause media or GIF</string>
+    <string name="shortcut_row_ql_seek_10s" description="Shortcut description for rewinding or fast-forwarding 10 seconds in Quick Look. [CHAR_LIMIT=40]">Rewind / fast-forward 10s</string>
+    <string name="shortcut_row_ql_mute" description="Shortcut description for muting or unmuting audio in Quick Look. [CHAR_LIMIT=32]">Mute / unmute audio</string>
+    <string name="shortcut_row_select_all_invert_none" description="Shortcut description for select all, invert selection, and clear selection. [CHAR_LIMIT=42]">Select all / invert / none</string>
+    <string name="shortcut_row_extend_selection" description="Shortcut description for extending selection with Shift. [CHAR_LIMIT=30]">Extend selection</string>
+    <string name="shortcut_row_toggle_item" description="Shortcut description for toggling a single item’s selection. [CHAR_LIMIT=26]">Toggle item</string>
+    <string name="shortcut_row_cut_copy_paste" description="Shortcut description for cut, copy, and paste. [CHAR_LIMIT=30]">Cut / copy / paste</string>
+    <string name="shortcut_row_undo_redo" description="Shortcut description for undo and redo. [CHAR_LIMIT=24]">Undo / redo</string>
+    <string name="shortcut_row_rename_batch" description="Shortcut description for rename and batch rename. [CHAR_LIMIT=34]">Rename / batch rename</string>
+    <string name="shortcut_row_delete_perm" description="Shortcut description for delete and permanent delete. [CHAR_LIMIT=38]">Delete / delete permanently</string>
+    <string name="shortcut_row_new_folder_file" description="Shortcut description for creating a new folder or text file. [CHAR_LIMIT=38]">New folder / text file</string>
+    <string name="shortcut_row_view_modes" description="Shortcut description for switching between Details, Grid, and Columns views. [CHAR_LIMIT=38]">Details / grid / columns</string>
+    <string name="shortcut_row_zoom_grid" description="Shortcut description for zooming grid tiles with Ctrl+scroll. [CHAR_LIMIT=24]">Zoom grid</string>
+    <string name="shortcut_row_hidden_files" description="Shortcut description for toggling hidden files. [CHAR_LIMIT=24]">Hidden files</string>
+    <string name="shortcut_row_zoom_controls" description="Shortcut description for interface zoom in, out, and reset. [CHAR_LIMIT=45]">Interface zoom in / out / reset</string>
+    <string name="shortcut_row_this_help" description="Shortcut description for opening the Keyboard shortcuts dialog (F1). [CHAR_LIMIT=24]">This help</string>
+    <string name="shortcut_row_copy_move_pane" description="Shortcut description for copying or moving selection to the other dual pane. [CHAR_LIMIT=38]">Copy / move to other pane</string>
+    <string name="dialog_rename_count_plural" description="ICU plural title of the Batch Rename dialog. [CHAR_LIMIT=38]">{0, plural, =1 {Rename # item} other {Batch rename # items}}</string>
+    <string name="saf_tip_generic_body" description="Body paragraph in the generic SAF folder-picker tip dialog explaining why Android blocks selecting the top-level root. [CHAR_LIMIT=280]">In the file picker, open any folder inside your Drive or storage (e.g. Work, Documents, or create a new folder).\n\nAndroid blocks selecting the top-level root folder — once you\'re inside a folder, tap “Use this folder” and “Allow”.</string>
+    <string name="action_open_folder" description="Button label in Quick Look to open a previewed folder. [CHAR_LIMIT=24]">Open folder</string>
+    <string name="quicklook_no_preview_archive" description="Placeholder message in Quick Look when a file is inside an archive. [CHAR_LIMIT=85]">Preview isn\'t available inside archives. Press Enter to open.</string>
+    <string name="quicklook_no_preview_remote" description="Placeholder message in Quick Look when a file is on a network/cloud mount. [CHAR_LIMIT=95]">Preview isn\'t available for network and cloud files yet. Press Enter to open.</string>
+    <string name="quicklook_cant_read_archive" description="Error message in Quick Look when reading an archive fails. %1$s is the error detail. [CHAR_LIMIT=120]">Couldn\'t read this archive: %1$s</string>
+    <string name="quicklook_no_preview_type" description="Default placeholder message in Quick Look for binary or unsupported file types. [CHAR_LIMIT=65]">No preview available for this file type.</string>
+    <string name="quicklook_computing_hashes" description="Progress message while computing SHA-256 and CRC32 checksums. [CHAR_LIMIT=40]">Computing SHA-256 &amp; CRC32…</string>
+    <string name="quicklook_computing_hashes_pct" description="Progress message with percentage while computing SHA-256 and CRC32 checksums. %1$d is percent 0-100. [CHAR_LIMIT=45]">Computing SHA-256 &amp; CRC32… %1$d%%</string>
+    <string name="quicklook_cant_read_file" description="Error message when reading a file for preview or checksum fails. %1$s is the error detail. [CHAR_LIMIT=120]">Couldn\'t read file: %1$s</string>
+    <string name="quicklook_cant_render_pdf" description="Error message in Quick Look when a PDF file cannot be rendered. [CHAR_LIMIT=45]">Couldn\'t render this PDF.</string>
+    <string name="quicklook_preview_truncated" description="Suffix appended to truncated plain-text previews in Quick Look. [CHAR_LIMIT=35]">… (preview truncated)</string>
+
+    <!-- AppRoot picker, drag overlay, toasts & AdaptiveHelpers -->
+    <string name="drag_move_to_trash" description="Drag badge label when hovering dragged items over Trash. %1$s is the item name or count. [CHAR_LIMIT=55]">Move %1$s to Trash</string>
+    <string name="drag_copy_to" description="Drag badge label when copying dragged items onto a folder. %1$s is the item name or count, %2$s is the target folder name. [CHAR_LIMIT=65]">Copy %1$s to %2$s</string>
+    <string name="drag_move_to" description="Drag badge label when moving dragged items onto a folder. %1$s is the item name or count, %2$s is the target folder name. [CHAR_LIMIT=65]">Move %1$s to %2$s</string>
+    <string name="drag_more_items_plural" description="ICU plural label for OS drag-and-drop shadow showing first filename plus remaining count. {0} is remaining count, {1} is first filename. [CHAR_LIMIT=50]">{0, plural, =1 {{1} + # more} other {{1} + # more}}</string>
+    <string name="picker_select_files_plural" description="ICU plural confirm button label in file picker mode. [CHAR_LIMIT=28]">{0, plural, =1 {Select File} other {Select # Files}}</string>
+    <string name="picker_use_this_folder" description="Confirm button label in folder picker mode (ACTION_OPEN_DOCUMENT_TREE). [CHAR_LIMIT=28]">Use this folder</string>
+    <string name="action_save" description="Confirm button label in Save As file picker mode (ACTION_CREATE_DOCUMENT). [CHAR_LIMIT=18]">Save</string>
+    <string name="picker_open_multiple_title" description="Prompt title in multi-file picker mode. [CHAR_LIMIT=60]">Select files to open in the requesting app</string>
+    <string name="picker_open_single_title" description="Prompt title in single-file picker mode. [CHAR_LIMIT=60]">Select a file to open in the requesting app</string>
+    <string name="picker_accepts_format" description="Hint fragment in file picker mode describing accepted MIME types. %1$s is the MIME description. [CHAR_LIMIT=45]">Accepts %1$s</string>
+    <string name="picker_ctrl_click_hint" description="Hint fragment in multi-file picker mode explaining Ctrl+click. [CHAR_LIMIT=42]">Ctrl+click to select several</string>
+    <string name="picker_double_click_hint" description="Hint fragment in file picker mode explaining double-click. [CHAR_LIMIT=40]">Double-click a file to choose</string>
+    <string name="picker_grant_folder_title" description="Prompt title in folder-access picker mode. [CHAR_LIMIT=35]">Grant access to folder</string>
+    <string name="picker_grant_folder_body" description="Prompt subtitle in folder-access picker mode. %1$s is the folder name. [CHAR_LIMIT=85]">Allow the requesting app to access %1$s</string>
+    <string name="picker_save_in_title" description="Prompt title in Save As picker mode. %1$s is the destination folder name. [CHAR_LIMIT=55]">Save file in %1$s</string>
+    <string name="picker_file_name_label" description="Text field label for the target filename in Save As picker mode. [CHAR_LIMIT=24]">File name</string>
+    <string name="toast_copied_what" description="Toast confirmation after copying a text field (e.g. Path, SHA-256, Redirect URI). %1$s is the field name. [CHAR_LIMIT=40]">%1$s copied</string>
+    <string name="toast_no_browser_for_url" description="Toast error when no browser app can open an external URL. %1$s is the URL. [CHAR_LIMIT=90]">No browser available to open %1$s</string>
+    <string name="toast_no_document_provider" description="Toast error when Android has no system document picker available. [CHAR_LIMIT=55]">No document provider is available</string>
+    <string name="toast_cannot_share_selected_file" description="Toast error when returning a picked file to a requesting app fails. [CHAR_LIMIT=55]">Couldn\'t share the selected file</string>
+    <string name="toast_cannot_share_selected_file_detail" description="Toast error with detail when returning a picked file fails. %1$s is the error detail. [CHAR_LIMIT=95]">Couldn\'t share the selected file: %1$s</string>
+    <string name="toast_cannot_grant_folder_access" description="Toast error when granting folder access in picker mode fails. [CHAR_LIMIT=50]">Couldn\'t grant folder access</string>
+    <string name="toast_cannot_grant_folder_access_detail" description="Toast error with detail when granting folder access fails. %1$s is the error detail. [CHAR_LIMIT=90]">Couldn\'t grant folder access: %1$s</string>
+    <string name="toast_cannot_save_file" description="Toast error when saving a file in Save As picker mode fails. [CHAR_LIMIT=45]">Couldn\'t save file</string>
+    <string name="toast_cannot_save_file_detail" description="Toast error with detail when saving a file fails. %1$s is the error detail. [CHAR_LIMIT=85]">Couldn\'t save file: %1$s</string>
+    <string name="toast_cannot_open_from_location" description="Toast error when an external app cannot access a file at its current location. %1$s is the file name. [CHAR_LIMIT=90]">%1$s can\'t be opened by other apps from this location</string>
+    <string name="chooser_open_with" description="Android share/open chooser dialog title for Open with. [CHAR_LIMIT=25]">Open with</string>
+    <string name="toast_no_app_can_open" description="Toast error when no installed app handles the file type. %1$s is the file name. [CHAR_LIMIT=60]">No app can open %1$s</string>
+    <string name="toast_cannot_share_from_location" description="Toast error when selected files cannot be shared via FileProvider. [CHAR_LIMIT=70]">These files can\'t be shared from this location</string>
+    <string name="toast_cannot_open_new_window" description="Toast error when Android refuses to launch a detached tab in a new window. [CHAR_LIMIT=45]">Couldn\'t open a new window</string>
+    <string name="clip_selected_files" description="ClipData description label for files returned by the file picker. [CHAR_LIMIT=28]">Selected files</string>
+    <string name="clip_shared_files" description="ClipData description label for files shared via ACTION_SEND. [CHAR_LIMIT=24]">Shared files</string>
+
+    <!-- BrowserViewModel, CommandPalette & ContextMenus -->
+    <string name="storage_free_format" description="Sidebar subtitle under Internal storage showing available free space. %1$s is the formatted size (e.g. 42 GB). [CHAR_LIMIT=28]">%1$s free</string>
+    <string name="mount_cloud_provider_subtitle" description="Sidebar subtitle for a Storage Access Framework cloud or external storage mount. [CHAR_LIMIT=40]">Cloud / storage provider</string>
+    <string name="error_sign_in_required" description="Fallback tab error message when authentication is required for a remote location. [CHAR_LIMIT=35]">Sign in required</string>
+    <string name="error_cannot_open_folder" description="Fallback tab error message when listing a folder fails. [CHAR_LIMIT=40]">Couldn\'t open this folder</string>
+    <string name="error_cannot_open_recents" description="Fallback tab error message when loading Recents fails. [CHAR_LIMIT=35]">Couldn\'t open Recents</string>
+    <string name="toast_unable_open_settings" description="Toast error when launching Android system settings fails. [CHAR_LIMIT=40]">Unable to open settings</string>
+    <string name="toast_select_items_move" description="Toast hint when trying to move to the other pane with nothing selected. [CHAR_LIMIT=40]">Select items to move</string>
+    <string name="toast_select_items_copy" description="Toast hint when trying to copy to the other pane with nothing selected. [CHAR_LIMIT=40]">Select items to copy</string>
+    <string name="toast_cannot_move_there" description="Toast error when trying to move items into a read-only or same destination. [CHAR_LIMIT=35]">Can\'t move there</string>
+    <string name="toast_cannot_copy_there" description="Toast error when trying to copy items into a read-only or same destination. [CHAR_LIMIT=35]">Can\'t copy there</string>
+    <string name="toast_cannot_move_out_of_trash" description="Toast error when attempting to move items out of Trash instead of restoring them. [CHAR_LIMIT=45]">Can\'t move items out of Trash</string>
+    <string name="toast_cannot_open_location" description="Toast error when an entered address or path cannot be opened. [CHAR_LIMIT=40]">Can\'t open this location</string>
+    <string name="toast_file_cannot_be_opened" description="Toast error when a file fails safety checks before opening. [CHAR_LIMIT=40]">This file can\'t be opened</string>
+    <string name="op_extracting" description="Progress bar title while extracting an archive. [CHAR_LIMIT=24]">Extracting</string>
+    <string name="op_preparing" description="Progress bar title while preparing a file for opening. [CHAR_LIMIT=24]">Preparing</string>
+    <string name="op_downloading" description="Progress bar title while downloading a remote file. [CHAR_LIMIT=24]">Downloading</string>
+    <string name="op_duplicating" description="Progress bar title while duplicating selected items. [CHAR_LIMIT=24]">Duplicating</string>
+    <string name="op_creating" description="Progress bar title while creating a new file or folder. [CHAR_LIMIT=24]">Creating</string>
+    <string name="op_compressing" description="Progress bar title while compressing items into a ZIP archive. [CHAR_LIMIT=24]">Compressing</string>
+    <string name="op_preparing_share" description="Progress bar title while staging files to share. [CHAR_LIMIT=28]">Preparing share</string>
+    <string name="op_undoing" description="Progress bar title while undoing a file operation. [CHAR_LIMIT=24]">Undoing</string>
+    <string name="op_redoing" description="Progress bar title while redoing a file operation. [CHAR_LIMIT=24]">Redoing</string>
+    <string name="toast_cannot_unlock_archive" description="Fallback toast error when unlocking an encrypted archive fails. [CHAR_LIMIT=40]">Couldn\'t unlock archive</string>
+    <string name="toast_archive_folders_cannot_be_pinned" description="Toast error when trying to pin a folder inside an archive. [CHAR_LIMIT=55]">Folders inside archives can\'t be pinned</string>
+    <string name="toast_cancelled" description="Toast confirmation when an in-progress file operation is cancelled. [CHAR_LIMIT=24]">Cancelled</string>
+    <string name="toast_op_failed" description="Fallback toast error when an operation fails without an error message. %1$s is the operation title. [CHAR_LIMIT=45]">%1$s failed</string>
+    <string name="toast_select_local_files_share" description="Toast hint when Share is invoked with no local files selected. [CHAR_LIMIT=45]">Select local files to share</string>
+    <string name="toast_file_cannot_be_shared" description="Toast error when a file fails safety checks before sharing. [CHAR_LIMIT=40]">This file can\'t be shared</string>
+    <string name="toast_copied_single_here" description="Toast confirmation after copying one dropped/imported item into the current folder. %1$s is the file name. [CHAR_LIMIT=65]">Copied “%1$s” here</string>
+    <string name="toast_copied_many_here_plural" description="ICU plural toast confirmation after copying dropped/imported items into the current folder. [CHAR_LIMIT=45]">{0, plural, =1 {Copied # item here} other {Copied # items here}}</string>
+    <string name="toast_imported_files_plural" description="ICU plural toast confirmation after importing files from a companion phone or picker. {0} is file count, {1} is destination folder name. [CHAR_LIMIT=70]">{0, plural, =1 {Imported # file to {1}} other {Imported # files to {1}}}</string>
+    <string name="toast_cannot_keep_access" description="Toast error when persisting SAF tree URI permissions fails. [CHAR_LIMIT=55]">Couldn\'t keep access to this location</string>
+    <string name="toast_cannot_save_here" description="Toast error when trying to save a file into a virtual or read-only folder. [CHAR_LIMIT=50]">Cannot save files in this location</string>
+    <string name="toast_cannot_create_file" description="Fallback toast error when creating a file in Save As mode fails. [CHAR_LIMIT=35]">Couldn\'t create file</string>
+    <string name="toast_select_a_file" description="Toast hint in picker mode when confirming without selecting a file. [CHAR_LIMIT=28]">Select a file</string>
+    <string name="toast_picker_single_file_only" description="Toast error in single-file picker mode when multiple files are selected. [CHAR_LIMIT=55]">The requesting app accepts a single file</string>
+    <string name="toast_picker_expects_kind" description="Toast error in picker mode when the selected file does not match the requested MIME type. %1$s is the expected type description. [CHAR_LIMIT=80]">The requesting app expects %1$s</string>
+    <string name="picker_different_file_kind" description="Fallback phrase inserted into toast_picker_expects_kind when no friendly MIME description is available. [CHAR_LIMIT=35]">a different kind of file</string>
+    <string name="error_enter_valid_server" description="Validation error when testing a server connection with an invalid host. [CHAR_LIMIT=45]">Enter a valid server address</string>
+    <string name="error_server_needs_credentials" description="Authentication error when a server rejects anonymous access. [CHAR_LIMIT=65]">The server requires a user name and password</string>
+    <string name="error_sign_in_failed_creds" description="Authentication error when server sign-in fails with provided credentials. [CHAR_LIMIT=75]">Sign-in failed: check the user name and password</string>
+    <string name="error_onedrive_invalid_client_id" description="Validation error when starting OneDrive sign-in with an invalid Entra Client ID. [CHAR_LIMIT=65]">Enter a valid Entra Application (Client) ID UUID</string>
+    <string name="error_onedrive_sign_in_failed" description="Fallback error when Microsoft OneDrive browser sign-in fails. [CHAR_LIMIT=50]">Microsoft OneDrive sign-in failed</string>
+    <string name="error_onedrive_device_code_failed" description="Fallback error when Microsoft OneDrive device code sign-in fails. [CHAR_LIMIT=60]">Microsoft OneDrive device code sign-in failed</string>
+    <string name="toast_onedrive_quota_failed" description="Toast error when refreshing OneDrive storage quota fails. [CHAR_LIMIT=55]">Couldn\'t refresh OneDrive storage quota</string>
+    <string name="toast_onedrive_link_failed" description="Toast error when opening a OneDrive item’s web link fails. [CHAR_LIMIT=50]">Couldn\'t resolve OneDrive web link</string>
+    <string name="error_dropbox_invalid_app_key" description="Validation error when starting Dropbox sign-in with an invalid App Key. [CHAR_LIMIT=45]">Enter a valid Dropbox App Key</string>
+    <string name="error_dropbox_sign_in_failed" description="Fallback error when Dropbox browser sign-in fails. [CHAR_LIMIT=40]">Dropbox sign-in failed</string>
+    <string name="error_dropbox_start_failed" description="Fallback error when initializing Dropbox code-paste sign-in fails. [CHAR_LIMIT=45]">Couldn\'t start Dropbox sign-in</string>
+    <string name="error_dropbox_request_code_first" description="Validation error if completing Dropbox code sign-in before requesting a code. [CHAR_LIMIT=60]">Please request a Dropbox sign-in code first</string>
+    <string name="error_dropbox_paste_valid_code" description="Validation error if the pasted Dropbox authorization code is malformed. [CHAR_LIMIT=70]">Paste the valid authorization code shown by Dropbox</string>
+    <string name="error_dropbox_code_verify_failed" description="Fallback error when verifying a pasted Dropbox authorization code fails. [CHAR_LIMIT=50]">Dropbox code verification failed</string>
+    <string name="toast_dropbox_quota_failed" description="Toast error when refreshing Dropbox storage quota fails. [CHAR_LIMIT=55]">Couldn\'t refresh Dropbox storage quota</string>
+    <string name="toast_dropbox_link_failed" description="Toast error when opening a Dropbox item’s web link fails. [CHAR_LIMIT=50]">Couldn\'t resolve Dropbox web link</string>
+    <string name="palette_sort_by_desc" description="Command palette subtitle describing sorting by a column. %1$s is the column label. [CHAR_LIMIT=45]">Order items by %1$s</string>
+    <string name="palette_tag_desc" description="Command palette subtitle describing toggling a color tag. %1$s is the color tag label. [CHAR_LIMIT=60]">Toggle the %1$s color tag on the selection</string>
+    <string name="palette_show_tag_items" description="Command palette command title to open a color tag view. %1$s is the color tag label. [CHAR_LIMIT=40]">Show %1$s items</string>
+    <string name="palette_show_tag_items_desc" description="Command palette subtitle describing opening a color tag view. %1$s is the color tag label. [CHAR_LIMIT=50]">Open the %1$s color tag view</string>
+    <string name="palette_show_in_enclosing_desc" description="Command palette subtitle describing Show in enclosing folder. %1$s is the file name. [CHAR_LIMIT=65]">Go to the folder that contains %1$s</string>
+    <string name="palette_shortcuts_desc" description="Command palette subtitle describing Keyboard shortcuts. [CHAR_LIMIT=35]">Show all shortcuts</string>
+    <string name="palette_about_desc" description="Command palette subtitle describing About Wayfinder. [CHAR_LIMIT=45]">Version and open-source licenses</string>
+    <string name="display_numbered_fallback" description="Fallback display name when Android does not expose a human-readable display name. %1$d is the display ID. [CHAR_LIMIT=24]">Display %1$d</string>
+    <string name="copy_label_path" description="Label naming the Path field in Copy confirmation toasts (e.g. Path copied). [CHAR_LIMIT=20]">Path</string>
+    <string name="copy_label_redirect_uri" description="Label naming the Redirect URI field in Copy confirmation toasts. [CHAR_LIMIT=28]">Redirect URI</string>
+    <string name="copy_label_sign_in_url" description="Label naming the Sign-in URL field in Copy confirmation toasts. [CHAR_LIMIT=28]">Sign-in URL</string>
+    <string name="copy_label_sign_in_code" description="Label naming the Sign-in code field in Copy confirmation toasts. [CHAR_LIMIT=28]">Sign-in code</string>
+    <string name="settings_language_subtitle_legacy" description="Card subtitle in System settings on Android 12 and earlier where per-app language override is unavailable. [CHAR_LIMIT=95]">Wayfinder follows your device language on Android 12 and earlier.</string>
+    <string name="settings_language_device_settings" description="Button label in System settings on Android 12 and earlier to open Android device language settings. [CHAR_LIMIT=35]">Device language settings</string>
+    <string name="err_name_empty" description="Validation error shown when a file or folder name is blank. [CHAR_LIMIT=35]">Name can\'t be empty</string>
+    <string name="err_name_invalid" description="Validation error shown when a file or folder name is . or ... [CHAR_LIMIT=28]">Invalid name</string>
+    <string name="err_name_slashes" description="Validation error shown when a file or folder name contains / or \. [CHAR_LIMIT=42]">Names can\'t contain slashes</string>
+    <string name="err_name_control_chars" description="Validation error shown when a file or folder name contains ASCII control characters. [CHAR_LIMIT=50]">Names can\'t contain control characters</string>
+    <string name="err_name_too_long" description="Validation error shown when a file or folder name exceeds 255 UTF-8 bytes. [CHAR_LIMIT=30]">Name is too long</string>
+    <string name="err_batch_duplicate_name" description="Batch rename preview conflict label when two items would receive the same new name. [CHAR_LIMIT=28]">Duplicate name</string>
+    <string name="err_batch_already_exists" description="Batch rename preview conflict label when the target name already exists in the folder. [CHAR_LIMIT=28]">Already exists</string>
+    <string name="picker_accepts_pdf" description="Friendly MIME type label in the File Picker banner for application/pdf. [CHAR_LIMIT=28]">PDF documents</string>
+    <string name="picker_accepts_type_files" description="Friendly MIME type label in the File Picker banner for wildcard MIME types such as image/* or audio/*. %1$s is the media category. [CHAR_LIMIT=32]">%1$s files</string>
+    <string name="display_built_in" description="Fallback label for the device built-in display in multi-display menus. [CHAR_LIMIT=28]">Built-in display</string>
+    <string name="properties_media_bit_depth_fmt" description="Audio bit depth value shown in Properties dialog. %1$d is the bit count (e.g. 16 or 24). [CHAR_LIMIT=18]">%1$d-bit</string>
+    <string name="shortcut_chord_open_new_tab" description="Keyboard and mouse shortcut chord shown in the Keyboard Shortcuts dialog for opening a folder in a new tab. [CHAR_LIMIT=40]">Ctrl+Enter / middle-click</string>
+    <string name="shortcut_chord_back_forward" description="Keyboard shortcut chord shown in the Keyboard Shortcuts dialog for Back / Forward navigation. [CHAR_LIMIT=40]">Alt+← / Alt+→ or Backspace</string>
+    <string name="shortcut_chord_open" description="Keyboard and mouse shortcut chord shown in the Keyboard Shortcuts dialog for opening an item. [CHAR_LIMIT=35]">Enter / double-click</string>
+    <string name="shortcut_chord_address_bar" description="Keyboard shortcut chord shown in the Keyboard Shortcuts dialog for focusing the address bar. [CHAR_LIMIT=30]">Ctrl+L or Alt+D</string>
+    <string name="shortcut_chord_search" description="Keyboard shortcut chord shown in the Keyboard Shortcuts dialog for Search. [CHAR_LIMIT=30]">Ctrl+F or Ctrl+E</string>
+    <string name="shortcut_chord_seek" description="Keyboard shortcut chord shown in the Keyboard Shortcuts dialog for seeking 10s in Quick Look. [CHAR_LIMIT=42]">J / L or Shift+← / Shift+→</string>
+    <string name="shortcut_chord_extend_selection" description="Keyboard and mouse shortcut chord shown in the Keyboard Shortcuts dialog for extending selection. [CHAR_LIMIT=40]">Shift+↑↓←→ / Shift+click</string>
+    <string name="shortcut_chord_toggle_item" description="Keyboard and mouse shortcut chord shown in the Keyboard Shortcuts dialog for toggling an item selection. [CHAR_LIMIT=38]">Ctrl+click / Ctrl+Space</string>
+    <string name="shortcut_chord_undo_redo" description="Keyboard shortcut chord shown in the Keyboard Shortcuts dialog for Undo / Redo. [CHAR_LIMIT=42]">Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z</string>
+    <string name="shortcut_chord_zoom_grid" description="Keyboard and mouse shortcut chord shown in the Keyboard Shortcuts dialog for zooming grid thumbnails. [CHAR_LIMIT=28]">Ctrl+scroll</string>
 </resources>

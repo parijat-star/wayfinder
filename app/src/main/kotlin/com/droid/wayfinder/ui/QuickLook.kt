@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -167,10 +168,12 @@ private fun Header(vm: BrowserViewModel, e: FileEntry) {
             }
         }
     }
+    val locale = activeLocale()
+    val typeLabel = e.localizedTypeLabel()
     val facts = buildList {
-        add(e.typeLabel)
-        if (!e.isDir) add(formatSize(e.size))
-        if (e.modified > 0) add(formatDateFull(e.modified))
+        add(typeLabel)
+        if (!e.isDir) add(formatSize(e.size, locale))
+        if (e.modified > 0) add(formatDateFull(e.modified, locale))
     }
     val closeTooltip = stringResource(R.string.tooltip_quicklook_close)
     val closeDesc = stringResource(R.string.action_close)
@@ -209,7 +212,7 @@ private fun Header(vm: BrowserViewModel, e: FileEntry) {
                         { vm.closeQuickLook(); vm.openSelection() },
                         Modifier.padding(start = 4.dp, end = 4.dp).sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRequester(lastReq).focusRing(RoundedCornerShape(20.dp)),
                     ) {
-                        Text(if (e.isDir) "Open folder" else "Open", maxLines = 1, softWrap = false)
+                        Text(stringResource(if (e.isDir) R.string.action_open_folder else R.string.action_open), maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -234,7 +237,7 @@ private fun Header(vm: BrowserViewModel, e: FileEntry) {
                     { vm.closeQuickLook(); vm.openSelection() },
                     Modifier.padding(horizontal = 8.dp).sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp)),
                 ) {
-                    Text(if (e.isDir) "Open folder" else "Open", maxLines = 1, softWrap = false)
+                    Text(stringResource(if (e.isDir) R.string.action_open_folder else R.string.action_open), maxLines = 1, softWrap = false)
                 }
                 ActionTooltip(closeTooltip) {
                     IconButton({ vm.closeQuickLook() }, Modifier.size(48.dp).focusRequester(lastReq).focusRing(CircleShape)) {
@@ -270,7 +273,7 @@ private fun Body(vm: BrowserViewModel, e: FileEntry) {
             return
         }
         if (vm.canThumbnail(e)) { RemoteMediaPreview(vm, e); return }
-        Placeholder(e, if (FsPath.isZip(e.path)) "Preview isn't available inside archives. Press Enter to open." else "Preview isn't available for network and cloud files yet. Press Enter to open.")
+        Placeholder(e, stringResource(if (FsPath.isZip(e.path)) R.string.quicklook_no_preview_archive else R.string.quicklook_no_preview_remote))
         return
     }
     if (e.isLink || (e.mode != 0 && FileInfo.typeChar(e.mode) != '-')) {
@@ -320,12 +323,12 @@ private fun LocalDocumentMediaPreview(vm: BrowserViewModel, e: FileEntry) {
                     FileKind.Image -> ImagePreview(vm, e, uri)
                     FileKind.Video -> VideoPlayerPreview(vm, e, uri)
                     FileKind.Audio -> AudioPlayerPreview(vm, e, uri)
-                    else -> Placeholder(e, "Preview isn't available for network and cloud files yet. Press Enter to open.")
+                    else -> Placeholder(e, stringResource(R.string.quicklook_no_preview_remote))
                 }
             } else if (vm.canThumbnail(e)) {
                 RemoteMediaPreview(vm, e)
             } else {
-                Placeholder(e, "Preview isn't available for network and cloud files yet. Press Enter to open.")
+                Placeholder(e, stringResource(R.string.quicklook_no_preview_remote))
             }
         }
     }
@@ -341,7 +344,8 @@ private sealed interface FolderPreviewState {
 @Composable
 private fun FolderPreview(vm: BrowserViewModel, e: FileEntry) {
     val cs = MaterialTheme.colorScheme
-    val state by produceState<FolderPreviewState>(FolderPreviewState.Loading, e.path, e.modified, e.isLink, e.mode) {
+    val locale = activeLocale()
+    val state by produceState<FolderPreviewState>(FolderPreviewState.Loading, e.path, e.modified, e.isLink, e.mode, locale) {
         value = withContext(Dispatchers.IO) {
             if (FsPath.isLocalFile(e.path) && !vm.isSafeLocalDirectory(e)) {
                 FolderPreviewState.Blocked
@@ -350,6 +354,7 @@ private fun FolderPreview(vm: BrowserViewModel, e: FileEntry) {
                     vm.listForColumn(e.path).filter { vm.state.value.showHidden || !it.isHidden },
                     SortKey.Name,
                     true,
+                    locale = locale,
                 )
                 FolderPreviewState.Ready(entries)
             }
@@ -373,8 +378,9 @@ private fun FolderPreview(vm: BrowserViewModel, e: FileEntry) {
                         Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp),
                         style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant,
                     )
+                    val locale = activeLocale()
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                        items(k.take(2000)) { c -> ListingRow(c.icon(), c.tint(), c.name, if (c.isDir) "—" else formatSize(c.size)) }
+                        items(k.take(2000)) { c -> ListingRow(c.icon(), c.tint(), c.name, if (c.isDir) "—" else formatSize(c.size, locale)) }
                     }
                 }
             }
@@ -396,8 +402,9 @@ private fun ZipPreview(e: FileEntry) {
             }
         }
     }
+    val locale = activeLocale()
     val r = listing ?: run { CircularProgressIndicator(); return }
-    val l = r.getOrNull() ?: run { BinaryPreview(e, "Couldn't read this archive: ${r.exceptionOrNull()?.message}"); return }
+    val l = r.getOrNull() ?: run { BinaryPreview(e, stringResource(R.string.quicklook_cant_read_archive, r.exceptionOrNull()?.message.orEmpty())); return }
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
@@ -408,7 +415,7 @@ private fun ZipPreview(e: FileEntry) {
                 androidx.compose.ui.res.stringResource(
                     R.string.quicklook_archive_summary,
                     icuStringResource(R.string.archive_entry_count_plural, l.total),
-                    formatSize(l.bytes),
+                    formatSize(l.bytes, locale),
                 ),
                 style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant,
             )
@@ -423,7 +430,7 @@ private fun ZipPreview(e: FileEntry) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
             items(l.entries) { (name, size, dir) ->
                 val k = if (dir) FileKind.Folder else FileKind.fromName(name)
-                ListingRow(k.icon(), k.tint(), name, if (dir) "—" else formatSize(size.coerceAtLeast(0)))
+                ListingRow(k.icon(), k.tint(), name, if (dir) "—" else formatSize(size.coerceAtLeast(0), locale))
             }
         }
     }
@@ -440,23 +447,26 @@ private fun ListingRow(icon: androidx.compose.ui.graphics.vector.ImageVector, ti
 
 /** Unknown/binary files: size plus SHA-256 and CRC32 computed in the background. */
 @Composable
-private fun BinaryPreview(e: FileEntry, message: String = "No preview available for this file type.") {
+private fun BinaryPreview(e: FileEntry, message: String? = null) {
     val cs = MaterialTheme.colorScheme
+    val locale = activeLocale()
+    val shownMessage = message ?: stringResource(R.string.quicklook_no_preview_type)
     var done by remember(e.path) { mutableStateOf(0L) }
     val sums by produceState<Result<Checksums>?>(null, e.path) {
         value = withContext(Dispatchers.IO) { runCatching { FileInfo.checksums(File(e.path).inputStream()) { done = it } } }
     }
     Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(e.icon(), null, Modifier.size(96.dp), tint = e.tint())
-        Text(message, style = MaterialTheme.typography.bodyLarge, color = cs.onSurfaceVariant)
-        Text("${formatSize(e.size)}  (${icuStringResource(R.string.byte_count_plural, e.size)})", style = MaterialTheme.typography.bodyMedium)
+        Text(shownMessage, style = MaterialTheme.typography.bodyLarge, color = cs.onSurfaceVariant)
+        Text("${formatSize(e.size, locale)}  (${icuStringResource(R.string.byte_count_plural, e.size)})", style = MaterialTheme.typography.bodyMedium)
         val r = sums
         when {
             r == null -> Text(
-                "Computing SHA-256 & CRC32…" + if (e.size > 0) " ${(done * 100 / e.size).coerceIn(0, 100)}%" else "",
+                if (e.size > 0) stringResource(R.string.quicklook_computing_hashes_pct, (done * 100 / e.size).coerceIn(0, 100).toInt())
+                else stringResource(R.string.quicklook_computing_hashes),
                 style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
             )
-            r.isFailure -> Text("Couldn't read file: ${r.exceptionOrNull()?.message}", style = MaterialTheme.typography.bodySmall, color = cs.error)
+            r.isFailure -> Text(stringResource(R.string.quicklook_cant_read_file, r.exceptionOrNull()?.message.orEmpty()), style = MaterialTheme.typography.bodySmall, color = cs.error)
             else -> SelectionContainer {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("SHA-256  ${r.getOrThrow().sha256}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
@@ -577,7 +587,7 @@ private fun PdfPreview(e: FileEntry) {
     val listState = rememberLazyListState()
     when {
         pages == null -> CircularProgressIndicator()
-        pages!!.isEmpty() -> Placeholder(e, "Couldn't render this PDF.")
+        pages!!.isEmpty() -> Placeholder(e, stringResource(R.string.quicklook_cant_render_pdf))
         else -> Box(Modifier.fillMaxSize()) {
             LazyColumn(
                 Modifier.fillMaxSize(),
@@ -597,7 +607,8 @@ private fun PdfPreview(e: FileEntry) {
 
 @Composable
 private fun TextPreview(e: FileEntry) {
-    val text by produceState<String?>(null, e.path) {
+    val res = LocalResources.current
+    val text by produceState<String?>(null, e.path, res) {
         value = withContext(Dispatchers.IO) {
             runCatching {
                 File(e.path).inputStream().use { input ->
@@ -605,9 +616,9 @@ private fun TextPreview(e: FileEntry) {
                     var n = 0
                     while (n < buf.size) { val r = input.read(buf, n, buf.size - n); if (r < 0) break; n += r }
                     val s = String(buf, 0, n, Charsets.UTF_8)
-                    if (e.size > TEXT_PREVIEW_BYTES) "$s\n\n… (preview truncated)" else s
+                    if (e.size > TEXT_PREVIEW_BYTES) "$s\n\n${res.getString(R.string.quicklook_preview_truncated)}" else s
                 }
-            }.getOrElse { "Couldn't read file: ${it.message}" }
+            }.getOrElse { res.getString(R.string.quicklook_cant_read_file, it.message.orEmpty()) }
         }
     }
     val t = text
