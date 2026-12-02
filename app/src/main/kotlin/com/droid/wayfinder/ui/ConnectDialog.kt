@@ -235,7 +235,7 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                                 }
                             },
                             enabled = canGo && !testing,
-                        ) { Text(stringResource(R.string.connect_test_connection), maxLines = 1, softWrap = false) }
+                        ) { Text(stringResource(R.string.connect_test_connection), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
                         when {
                             testing -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                             result != null -> Row(verticalAlignment = Alignment.CenterVertically) {

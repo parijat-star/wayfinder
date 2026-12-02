@@ -52,6 +52,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.DropboxAuthManager
@@ -405,14 +407,15 @@ fun ConnectDropboxDialog(
                         codeSession == null || codeSession.appKey != appKey.trim() -> stringResource(R.string.dropbox_action_get_code)
                         else -> stringResource(R.string.dropbox_action_complete_code)
                     },
-                    maxLines = 1,
-                    softWrap = false,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
                 )
             }
         },
         dismissButton = {
             TextButton(onClick = vm::dismissDropboxDialog) {
-                Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false)
+                Text(stringResource(R.string.action_cancel), maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         },
     )

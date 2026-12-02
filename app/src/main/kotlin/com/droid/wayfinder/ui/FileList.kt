@@ -302,26 +302,51 @@ internal fun PhoneQuickAccessBanner(
         tonalElevation = 1.dp,
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val compact = maxWidth < 620.dp
+            val fontScale = LocalDensity.current.fontScale
+            val compact = maxWidth < (660f * fontScale).dp
             val actions: @Composable () -> Unit = {
                 if (quickAccessAvailable) {
                     Button(onClick = { vm.openCrossDevicePhoneInSystemFiles() }, modifier = btnMod, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                         Icon(Icons.Outlined.Smartphone, null, Modifier.size(16.dp))
-                        Text(stringResource(R.string.phone_action_browse_files), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        Text(
+                            stringResource(R.string.phone_action_browse_files),
+                            Modifier.padding(start = 6.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     OutlinedButton(onClick = { vm.openQuickShareFolder() }, modifier = btnMod, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                         Icon(Icons.Outlined.Folder, null, Modifier.size(16.dp))
-                        Text(stringResource(R.string.phone_action_quick_share), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        Text(
+                            stringResource(R.string.phone_action_quick_share),
+                            Modifier.padding(start = 6.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 } else {
                     Button(onClick = { vm.openQuickShareFolder() }, modifier = btnMod, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                         Icon(Icons.Outlined.Folder, null, Modifier.size(16.dp))
-                        Text(stringResource(R.string.phone_action_quick_share), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                        Text(
+                            stringResource(R.string.phone_action_quick_share),
+                            Modifier.padding(start = 6.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
                 OutlinedButton(onClick = { vm.openPhoneHubSettings() }, modifier = btnMod, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
                     Icon(Icons.Outlined.Settings, null, Modifier.size(16.dp))
-                    Text(stringResource(R.string.phone_action_phone_hub), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                    Text(
+                        stringResource(R.string.phone_action_phone_hub),
+                        Modifier.padding(start = 6.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             if (compact) {
@@ -355,6 +380,7 @@ internal fun PhoneQuickAccessBanner(
                         }
                     }
                     androidx.compose.foundation.layout.FlowRow(
+                        Modifier.widthIn(max = 360.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) { actions() }

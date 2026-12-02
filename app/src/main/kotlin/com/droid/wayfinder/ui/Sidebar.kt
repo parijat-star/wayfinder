@@ -810,7 +810,7 @@ private fun SidebarItem(
                 onClick = { _, _, _ -> onClick() }, onMiddle = onMiddle,
                 onSecondary = onSecondary ?: {}, onLongPress = onSecondary ?: {},
             )
-            .padding(start = 4.dp + 14.dp * depth, end = 10.dp, top = 2.dp, bottom = 2.dp),
+            .padding(start = 4.dp + 14.dp * depth, end = 10.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (expandable) {
@@ -858,7 +858,7 @@ private fun SidebarItem(
                     label,
                     Modifier.weight(1f, fill = false),
                     style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     color = if (selected) cs.onSecondaryContainer else cs.onSurface,
                 )

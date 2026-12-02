@@ -169,16 +169,16 @@ private fun ConflictPromptDialog(d: Dialog.ConflictPrompt, vm: BrowserViewModel)
         },
         text = { Text(stringResource(R.string.dialog_conflict_message)) },
         confirmButton = {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                TextButton(vm::dismissDialog) { Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false) }
-                TextButton({ vm.resolveConflict(d, Conflict.Skip) }) { Text(stringResource(R.string.action_skip), maxLines = 1, softWrap = false) }
-                TextButton({ vm.resolveConflict(d, Conflict.KeepBoth) }) { Text(stringResource(R.string.action_keep_both), maxLines = 1, softWrap = false) }
-                TextButton({ vm.resolveConflict(d, Conflict.Replace) }) { Text(stringResource(R.string.action_replace), maxLines = 1, softWrap = false) }
-            }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextButton(vm::dismissDialog) { Text(stringResource(R.string.action_cancel), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    TextButton({ vm.resolveConflict(d, Conflict.Skip) }) { Text(stringResource(R.string.action_skip), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    TextButton({ vm.resolveConflict(d, Conflict.KeepBoth) }) { Text(stringResource(R.string.action_keep_both), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    TextButton({ vm.resolveConflict(d, Conflict.Replace) }) { Text(stringResource(R.string.action_replace), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                }
         },
     )
 }
@@ -349,7 +349,7 @@ private fun CompressDialog(
                                     // even for transparent unselected chips, causing HWUI's opaque-occluder shadow
                                     // cutout to show a white inner rectangle surrounded by gray edges.
                                     elevation = null,
-                                    label = { Text(levelLabel(candidate), maxLines = 1, softWrap = false) },
+                                    label = { Text(levelLabel(candidate), maxLines = 2, overflow = TextOverflow.Ellipsis) },
                                 )
                             }
                         }
@@ -1123,18 +1123,21 @@ private fun ShortcutsDialog(onDismiss: () -> Unit) {
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
         text = {
-            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
-                groups.forEach { (group, items) ->
-                    Text(group, Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    items.forEach { (a, k) ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(a, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            Text(k, Modifier.widthIn(max = 180.dp), style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val chordMaxWidth = if (maxWidth < 460.dp) 150.dp else 230.dp
+                Column(Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                    groups.forEach { (group, items) ->
+                        Text(group, Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        items.forEach { (a, k) ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(a, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Text(k, Modifier.widthIn(max = chordMaxWidth), style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End)
+                            }
                         }
                     }
+                    Text(stringResource(R.string.shortcuts_trackpad_heading), Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text(stringResource(R.string.shortcuts_trackpad_body), style = MaterialTheme.typography.bodyMedium)
                 }
-                Text(stringResource(R.string.shortcuts_trackpad_heading), Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Text(stringResource(R.string.shortcuts_trackpad_body), style = MaterialTheme.typography.bodyMedium)
             }
         },
         confirmButton = { TextButton(onDismiss) { Text(stringResource(R.string.action_close)) } },
@@ -1182,7 +1185,7 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
                                 selected = m == mode,
                                 onClick = { mode = m },
                                 elevation = null,
-                                label = { Text(stringResource(m.labelRes), maxLines = 1, softWrap = false) },
+                                label = { Text(stringResource(m.labelRes), maxLines = 2, overflow = TextOverflow.Ellipsis) },
                             )
                         }
                     }
@@ -1506,19 +1509,34 @@ private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
                             onClick = { onDismiss(); openAppDefaultSettings() },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(stringResource(R.string.default_handler_app_settings), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                stringResource(R.string.default_handler_app_settings),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                         OutlinedButton(
                             onClick = { onDismiss(); triggerOpenWithPrompt() },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(stringResource(R.string.default_handler_test_prompt), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                stringResource(R.string.default_handler_test_prompt),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                         TextButton(
                             onClick = onDismiss,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(stringResource(R.string.default_handler_not_now), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                stringResource(R.string.default_handler_not_now),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                     }
                 } else {
@@ -1528,13 +1546,13 @@ private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         TextButton(onClick = onDismiss) {
-                            Text(stringResource(R.string.default_handler_not_now), maxLines = 1)
+                            Text(stringResource(R.string.default_handler_not_now), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(onClick = { onDismiss(); triggerOpenWithPrompt() }) {
-                            Text(stringResource(R.string.default_handler_test_prompt), maxLines = 1)
+                            Text(stringResource(R.string.default_handler_test_prompt), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         Button(onClick = { onDismiss(); openAppDefaultSettings() }) {
-                            Text(stringResource(R.string.default_handler_app_settings), maxLines = 1)
+                            Text(stringResource(R.string.default_handler_app_settings), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

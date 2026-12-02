@@ -1210,7 +1210,8 @@ private fun PickerBanner(vm: BrowserViewModel, s: AppState) {
         color = cs.primaryContainer, contentColor = cs.onPrimaryContainer,
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val compact = maxWidth < 560.dp
+            val fontScale = LocalDensity.current.fontScale
+            val compact = maxWidth < (640f * fontScale).dp
             val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp))
             val buttons: @Composable () -> Unit = {
                 when (req.mode) {
@@ -1223,24 +1224,34 @@ private fun PickerBanner(vm: BrowserViewModel, s: AppState) {
                             s.active.recentsNowMs,
                             s.showHidden,
                         ) { vm.pickableSelection() }
-                        OutlinedButton({ vm.cancelPick() }, modifier = btnMod) { Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false) }
+                        OutlinedButton({ vm.cancelPick() }, modifier = btnMod) {
+                            Text(stringResource(R.string.action_cancel), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
                         Button({ vm.pickSelection() }, modifier = btnMod, enabled = pickable.isNotEmpty()) {
-                            Text(icuStringResource(R.string.picker_select_files_plural, pickable.size.coerceAtLeast(1)), maxLines = 1, softWrap = false)
+                            Text(
+                                icuStringResource(R.string.picker_select_files_plural, pickable.size.coerceAtLeast(1)),
+                                maxLines = 2,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            )
                         }
                     }
                     com.droid.wayfinder.data.PickerMode.OpenTree -> {
                         val folderTarget = remember(s.active.path, s.active.selection, s.active.entries) { vm.targetTreeFolder() }
                         val canGrant = remember(folderTarget) { vm.canPickFolder(folderTarget) }
-                        OutlinedButton({ vm.cancelPick() }, modifier = btnMod) { Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false) }
+                        OutlinedButton({ vm.cancelPick() }, modifier = btnMod) {
+                            Text(stringResource(R.string.action_cancel), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
                         Button({ vm.pickCurrentFolder() }, modifier = btnMod, enabled = canGrant) {
-                            Text(stringResource(R.string.picker_use_this_folder), maxLines = 1, softWrap = false)
+                            Text(stringResource(R.string.picker_use_this_folder), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
                     }
                     com.droid.wayfinder.data.PickerMode.CreateDocument -> {
                         val validName = remember(s.createFileName) { FsPath.nameError(s.createFileName.trim()) == null }
-                        OutlinedButton({ vm.cancelPick() }, modifier = btnMod) { Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false) }
+                        OutlinedButton({ vm.cancelPick() }, modifier = btnMod) {
+                            Text(stringResource(R.string.action_cancel), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        }
                         Button({ vm.confirmCreateDocument() }, modifier = btnMod, enabled = validName) {
-                            Text(stringResource(R.string.action_save), maxLines = 1, softWrap = false)
+                            Text(stringResource(R.string.action_save), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1292,7 +1303,11 @@ private fun PickerBanner(vm: BrowserViewModel, s: AppState) {
                 Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Icon(Icons.Outlined.FileOpen, null, Modifier.size(20.dp))
                     body(Modifier.weight(1f))
-                    buttons()
+                    FlowRow(
+                        Modifier.widthIn(max = 360.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) { buttons() }
                 }
             }
         }

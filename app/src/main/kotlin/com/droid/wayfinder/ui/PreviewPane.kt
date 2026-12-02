@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -135,25 +136,25 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        FilledTonalButton({ vm.openSelection() }, modifier = btnMod, contentPadding = btnPadding) { Text(stringResource(R.string.action_open), maxLines = 1, softWrap = false) }
+                        PreviewActionButton(stringResource(R.string.action_open), btnMod, btnPadding) { vm.openSelection() }
                         if (FsPath.isOneDrive(e.path)) {
-                            FilledTonalButton({ vm.openInOneDriveWeb(e.path) }, modifier = btnMod, contentPadding = btnPadding) {
-                                Text(stringResource(R.string.onedrive_action_open_web), maxLines = 1, softWrap = false)
-                            }
+                            PreviewActionButton(stringResource(R.string.onedrive_action_open_web), btnMod, btnPadding) { vm.openInOneDriveWeb(e.path) }
                         }
                         if (FsPath.isDropbox(e.path)) {
-                            FilledTonalButton({ vm.openInDropboxWeb(e.path) }, modifier = btnMod, contentPadding = btnPadding) {
-                                Text(stringResource(R.string.dropbox_action_open_web), maxLines = 1, softWrap = false)
-                            }
+                            PreviewActionButton(stringResource(R.string.dropbox_action_open_web), btnMod, btnPadding) { vm.openInDropboxWeb(e.path) }
                         }
-                        if (FsPath.isLocalFile(e.path) && !e.isDir && !inTrash) FilledTonalButton({ vm.share() }, modifier = btnMod, contentPadding = btnPadding) { Text(stringResource(R.string.action_share), maxLines = 1, softWrap = false) }
+                        if (FsPath.isLocalFile(e.path) && !e.isDir && !inTrash) {
+                            PreviewActionButton(stringResource(R.string.action_share), btnMod, btnPadding) { vm.share() }
+                        }
                         if (!e.isServer && !e.isShare && !FsPath.isZip(e.path) && !FsPath.isVirtual(e.path) && !inTrash) {
                             val pinned = e.path in s.pins
-                            FilledTonalButton({ vm.togglePin(e.path) }, modifier = btnMod, contentPadding = btnPadding) {
-                                Text(stringResource(if (pinned) R.string.action_unpin else R.string.action_pin), maxLines = 1, softWrap = false)
+                            PreviewActionButton(stringResource(if (pinned) R.string.action_unpin else R.string.action_pin), btnMod, btnPadding) {
+                                vm.togglePin(e.path)
                             }
                         }
-                        if (!e.isServer && !e.isShare && !FsPath.isZip(e.path) && !inTrash) FilledTonalButton({ vm.requestRename() }, modifier = btnMod, contentPadding = btnPadding) { Text(stringResource(R.string.action_rename), maxLines = 1, softWrap = false) }
+                        if (!e.isServer && !e.isShare && !FsPath.isZip(e.path) && !inTrash) {
+                            PreviewActionButton(stringResource(R.string.action_rename), btnMod, btnPadding) { vm.requestRename() }
+                        }
                     }
                     if (!e.isDir && !e.isLink && FsPath.isLocalFile(e.path) && (e.kind == FileKind.Text || e.kind == FileKind.Code)) TextSnippet(vm, e)
                 }
@@ -368,9 +369,33 @@ private fun TextSnippet(vm: BrowserViewModel, e: FileEntry) {
 }
 
 @Composable
+private fun PreviewActionButton(
+    label: String,
+    modifier: Modifier,
+    contentPadding: PaddingValues,
+    onClick: () -> Unit,
+) {
+    FilledTonalButton(onClick, modifier = modifier, contentPadding = contentPadding) {
+        Text(
+            text = label,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
 private fun Fact(label: String, value: String, mono: Boolean = false) {
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-        Text(label, Modifier.widthIn(min = 84.dp).padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            text = label,
+            modifier = Modifier.widthIn(min = 84.dp, max = 128.dp).padding(end = 8.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
         Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontFamily = if (mono) FontFamily.Monospace else null)
     }
 }

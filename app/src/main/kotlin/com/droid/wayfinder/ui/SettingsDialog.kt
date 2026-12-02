@@ -699,7 +699,12 @@ private fun AppearanceSettingsContent(
                 modifier = btnMod.weight(1f, fill = false),
                 enabled = s.zoom != 1f,
             ) {
-                Text(stringResource(R.string.settings_zoom_reset), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    stringResource(R.string.settings_zoom_reset),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
             }
             ActionTooltip(zoomInDesc) {
                 OutlinedIconButton(

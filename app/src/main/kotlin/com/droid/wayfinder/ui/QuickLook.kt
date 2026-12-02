@@ -72,6 +72,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -212,7 +213,12 @@ private fun Header(vm: BrowserViewModel, e: FileEntry) {
                         { vm.closeQuickLook(); vm.openSelection() },
                         Modifier.padding(start = 4.dp, end = 4.dp).sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRequester(lastReq).focusRing(RoundedCornerShape(20.dp)),
                     ) {
-                        Text(stringResource(if (e.isDir) R.string.action_open_folder else R.string.action_open), maxLines = 1, softWrap = false)
+                        Text(
+                            stringResource(if (e.isDir) R.string.action_open_folder else R.string.action_open),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
                     }
                 }
             }
@@ -237,7 +243,12 @@ private fun Header(vm: BrowserViewModel, e: FileEntry) {
                     { vm.closeQuickLook(); vm.openSelection() },
                     Modifier.padding(horizontal = 8.dp).sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp)),
                 ) {
-                    Text(stringResource(if (e.isDir) R.string.action_open_folder else R.string.action_open), maxLines = 1, softWrap = false)
+                    Text(
+                        stringResource(if (e.isDir) R.string.action_open_folder else R.string.action_open),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
                 }
                 ActionTooltip(closeTooltip) {
                     IconButton({ vm.closeQuickLook() }, Modifier.size(48.dp).focusRequester(lastReq).focusRing(CircleShape)) {
