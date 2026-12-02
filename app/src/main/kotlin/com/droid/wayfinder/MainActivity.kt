@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -49,6 +50,7 @@ import com.droid.wayfinder.ui.AppRoot
 import com.droid.wayfinder.data.ThemeMode
 import com.droid.wayfinder.ui.BrowserViewModel
 import com.droid.wayfinder.ui.SharedUi
+import com.droid.wayfinder.ui.activeLocale
 import com.droid.wayfinder.ui.theme.WayfinderTheme
 
 class MainActivity : ComponentActivity() {
@@ -116,6 +118,10 @@ class MainActivity : ComponentActivity() {
                 if (granted) {
                     val vm: BrowserViewModel by viewModels()
                     vmOrNull = vm
+                    val activeLocaleTag = activeLocale().toLanguageTag()
+                    androidx.compose.runtime.LaunchedEffect(vm, activeLocaleTag) {
+                        vm.onLocaleChanged(activeLocaleTag)
+                    }
                     androidx.compose.runtime.LaunchedEffect(vm) {
                         if (intent?.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT) {
                             intent?.removeExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB)
@@ -155,7 +161,7 @@ class MainActivity : ComponentActivity() {
                 }
                 Intent.ACTION_CREATE_DOCUMENT -> {
                     val title = runCatching { i.getStringExtra(Intent.EXTRA_TITLE) }.getOrNull()
-                        ?.takeIf { it.isNotBlank() }?.take(255) ?: "Untitled"
+                        ?.takeIf { it.isNotBlank() }?.take(255) ?: getString(R.string.untitled_file_default)
                     val mimes = listOfNotNull(i.type?.takeIf { it.isNotBlank() })
                     i.putExtra(BrowserViewModel.EXTRA_PICKER, true)
                     i.putExtra(BrowserViewModel.EXTRA_PICKER_MODE, com.droid.wayfinder.data.PickerMode.CreateDocument.name)
@@ -628,16 +634,15 @@ private fun PermissionScreen(onGrant: () -> Unit) {
     ) {
         Icon(Icons.Outlined.FolderOpen, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
         Text(
-            "Allow access to all files",
+            stringResource(R.string.perm_all_files_title),
             Modifier.padding(top = 16.dp),
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurface,
         )
         Text(
-            "Wayfinder needs “All files access” to browse, copy and organise folders on this device. " +
-                "Nothing leaves your device except files you explicitly copy to a network share.",
+            stringResource(R.string.perm_all_files_body),
             Modifier.padding(top = 8.dp, bottom = 24.dp), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Button(onGrant) { Text("Open settings") }
+        Button(onGrant) { Text(stringResource(R.string.perm_open_settings)) }
     }
 }

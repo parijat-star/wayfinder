@@ -3,6 +3,10 @@
 
 package com.droid.wayfinder.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,9 +53,11 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.ViewHeadline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -59,6 +65,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedIconButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -66,7 +73,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -158,7 +169,7 @@ fun SettingsDialog(
                     Row(Modifier.fillMaxSize()) {
                         Column(
                             modifier = Modifier
-                                .width(236.dp)
+                                .width(252.dp)
                                 .fillMaxHeight()
                                 .background(cs.surfaceContainerLow)
                                 .padding(horizontal = 12.dp, vertical = 16.dp),
@@ -199,7 +210,7 @@ fun SettingsDialog(
                                         text = section.label(),
                                         style = MaterialTheme.typography.labelLarge,
                                         color = if (selected) cs.onSecondaryContainer else cs.onSurface,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
@@ -420,7 +431,7 @@ private fun IntegrationsSettingsContent(vm: BrowserViewModel, s: AppState) {
     val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
 
     Text(
-        text = "Choose which cloud accounts, devices, and sections appear in the sidebar. Hiding a section keeps saved sign-ins and mounts intact.",
+        text = stringResource(R.string.settings_integrations_intro),
         style = MaterialTheme.typography.bodySmall,
         color = cs.onSurfaceVariant,
     )
@@ -428,7 +439,7 @@ private fun IntegrationsSettingsContent(vm: BrowserViewModel, s: AppState) {
     // 1. Google Drive
     SettingsCard {
         val driveSub = if (s.driveAccounts.isEmpty()) {
-            "Connect Google Account or mount a Drive folder"
+            stringResource(R.string.settings_drive_connect_subtitle)
         } else {
             s.driveAccounts.joinToString { it.email }
         }
@@ -461,8 +472,7 @@ private fun IntegrationsSettingsContent(vm: BrowserViewModel, s: AppState) {
     SettingsCard {
         val oneDriveSub = when (val count = s.oneDriveAccounts.size) {
             0 -> stringResource(R.string.onedrive_sign_in_subtitle)
-            1 -> "1 account connected"
-            else -> "$count accounts connected"
+            else -> icuStringResource(R.string.settings_accounts_connected_plural, count)
         }
         SettingsToggleRow(
             title = stringResource(R.string.onedrive_section),
@@ -507,8 +517,7 @@ private fun IntegrationsSettingsContent(vm: BrowserViewModel, s: AppState) {
     SettingsCard {
         val dropboxSub = when (val count = s.dropboxAccounts.size) {
             0 -> stringResource(R.string.dropbox_sign_in_subtitle)
-            1 -> "1 account connected"
-            else -> "$count accounts connected"
+            else -> icuStringResource(R.string.settings_accounts_connected_plural, count)
         }
         SettingsToggleRow(
             title = stringResource(R.string.dropbox_section),
@@ -552,14 +561,11 @@ private fun IntegrationsSettingsContent(vm: BrowserViewModel, s: AppState) {
 
     // 4. Network & Cloud (SMB / SFTP / WebDAV / FTP / SAF)
     SettingsCard {
-        val serverCountText = when (val count = s.savedServers.size) {
-            1 -> "1 saved server"
-            else -> "$count saved servers"
-        }
+        val serverCountText = icuStringResource(R.string.settings_saved_servers_plural, s.savedServers.size)
         val netSub = if (vis.networkAndCloud) {
-            "SMB, WebDAV, FTP & SAF mounts · $serverCountText"
+            stringResource(R.string.settings_network_subtitle, serverCountText)
         } else {
-            "Hidden · Background LAN discovery paused ($serverCountText)"
+            stringResource(R.string.settings_network_hidden_subtitle, serverCountText)
         }
         SettingsToggleRow(
             title = stringResource(R.string.network_and_cloud_section),
@@ -586,12 +592,12 @@ private fun IntegrationsSettingsContent(vm: BrowserViewModel, s: AppState) {
     // 5. Phone (Beta)
     SettingsCard {
         val phoneSub = when {
-            !vis.phone -> "Hidden · Background Bluetooth & Cross-Device polling paused"
+            !vis.phone -> stringResource(R.string.settings_phone_hidden_subtitle)
             s.pairedPhone != null -> "${s.pairedPhone.name} · ${s.pairedPhone.subtitle}"
-            else -> "Cross-Device & USB MTP companion phone integration"
+            else -> stringResource(R.string.settings_phone_default_subtitle)
         }
         SettingsToggleRow(
-            title = "Phone",
+            title = stringResource(R.string.settings_phone_title),
             subtitle = phoneSub,
             badge = stringResource(R.string.badge_beta),
             checked = vis.phone,
@@ -603,12 +609,12 @@ private fun IntegrationsSettingsContent(vm: BrowserViewModel, s: AppState) {
     // 6. Linux files (Beta)
     SettingsCard {
         val linuxSub = when {
-            s.linuxRootPath != null -> "Mounted (${s.linuxRootPath})"
-            s.linuxProviderAuthority != null -> "Linux development environment available"
-            else -> "Android Linux development environment"
+            s.linuxRootPath != null -> stringResource(R.string.settings_linux_mounted_subtitle, s.linuxRootPath)
+            s.linuxProviderAuthority != null -> stringResource(R.string.settings_linux_available_subtitle)
+            else -> stringResource(R.string.settings_linux_default_subtitle)
         }
         SettingsToggleRow(
-            title = "Linux files",
+            title = stringResource(R.string.palette_linux_files),
             subtitle = linuxSub,
             badge = stringResource(R.string.badge_beta),
             checked = vis.linuxFiles,
@@ -640,8 +646,8 @@ private fun AppearanceSettingsContent(
     val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
 
     SettingsCard(
-        title = "Theme",
-        subtitle = "Choose light, dark, or match Android's system theme across all Wayfinder windows.",
+        title = stringResource(R.string.settings_theme_title),
+        subtitle = stringResource(R.string.settings_theme_subtitle),
     ) {
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -652,15 +658,16 @@ private fun AppearanceSettingsContent(
                     selected = s.theme == mode,
                     onClick = { vm.setThemeMode(mode) },
                     modifier = btnMod,
-                    label = { Text(mode.label) },
+                    label = { Text(mode.localizedLabel()) },
                 )
             }
         }
     }
 
+    val zoomA11y = stringResource(R.string.settings_zoom_a11y)
     SettingsCard(
-        title = "Interface zoom (${(s.zoom * 100).roundToInt()}%)",
-        subtitle = "Scale text, icons, and rows across the browser (70%–160%).",
+        title = stringResource(R.string.settings_zoom_title, (s.zoom * 100).roundToInt()),
+        subtitle = stringResource(R.string.settings_zoom_subtitle),
     ) {
         Slider(
             value = s.zoom,
@@ -670,7 +677,7 @@ private fun AppearanceSettingsContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .semantics { contentDescription = "Interface zoom" },
+                .semantics { contentDescription = zoomA11y },
         )
         val zoomOutDesc = stringResource(R.string.palette_zoom_out)
         val zoomInDesc = stringResource(R.string.palette_zoom_in)
@@ -692,7 +699,12 @@ private fun AppearanceSettingsContent(
                 modifier = btnMod.weight(1f, fill = false),
                 enabled = s.zoom != 1f,
             ) {
-                Text("Reset (100%)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    stringResource(R.string.settings_zoom_reset),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
             }
             ActionTooltip(zoomInDesc) {
                 OutlinedIconButton(
@@ -706,7 +718,7 @@ private fun AppearanceSettingsContent(
         }
     }
 
-    SettingsCard(title = "Status bars") {
+    SettingsCard(title = stringResource(R.string.settings_status_bars_title)) {
         SettingsToggleRow(
             title = stringResource(R.string.menu_status_bar),
             subtitle = stringResource(R.string.palette_app_status_bar_desc),
@@ -730,18 +742,19 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
     val cs = MaterialTheme.colorScheme
     val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
 
-    SettingsCard(title = "Browsing") {
+    SettingsCard(title = stringResource(R.string.settings_browsing_title)) {
         SettingsToggleRow(
-            title = "Show hidden files",
-            subtitle = "Display dotfiles and folders starting with '.'",
+            title = stringResource(R.string.action_show_hidden_files),
+            subtitle = stringResource(R.string.settings_show_hidden_subtitle),
             checked = s.showHidden,
             onCheckedChange = { if (s.showHidden != it) vm.toggleHidden() },
         )
     }
 
+    val gridSizeA11y = stringResource(R.string.settings_grid_size_a11y)
     SettingsCard(
-        title = "Grid thumbnail size (${s.gridSize.roundToInt()} dp)",
-        subtitle = "Adjust tile size used in Grid view (80–280 dp).",
+        title = stringResource(R.string.settings_grid_size_title, s.gridSize.roundToInt()),
+        subtitle = stringResource(R.string.settings_grid_size_subtitle),
     ) {
         Slider(
             value = s.gridSize,
@@ -750,21 +763,21 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .semantics { contentDescription = "Grid thumbnail size" },
+                .semantics { contentDescription = gridSizeA11y },
         )
         OutlinedButton(
             onClick = { vm.setGridSize(128f) },
             modifier = btnMod,
             enabled = s.gridSize.roundToInt() != 128,
         ) {
-            Text("Reset (128 dp)")
+            Text(stringResource(R.string.settings_grid_size_reset))
         }
     }
 
     val orderedColumns = remember(s.columnOrder) { normalizeColumnOrder(s.columnOrder) }
     SettingsCard(
-        title = "Details view columns",
-        subtitle = "Toggle visible metadata columns and change their left-to-right display order.",
+        title = stringResource(R.string.settings_columns_title),
+        subtitle = stringResource(R.string.settings_columns_subtitle),
     ) {
         orderedColumns.forEachIndexed { idx, col ->
             val colTitle = when (col) {
@@ -773,8 +786,9 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
                 SortKey.Size -> stringResource(R.string.menu_size_column)
                 SortKey.Tags -> stringResource(R.string.menu_tags_column)
                 SortKey.Permissions -> stringResource(R.string.menu_perms_column)
-                SortKey.Name -> col.headerLabel
+                SortKey.Name -> col.localizedLabel()
             }
+            val colShortLabel = col.localizedLabel()
             if (idx > 0) {
                 HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.35f))
             }
@@ -789,8 +803,8 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
                         onCheckedChange = { vm.setColumnVisible(col, it) },
                     )
                 }
-                val moveUpDesc = stringResource(R.string.action_move_column_up, col.headerLabel)
-                val moveDownDesc = stringResource(R.string.action_move_column_down, col.headerLabel)
+                val moveUpDesc = stringResource(R.string.action_move_column_up, colShortLabel)
+                val moveDownDesc = stringResource(R.string.action_move_column_down, colShortLabel)
                 ActionTooltip(moveUpDesc) {
                     IconButton(
                         onClick = { vm.moveColumn(col, -1, scope = orderedColumns) },
@@ -827,24 +841,181 @@ private fun SystemAndAboutSettingsContent(vm: BrowserViewModel, s: AppState) {
     val cs = MaterialTheme.colorScheme
     val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
     var showLicenses by rememberSaveable { mutableStateOf(false) }
+    var showLanguagePicker by rememberSaveable { mutableStateOf(false) }
+    val uiLocale = activeLocale()
+    val configuredLocales = remember(ctx) { loadConfiguredAppLocales(ctx) }
+    var selectedOverrideTag by remember(uiLocale) { mutableStateOf(getAppLocaleOverrideTag(ctx)) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, ctx) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                selectedOverrideTag = getAppLocaleOverrideTag(ctx)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
+    val matchedOptionTag = remember(selectedOverrideTag, configuredLocales) {
+        resolveSelectedLocaleOptionTag(selectedOverrideTag, configuredLocales)
+    }
+    val systemLangName = remember(ctx, uiLocale) { systemLanguageDisplayName(ctx, uiLocale) }
+    val supportsPerAppLocales = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
     val versionName = remember(ctx) {
         runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull()?.takeIf { it.isNotBlank() }
     }
+    val noticesUnavailable = stringResource(R.string.settings_notices_unavailable)
     val noticesText by produceState<String?>(initialValue = null, key1 = showLicenses) {
         if (showLicenses && value == null) {
             value = withContext(Dispatchers.IO) {
                 runCatching {
                     ctx.assets.open("THIRD_PARTY_NOTICES.md").bufferedReader().use { it.readText() }
-                }.getOrDefault("Open-source notices unavailable.")
+                }.getOrDefault(noticesUnavailable)
             }
         }
     }
 
-    SettingsCard(title = "System & prompts") {
+    val currentLanguageSummary = selectedOverrideTag?.let { tag ->
+        configuredLocales.firstOrNull { it.tag == matchedOptionTag }?.endonym ?: localeEndonym(tag)
+    } ?: stringResource(R.string.settings_language_system_default_named, systemLangName)
+
+    SettingsCard(
+        title = stringResource(R.string.settings_language_title),
+        subtitle = stringResource(
+            if (supportsPerAppLocales) R.string.settings_language_subtitle
+            else R.string.settings_language_subtitle_legacy,
+        ),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(Icons.Outlined.Language, null, Modifier.size(22.dp), tint = cs.onSurfaceVariant)
+            Text(
+                text = currentLanguageSummary,
+                style = MaterialTheme.typography.bodyLarge,
+                color = cs.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (supportsPerAppLocales) {
+                OutlinedButton(
+                    onClick = { showLanguagePicker = true },
+                    modifier = btnMod,
+                ) {
+                    Text(stringResource(R.string.settings_language_change))
+                }
+            }
+            OutlinedButton(
+                onClick = {
+                    val intent = if (supportsPerAppLocales) {
+                        Intent(Settings.ACTION_APP_LOCALE_SETTINGS, Uri.fromParts("package", ctx.packageName, null))
+                    } else {
+                        Intent(Settings.ACTION_LOCALE_SETTINGS)
+                    }
+                    runCatching { ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        .onFailure {
+                            runCatching {
+                                ctx.startActivity(Intent(Settings.ACTION_LOCALE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            }
+                        }
+                },
+                modifier = btnMod,
+            ) {
+                Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
+                Text(
+                    stringResource(
+                        if (supportsPerAppLocales) R.string.settings_language_system_settings
+                        else R.string.settings_language_device_settings,
+                    ),
+                    Modifier.padding(start = 6.dp),
+                )
+            }
+        }
+    }
+
+    if (showLanguagePicker && supportsPerAppLocales) {
+        AlertDialog(
+            onDismissRequest = { showLanguagePicker = false },
+            title = { Text(stringResource(R.string.settings_language_dialog_title)) },
+            text = {
+                val pickerScroll = rememberScrollState()
+                Box(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().verticalScroll(pickerScroll).padding(end = 10.dp),
+                    ) {
+                        val systemSelected = selectedOverrideTag == null
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .selectable(
+                                    selected = systemSelected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        if (setAppLocaleOverride(ctx, null)) {
+                                            selectedOverrideTag = getAppLocaleOverrideTag(ctx)
+                                        }
+                                        showLanguagePicker = false
+                                    },
+                                )
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            RadioButton(selected = systemSelected, onClick = null)
+                            Column {
+                                Text(stringResource(R.string.settings_language_system_default), style = MaterialTheme.typography.bodyLarge)
+                                Text(systemLangName, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                            }
+                        }
+                        configuredLocales.forEach { option ->
+                            val isSelected = matchedOptionTag == option.tag
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .selectable(
+                                        selected = isSelected,
+                                        role = Role.RadioButton,
+                                        onClick = {
+                                            if (setAppLocaleOverride(ctx, option.tag)) {
+                                                selectedOverrideTag = getAppLocaleOverrideTag(ctx) ?: option.tag
+                                            }
+                                            showLanguagePicker = false
+                                        },
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                RadioButton(selected = isSelected, onClick = null)
+                                Text(option.endonym, style = MaterialTheme.typography.bodyLarge)
+                            }
+                        }
+                    }
+                    VerticalScrollbar(pickerScroll, Modifier.align(Alignment.CenterEnd), tag = "languagePicker")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLanguagePicker = false }) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+        )
+    }
+
+    SettingsCard(title = stringResource(R.string.settings_system_prompts_title)) {
         SettingsToggleRow(
-            title = "Show folder-picker mount tip",
-            subtitle = "Display setup guidance before opening Android's folder picker for cloud or external storage",
+            title = stringResource(R.string.settings_saf_tip_title),
+            subtitle = stringResource(R.string.settings_saf_tip_subtitle),
             checked = s.showSafMountTip,
             onCheckedChange = { vm.setShowSafMountTip(it) },
         )
@@ -864,22 +1035,22 @@ private fun SystemAndAboutSettingsContent(vm: BrowserViewModel, s: AppState) {
                 modifier = btnMod,
             ) {
                 Icon(Icons.Outlined.Keyboard, null, Modifier.size(16.dp))
-                Text("Keyboard shortcuts", Modifier.padding(start = 6.dp))
+                Text(stringResource(R.string.shortcut_help), Modifier.padding(start = 6.dp))
             }
         }
     }
 
-    SettingsCard(title = "About Wayfinder") {
+    SettingsCard(title = stringResource(R.string.settings_about_title)) {
         if (versionName != null) {
-            Text("Version $versionName", style = MaterialTheme.typography.titleSmall, color = cs.primary)
+            Text(stringResource(R.string.settings_version_format, versionName), style = MaterialTheme.typography.titleSmall, color = cs.primary)
         }
         Text(
-            text = "Desktop-class file manager for Android laptops, tablets, and phones with multi-tab browsing, dual-pane transfers, archive support, and cloud / LAN storage.",
+            text = stringResource(R.string.settings_about_description),
             style = MaterialTheme.typography.bodyMedium,
             color = cs.onSurface,
         )
         Text(
-            text = "Copyright 2026 The Wayfinder Authors. Licensed under the Apache License, Version 2.0.",
+            text = stringResource(R.string.settings_about_copyright),
             style = MaterialTheme.typography.bodySmall,
             color = cs.onSurfaceVariant,
         )
@@ -892,13 +1063,13 @@ private fun SystemAndAboutSettingsContent(vm: BrowserViewModel, s: AppState) {
                 modifier = btnMod,
             ) {
                 Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
-                Text("Privacy policy", Modifier.padding(start = 6.dp))
+                Text(stringResource(R.string.settings_privacy_policy), Modifier.padding(start = 6.dp))
             }
             OutlinedButton(
                 onClick = { showLicenses = !showLicenses },
                 modifier = btnMod,
             ) {
-                Text(if (showLicenses) "Hide open-source licenses" else "Open-source licenses")
+                Text(stringResource(if (showLicenses) R.string.settings_hide_open_source_licenses else R.string.settings_open_source_licenses))
             }
         }
         if (showLicenses) {
@@ -909,7 +1080,7 @@ private fun SystemAndAboutSettingsContent(vm: BrowserViewModel, s: AppState) {
             ) {
                 SelectionContainer {
                     Text(
-                        text = noticesText ?: "Loading notices…",
+                        text = noticesText ?: stringResource(R.string.settings_loading_notices),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = 360.dp)

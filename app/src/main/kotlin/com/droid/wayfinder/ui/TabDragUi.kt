@@ -245,7 +245,7 @@ internal class WayfinderTabDragShadowBuilder(
     rawTitle: String,
 ) : View.DragShadowBuilder() {
     private val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
-    private val title = rawTitle.ifBlank { "Tab" }.let { if (it.length > 22) it.take(20) + "…" else it }
+    private val title = rawTitle.ifBlank { context.getString(R.string.tab_default_title) }.let { if (it.length > 22) it.take(20) + "…" else it }
 
     val shadowWidthPx: Int = (224f * density).roundToInt()
     val shadowHeightPx: Int = (128f * density).roundToInt()
@@ -863,7 +863,7 @@ internal fun openNewWindowOnDisplay(
         if (opts != null) ctx.startActivity(intent, opts) else ctx.startActivity(intent)
         true
     } catch (_: Exception) {
-        Toast.makeText(ctx, "Couldn't open a new window", Toast.LENGTH_SHORT).show()
+        Toast.makeText(ctx, ctx.getString(R.string.toast_cannot_open_new_window), Toast.LENGTH_SHORT).show()
         false
     }
 }
@@ -902,7 +902,7 @@ internal fun openTransferredTabWindow(
     } catch (_: Exception) {
         TabTransferRegistry.cancelSession(e.sessionId)
         e.onLaunchFailed?.invoke()
-        Toast.makeText(ctx, "Couldn't open a new window", Toast.LENGTH_SHORT).show()
+        Toast.makeText(ctx, ctx.getString(R.string.toast_cannot_open_new_window), Toast.LENGTH_SHORT).show()
         false
     }
 }

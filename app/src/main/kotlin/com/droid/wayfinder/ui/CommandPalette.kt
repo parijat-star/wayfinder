@@ -182,7 +182,7 @@ fun paletteCommands(
             val displayNames = connectedDisplays.associate { it.displayId to it.name }
             otherWindows.forEach { win ->
                 val winTitle = if (win.displayId != currentDisplayId) {
-                    val dispName = displayNames[win.displayId] ?: "Display ${win.displayId}"
+                    val dispName = displayNames[win.displayId] ?: vm.str(R.string.display_numbered_fallback, win.displayId)
                     vm.str(R.string.menu_window_target_on_display, win.title, dispName)
                 } else {
                     win.title
@@ -257,21 +257,15 @@ fun paletteCommands(
         }
         add(c(vm.str(R.string.nav_trash), vm.str(R.string.palette_trash_desc), null, Icons.Outlined.Delete) { vm.navigate(FsPath.TRASH_ROOT) })
         add(c(vm.str(R.string.action_empty_trash), vm.str(R.string.palette_empty_trash_desc), null, Icons.Outlined.DeleteForever) { vm.emptyTrash() })
-        listOf(
-            SortKey.Name to "name",
-            SortKey.Modified to "date modified",
-            SortKey.Type to "type",
-            SortKey.Size to "size",
-            SortKey.Tags to "tags",
-            SortKey.Permissions to "permissions",
-        ).filter { (k, _) -> s.isSortKeyAvailable(k, tab.viewMode) }.forEach { (k, l) ->
-            add(c("Sort by $l", "Order items by $l", null, Icons.Outlined.SortByAlpha) { vm.setSort(k, if (tab.sortKey == k) tab.sortAsc else true) })
+        SortKey.entries.filter { s.isSortKeyAvailable(it, tab.viewMode) }.forEach { k ->
+            val l = vm.str(k.labelRes())
+            add(c(vm.str(R.string.sort_by_format, l), vm.str(R.string.palette_sort_by_desc, l), null, Icons.Outlined.SortByAlpha) { vm.setSort(k, if (tab.sortKey == k) tab.sortAsc else true) })
         }
         add(c(vm.str(R.string.action_open_in_new_window), vm.str(R.string.palette_new_window_desc), "Ctrl+N", Icons.Outlined.Web) { vm.newWindow() })
         add(c(vm.str(R.string.palette_zoom_in), vm.str(R.string.palette_zoom_in_desc), "Ctrl+=", Icons.Outlined.ZoomIn) { vm.zoomBy(1) })
         add(c(vm.str(R.string.palette_zoom_out), vm.str(R.string.palette_zoom_out_desc), "Ctrl+-", Icons.Outlined.ZoomOut) { vm.zoomBy(-1) })
         add(c(vm.str(R.string.palette_reset_zoom), vm.str(R.string.palette_reset_zoom_desc, (s.zoom * 100).toInt()), "Ctrl+0", Icons.Outlined.ZoomIn) { vm.zoomBy(0) })
-        add(c(vm.str(R.string.palette_cycle_theme), vm.str(R.string.palette_cycle_theme_desc, s.theme.label), null, Icons.Outlined.Contrast) { vm.cycleTheme() })
+        add(c(vm.str(R.string.palette_cycle_theme), vm.str(R.string.palette_cycle_theme_desc, vm.str(s.theme.labelRes())), null, Icons.Outlined.Contrast) { vm.cycleTheme() })
         add(c(vm.str(R.string.palette_locate_folder), vm.str(R.string.palette_locate_folder_desc), "Alt+Shift+L", Icons.Outlined.MyLocation) { vm.locateInTree() })
         add(c(vm.str(R.string.palette_collapse_tree), vm.str(R.string.palette_collapse_tree_desc), null, Icons.Outlined.UnfoldLess) { vm.collapseTree() })
         add(c(vm.str(R.string.nav_recents), vm.str(R.string.palette_recents_desc), null, Icons.Outlined.History) { vm.navigate(FsPath.RECENTS_ROOT) })
@@ -316,8 +310,9 @@ fun paletteCommands(
         add(c(vm.str(R.string.palette_toggle_star), vm.str(R.string.palette_toggle_star_desc), null, Icons.Outlined.StarOutline) { vm.toggleStar() })
         if (vis.colorTags) {
             ColorTag.entries.forEach { t ->
-                add(c("Tag: ${t.label}", "Toggle the ${t.label} color tag on the selection", null, Icons.AutoMirrored.Outlined.Label) { vm.toggleTag(t) })
-                add(c("Show ${t.label} items", "Open the ${t.label} color tag view", null, Icons.Filled.Circle) { vm.navigate(FsPath.tagPath(t)) })
+                val tl = vm.str(t.labelRes())
+                add(c(vm.str(R.string.tooltip_color_tag, tl), vm.str(R.string.palette_tag_desc, tl), null, Icons.AutoMirrored.Outlined.Label) { vm.toggleTag(t) })
+                add(c(vm.str(R.string.palette_show_tag_items, tl), vm.str(R.string.palette_show_tag_items_desc, tl), null, Icons.Filled.Circle) { vm.navigate(FsPath.tagPath(t)) })
             }
         }
         add(c(if (s.modifiedColumn) vm.str(R.string.palette_hide_modified_column) else vm.str(R.string.palette_show_modified_column), vm.str(R.string.palette_details_column_desc), null, Icons.Outlined.History) { vm.toggleModifiedColumn() })
@@ -328,7 +323,7 @@ fun paletteCommands(
         if (tab.viewMode == ViewMode.Details) {
             val visibleCols = s.displayedMetadataColumns
             visibleCols.forEachIndexed { idx, col ->
-                val label = col.headerLabel
+                val label = vm.str(col.labelRes())
                 if (idx > 0) {
                     add(c(vm.str(R.string.palette_move_column_left, label), vm.str(R.string.palette_move_column_desc, label), null, Icons.AutoMirrored.Outlined.ArrowBack) { vm.moveColumn(col, -1) })
                 }
@@ -350,13 +345,13 @@ fun paletteCommands(
             add(c(vm.str(R.string.action_extract_archive_here), vm.str(R.string.palette_extract_many_desc), null, Icons.Outlined.Unarchive) { vm.extractSelection() })
         }
         if (one != null && (tab.searchResults != null || FsPath.isCollection(tab.path))) {
-            add(c("Show in enclosing folder", "Go to the folder that contains ${one.name}", null, Icons.Outlined.FindInPage) { vm.showInEnclosingFolder(one.path) })
+            add(c(vm.str(R.string.action_show_in_enclosing_folder), vm.str(R.string.palette_show_in_enclosing_desc, one.name), null, Icons.Outlined.FindInPage) { vm.showInEnclosingFolder(one.path) })
         }
         add(c(vm.str(R.string.action_settings), vm.str(R.string.palette_settings_desc), "Ctrl+,", Icons.Outlined.Settings) { vm.showSettings() })
         add(c(vm.str(R.string.action_customize_sidebar), vm.str(R.string.palette_customize_sidebar_desc), null, Icons.Outlined.Settings) { vm.showSettings(com.droid.wayfinder.data.SettingsSection.Integrations) })
         add(c(vm.str(R.string.action_default_file_handler), vm.str(R.string.palette_default_file_handler_desc), null, Icons.Outlined.AppRegistration) { vm.showDefaultHandlerDialog() })
-        add(c("Keyboard shortcuts", "Show all shortcuts", "F1", Icons.Outlined.Keyboard) { vm.showDialog(Dialog.Shortcuts) })
-        add(c("About Wayfinder", "Version and open-source licenses", null, Icons.Outlined.Info) { vm.showDialog(Dialog.About) })
+        add(c(vm.str(R.string.shortcut_help), vm.str(R.string.palette_shortcuts_desc), "F1", Icons.Outlined.Keyboard) { vm.showDialog(Dialog.Shortcuts) })
+        add(c(vm.str(R.string.settings_about_title), vm.str(R.string.palette_about_desc), null, Icons.Outlined.Info) { vm.showDialog(Dialog.About) })
     }
 }
 

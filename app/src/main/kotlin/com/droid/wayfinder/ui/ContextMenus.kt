@@ -269,7 +269,7 @@ private fun ContextMenuItemRow(
             overflow = TextOverflow.Ellipsis,
         )
         when {
-            entry.checked -> Icon(Icons.Filled.Check, "On", Modifier.size(18.dp), tint = labelColor)
+            entry.checked -> Icon(Icons.Filled.Check, androidx.compose.ui.res.stringResource(R.string.a11y_checked_on), Modifier.size(18.dp), tint = labelColor)
             entry.submenu != null -> Text("›", style = MaterialTheme.typography.titleMedium, color = subColor, maxLines = 1, softWrap = false)
             entry.shortcut != null -> {
                 Spacer(Modifier.width(8.dp))
@@ -688,7 +688,7 @@ fun tagsItem(vm: BrowserViewModel, s: AppState, paths: List<String>, back: (() -
         buildList {
             if (back != null) add(MenuEntry.Item(vm.str(R.string.action_back), Icons.AutoMirrored.Outlined.ArrowBack, submenu = back) {})
             ColorTag.entries.forEach { t ->
-                add(MenuEntry.Item(t.label, Icons.Filled.Circle, tint = Color(t.argb), checked = paths.all { t in s.marks.tagsOf(it) }) { vm.toggleTag(t, paths) })
+                add(MenuEntry.Item(vm.str(t.labelRes()), Icons.Filled.Circle, tint = Color(t.argb), checked = paths.all { t in s.marks.tagsOf(it) }) { vm.toggleTag(t, paths) })
             }
         }
     }) {}
@@ -845,12 +845,12 @@ fun backgroundMenu(vm: BrowserViewModel, s: AppState): List<MenuEntry> {
 
 fun sidebarMenu(vm: BrowserViewModel, s: AppState, path: String, pinned: Boolean): List<MenuEntry> = buildList {
     val isLocalFile = FsPath.isLocalFile(path) && java.io.File(path).isFile
-    add(item("Open", if (isLocalFile) Icons.AutoMirrored.Outlined.OpenInNew else Icons.Outlined.FolderOpen) { if (pinned) vm.openPinned(path) else vm.navigate(path) })
+    add(item(vm.str(R.string.action_open), if (isLocalFile) Icons.AutoMirrored.Outlined.OpenInNew else Icons.Outlined.FolderOpen) { if (pinned) vm.openPinned(path) else vm.navigate(path) })
     if (isLocalFile) {
-        add(item("Show in enclosing folder", Icons.Outlined.FindInPage) { vm.showInEnclosingFolder(path) })
+        add(item(vm.str(R.string.action_show_in_enclosing_folder), Icons.Outlined.FindInPage) { vm.showInEnclosingFolder(path) })
     } else {
-        add(item("Open in new tab", Icons.Outlined.Tab) { if (pinned) vm.openPinned(path, newTab = true) else vm.newTab(path, activate = true) })
-        add(item("Open in new window", Icons.Outlined.Web) { vm.newWindow(path) })
+        add(item(vm.str(R.string.action_open_in_new_tab), Icons.Outlined.Tab) { if (pinned) vm.openPinned(path, newTab = true) else vm.newTab(path, activate = true) })
+        add(item(vm.str(R.string.action_open_in_new_window), Icons.Outlined.Web) { vm.newWindow(path) })
     }
     if (!FsPath.isVirtual(path) && !FsPath.isZip(path)) {
         if (pinned) {
@@ -934,7 +934,7 @@ fun tabMenu(
                         submenu = {
                             otherWindows.map { win ->
                                 val winLabel = if (win.displayId != currentDisplayId) {
-                                    val dispName = displayNames[win.displayId] ?: "Display ${win.displayId}"
+                                    val dispName = displayNames[win.displayId] ?: vm.str(R.string.display_numbered_fallback, win.displayId)
                                     vm.str(R.string.menu_window_target_on_display, win.title, dispName)
                                 } else {
                                     win.title

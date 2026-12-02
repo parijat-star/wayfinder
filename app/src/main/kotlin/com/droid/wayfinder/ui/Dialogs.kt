@@ -111,7 +111,6 @@ import com.droid.wayfinder.data.MediaFormatters
 import com.droid.wayfinder.data.MediaInfo
 import com.droid.wayfinder.data.ZipCompressOptions
 import com.droid.wayfinder.data.ZipCompressionLevel
-import com.droid.wayfinder.data.formatItemCount
 import com.droid.wayfinder.data.formatSize
 
 @Composable
@@ -170,16 +169,16 @@ private fun ConflictPromptDialog(d: Dialog.ConflictPrompt, vm: BrowserViewModel)
         },
         text = { Text(stringResource(R.string.dialog_conflict_message)) },
         confirmButton = {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                TextButton(vm::dismissDialog) { Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false) }
-                TextButton({ vm.resolveConflict(d, Conflict.Skip) }) { Text(stringResource(R.string.action_skip), maxLines = 1, softWrap = false) }
-                TextButton({ vm.resolveConflict(d, Conflict.KeepBoth) }) { Text(stringResource(R.string.action_keep_both), maxLines = 1, softWrap = false) }
-                TextButton({ vm.resolveConflict(d, Conflict.Replace) }) { Text(stringResource(R.string.action_replace), maxLines = 1, softWrap = false) }
-            }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextButton(vm::dismissDialog) { Text(stringResource(R.string.action_cancel), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    TextButton({ vm.resolveConflict(d, Conflict.Skip) }) { Text(stringResource(R.string.action_skip), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    TextButton({ vm.resolveConflict(d, Conflict.KeepBoth) }) { Text(stringResource(R.string.action_keep_both), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    TextButton({ vm.resolveConflict(d, Conflict.Replace) }) { Text(stringResource(R.string.action_replace), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                }
         },
     )
 }
@@ -350,7 +349,7 @@ private fun CompressDialog(
                                     // even for transparent unselected chips, causing HWUI's opaque-occluder shadow
                                     // cutout to show a white inner rectangle surrounded by gray edges.
                                     elevation = null,
-                                    label = { Text(levelLabel(candidate), maxLines = 1, softWrap = false) },
+                                    label = { Text(levelLabel(candidate), maxLines = 2, overflow = TextOverflow.Ellipsis) },
                                 )
                             }
                         }
@@ -615,11 +614,12 @@ private fun DialogSecureFlag(enabled: Boolean) {
 @Composable
 private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () -> Unit, onCopy: (text: String, what: String) -> Unit) {
     val e = d.entries
+    val locale = activeLocale()
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
-        title = { Text(if (e.size == 1) e[0].name else formatItemCount(e.size)) },
+        title = { Text(if (e.size == 1) e[0].name else icuStringResource(R.string.item_count_plural, e.size)) },
         text = {
             val fontScale = LocalDensity.current.fontScale
             val propScroll = rememberScrollState()
@@ -632,11 +632,11 @@ private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () ->
                     ) {
                         if (e.size == 1) {
                             Row2(stringResource(R.string.properties_name_label), e[0].name)
-                            Row2(stringResource(R.string.properties_kind_label), e[0].typeLabel)
-                            Row2(stringResource(R.string.properties_modified_label), formatDateFull(e[0].modified))
+                            Row2(stringResource(R.string.properties_kind_label), e[0].localizedTypeLabel())
+                            Row2(stringResource(R.string.properties_modified_label), formatDateFull(e[0].modified, locale))
                         }
-                        Row2(stringResource(R.string.properties_size_label), d.bytes?.let { "${formatSize(it)} (${icuStringResource(R.string.byte_count_plural, it)})" } ?: stringResource(R.string.properties_calculating))
-                        d.items?.let { if (e.size > 1 || e[0].isDir) Row2(stringResource(R.string.properties_files_label), formatLocalizedNumber(it.toLong())) }
+                        Row2(stringResource(R.string.properties_size_label), d.bytes?.let { "${formatSize(it, locale)} (${icuStringResource(R.string.byte_count_plural, it)})" } ?: stringResource(R.string.properties_calculating))
+                        d.items?.let { if (e.size > 1 || e[0].isDir) Row2(stringResource(R.string.properties_files_label), formatLocalizedNumber(it.toLong(), locale)) }
                         if (e.size > 1) Row2(
                             stringResource(R.string.properties_contains_label),
                             stringResource(
@@ -646,7 +646,7 @@ private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () ->
                             ),
                         )
                         d.space?.let { sp ->
-                            Row2(stringResource(R.string.properties_volume_label), stringResource(R.string.properties_volume_free_of_total, formatSize(sp.free), formatSize(sp.total)))
+                            Row2(stringResource(R.string.properties_volume_label), stringResource(R.string.properties_volume_free_of_total, formatSize(sp.free, locale), formatSize(sp.total, locale)))
                         }
                         if (e.size == 1) {
                             val shownPath = if (FsPath.isDoc(e[0].path) || FsPath.isPhone(e[0].path)) s.displayPath(e[0].path, "/") else e[0].path
@@ -783,7 +783,7 @@ private fun MediaPropertiesSection(
         Row2(stringResource(R.string.properties_media_codec_label), MediaFormatters.formatCodec(a.codec, a.codecProfile), mono = true)
         a.channelCount?.let { Row2(stringResource(R.string.properties_media_channels_label), MediaFormatters.formatChannels(it)) }
         a.sampleRateHz?.let { Row2(stringResource(R.string.properties_media_samplerate_label), MediaFormatters.formatSampleRate(it), mono = true) }
-        a.bitDepth?.let { Row2(stringResource(R.string.properties_media_bitdepth_label), "$it-bit", mono = true) }
+        a.bitDepth?.let { Row2(stringResource(R.string.properties_media_bitdepth_label), stringResource(R.string.properties_media_bit_depth_fmt, it), mono = true) }
         a.bitrateBps?.let { Row2(stringResource(R.string.properties_media_bitrate_label), MediaFormatters.formatBitrate(it), mono = true) }
         a.language?.let { Row2(stringResource(R.string.properties_media_language_label), it) }
     }
@@ -1051,40 +1051,66 @@ private fun SmbDialog(
 
 @Composable
 private fun shortcutGroups(): List<Pair<String, List<Pair<String, String>>>> {
-    val addressBarLabel = stringResource(R.string.shortcut_address_bar)
-    val autocompleteLabel = stringResource(R.string.shortcut_autocomplete_address)
     return listOf(
-        "Tabs & windows" to listOf(
-            "New tab" to "Ctrl+T", "Close tab" to "Ctrl+W", "Next / previous tab" to "Ctrl+Tab / Ctrl+Shift+Tab",
-            "Move tab left / right" to "Ctrl+Shift+PgUp / PgDn", "Go to tab 1–9" to "Alt+1 … Alt+9",
-            "Reopen closed tab" to "Ctrl+Shift+T", "Open folder in new tab" to "Ctrl+Enter / middle-click",
-            "Move tab to new window" to "Alt+Shift+N", "Command palette" to "Ctrl+K", "Settings" to "Ctrl+,", "New window" to "Ctrl+N",
+        stringResource(R.string.shortcut_group_tabs_windows) to listOf(
+            stringResource(R.string.shortcut_new_tab) to "Ctrl+T",
+            stringResource(R.string.shortcut_close_tab) to "Ctrl+W",
+            stringResource(R.string.shortcut_row_next_prev_tab) to "Ctrl+Tab / Ctrl+Shift+Tab",
+            stringResource(R.string.shortcut_row_move_tab_lr) to "Ctrl+Shift+PgUp / PgDn",
+            stringResource(R.string.shortcut_go_to_tab) to "Alt+1 … Alt+9",
+            stringResource(R.string.shortcut_reopen_closed_tab) to "Ctrl+Shift+T",
+            stringResource(R.string.shortcut_open_folder_new_tab) to stringResource(R.string.shortcut_chord_open_new_tab),
+            stringResource(R.string.shortcut_move_tab_new_window) to "Alt+Shift+N",
+            stringResource(R.string.shortcut_command_palette) to "Ctrl+K",
+            stringResource(R.string.shortcut_settings) to "Ctrl+,",
+            stringResource(R.string.shortcut_new_window) to "Ctrl+N",
         ),
-        "Navigate" to listOf(
-            "Back / forward" to "Alt+← / Alt+→ or Backspace", "Up one level" to "Alt+↑", "Open" to "Enter / double-click", "Quick Look preview" to "Space",
-            addressBarLabel to "Ctrl+L or Alt+D", autocompleteLabel to "↑↓ / Tab / → / Enter",
-            "Search" to "Ctrl+F or Ctrl+E", "Refresh" to "F5 / Ctrl+R", "Connect to server" to "Ctrl+Shift+K",
+        stringResource(R.string.shortcut_group_navigate) to listOf(
+            stringResource(R.string.shortcut_row_back_forward) to stringResource(R.string.shortcut_chord_back_forward),
+            stringResource(R.string.shortcut_up_one_level) to "Alt+↑",
+            stringResource(R.string.shortcut_open) to stringResource(R.string.shortcut_chord_open),
+            stringResource(R.string.shortcut_quick_look) to "Space",
+            stringResource(R.string.shortcut_address_bar) to stringResource(R.string.shortcut_chord_address_bar),
+            stringResource(R.string.shortcut_autocomplete_address) to "↑↓ / Tab / → / Enter",
+            stringResource(R.string.shortcut_search) to stringResource(R.string.shortcut_chord_search),
+            stringResource(R.string.shortcut_refresh) to "F5 / Ctrl+R",
+            stringResource(R.string.shortcut_connect_server) to "Ctrl+Shift+K",
         ),
-        "Quick Look" to listOf(
-            "Open / close Quick Look" to "Space / Esc",
-            "Previous / next item" to "← → ↑ ↓",
-            "Play / pause media or GIF" to "K / P",
-            "Rewind / fast-forward 10s" to "J / L or Shift+← / Shift+→",
-            "Mute / unmute audio" to "M",
+        stringResource(R.string.shortcuts_group_quick_look) to listOf(
+            stringResource(R.string.shortcut_row_ql_open_close) to "Space / Esc",
+            stringResource(R.string.shortcut_row_ql_prev_next) to "← → ↑ ↓",
+            stringResource(R.string.shortcut_row_ql_play_pause) to "K / P",
+            stringResource(R.string.shortcut_row_ql_seek_10s) to stringResource(R.string.shortcut_chord_seek),
+            stringResource(R.string.shortcut_row_ql_mute) to "M",
         ),
-        "Select & edit" to listOf(
-            "Select all / invert / none" to "Ctrl+A / Ctrl+Shift+I / Ctrl+Shift+A", "Extend selection" to "Shift+↑↓←→ / Shift+click", "Toggle item" to "Ctrl+click / Ctrl+Space",
-            "Cut / copy / paste" to "Ctrl+X / Ctrl+C / Ctrl+V", "Undo / redo" to "Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z", "Duplicate" to "Ctrl+D",
-            "Rename / batch rename" to "F2 / Ctrl+Shift+R", "Copy path" to "Ctrl+Shift+C",
-            "Delete / delete permanently" to "Del / Shift+Del", "New folder / text file" to "Ctrl+Shift+N / Ctrl+Shift+M", "Properties" to "Ctrl+I / Alt+Enter",
+        stringResource(R.string.shortcut_group_select_edit) to listOf(
+            stringResource(R.string.shortcut_row_select_all_invert_none) to "Ctrl+A / Ctrl+Shift+I / Ctrl+Shift+A",
+            stringResource(R.string.shortcut_row_extend_selection) to stringResource(R.string.shortcut_chord_extend_selection),
+            stringResource(R.string.shortcut_row_toggle_item) to stringResource(R.string.shortcut_chord_toggle_item),
+            stringResource(R.string.shortcut_row_cut_copy_paste) to "Ctrl+X / Ctrl+C / Ctrl+V",
+            stringResource(R.string.shortcut_row_undo_redo) to stringResource(R.string.shortcut_chord_undo_redo),
+            stringResource(R.string.shortcut_duplicate) to "Ctrl+D",
+            stringResource(R.string.shortcut_row_rename_batch) to "F2 / Ctrl+Shift+R",
+            stringResource(R.string.shortcut_copy_path) to "Ctrl+Shift+C",
+            stringResource(R.string.shortcut_row_delete_perm) to "Del / Shift+Del",
+            stringResource(R.string.shortcut_row_new_folder_file) to "Ctrl+Shift+N / Ctrl+Shift+M",
+            stringResource(R.string.shortcut_properties) to "Ctrl+I / Alt+Enter",
         ),
-        "View" to listOf(
-            "Details / grid / columns" to "Ctrl+1 / Ctrl+2 / Ctrl+3", "Zoom grid" to "Ctrl+scroll", "Hidden files" to "Ctrl+H",
-            "Pin / unpin folder" to "Ctrl+B", "Sidebar" to "Ctrl+\\", "Details pane" to "Alt+P",
-            "Locate folder in tree" to "Alt+Shift+L", "Interface zoom in / out / reset" to "Ctrl+= / Ctrl+- / Ctrl+0", "This help" to "F1",
+        stringResource(R.string.shortcut_group_view) to listOf(
+            stringResource(R.string.shortcut_row_view_modes) to "Ctrl+1 / Ctrl+2 / Ctrl+3",
+            stringResource(R.string.shortcut_row_zoom_grid) to stringResource(R.string.shortcut_chord_zoom_grid),
+            stringResource(R.string.shortcut_row_hidden_files) to "Ctrl+H",
+            stringResource(R.string.shortcut_pin_folder) to "Ctrl+B",
+            stringResource(R.string.menu_sidebar) to "Ctrl+\\",
+            stringResource(R.string.details_pane_title) to "Alt+P",
+            stringResource(R.string.shortcut_locate_in_tree) to "Alt+Shift+L",
+            stringResource(R.string.shortcut_row_zoom_controls) to "Ctrl+= / Ctrl+- / Ctrl+0",
+            stringResource(R.string.shortcut_row_this_help) to "F1",
         ),
-        "Dual pane" to listOf(
-            "Toggle dual pane" to "Ctrl+4 / F3", "Switch active pane" to "Tab", "Copy / move to other pane" to "F5 / F6",
+        stringResource(R.string.shortcut_group_dual_pane) to listOf(
+            stringResource(R.string.shortcut_toggle_dual_pane) to "Ctrl+4 / F3",
+            stringResource(R.string.shortcut_switch_pane) to "Tab",
+            stringResource(R.string.shortcut_row_copy_move_pane) to "F5 / F6",
         ),
     )
 }
@@ -1093,22 +1119,25 @@ private fun shortcutGroups(): List<Pair<String, List<Pair<String, String>>>> {
 private fun ShortcutsDialog(onDismiss: () -> Unit) {
     val groups = shortcutGroups()
     AlertDialog(
-        onDismissRequest = onDismiss, title = { Text("Keyboard & trackpad shortcuts") },
+        onDismissRequest = onDismiss, title = { Text(stringResource(R.string.shortcuts_dialog_title)) },
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
         text = {
-            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
-                groups.forEach { (group, items) ->
-                    Text(group, Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    items.forEach { (a, k) ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(a, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            Text(k, Modifier.widthIn(max = 180.dp), style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val chordMaxWidth = if (maxWidth < 460.dp) 150.dp else 230.dp
+                Column(Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                    groups.forEach { (group, items) ->
+                        Text(group, Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        items.forEach { (a, k) ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(a, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Text(k, Modifier.widthIn(max = chordMaxWidth), style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End)
+                            }
                         }
                     }
+                    Text(stringResource(R.string.shortcuts_trackpad_heading), Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text(stringResource(R.string.shortcuts_trackpad_body), style = MaterialTheme.typography.bodyMedium)
                 }
-                Text(stringResource(R.string.shortcuts_trackpad_heading), Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Text(stringResource(R.string.shortcuts_trackpad_body), style = MaterialTheme.typography.bodyMedium)
             }
         },
         confirmButton = { TextButton(onDismiss) { Text(stringResource(R.string.action_close)) } },
@@ -1131,7 +1160,8 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
     var matchCase by remember { mutableStateOf(false) }
     var prefix by remember { mutableStateOf("") }
     var suffix by remember { mutableStateOf("") }
-    var base by remember { mutableStateOf(FsPath.name(d.dir).ifEmpty { "File" }) }
+    val defaultBase = stringResource(R.string.file_kind_other)
+    var base by remember { mutableStateOf(FsPath.name(d.dir).ifEmpty { defaultBase }) }
     var start by remember { mutableStateOf("1") }
     val rule = when (mode) {
         RenameMode.FindReplace -> RenameRule.FindReplace(find, replace, matchCase)
@@ -1145,7 +1175,7 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
-        title = { Text(if (d.items.size == 1) "Rename 1 item" else "Batch rename ${d.items.size} items") },
+        title = { Text(icuStringResource(R.string.dialog_rename_count_plural, d.items.size)) },
         text = {
             val stackFields = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 400
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1155,7 +1185,7 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
                                 selected = m == mode,
                                 onClick = { mode = m },
                                 elevation = null,
-                                label = { Text(stringResource(m.labelRes), maxLines = 1, softWrap = false) },
+                                label = { Text(stringResource(m.labelRes), maxLines = 2, overflow = TextOverflow.Ellipsis) },
                             )
                         }
                     }
@@ -1208,10 +1238,12 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
                         },
                         style = MaterialTheme.typography.labelLarge, color = if (conflicts > 0) cs.error else cs.onSurfaceVariant,
                     )
+                    val res = androidx.compose.ui.platform.LocalResources.current
                     Surface(shape = RoundedCornerShape(12.dp), color = cs.surfaceContainerLow) {
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp).padding(vertical = 4.dp)) {
                             items(plan) { p ->
                                 val bad = p.conflict != null
+                                val conflictLabel = p.conflict?.let { localizedNameError(res, it) }
                                 Row(
                                     Modifier.fillMaxWidth().background(if (bad) cs.errorContainer else Color.Transparent).padding(horizontal = 12.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1219,7 +1251,7 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
                                     Text(p.old, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (bad) cs.onErrorContainer else cs.onSurfaceVariant)
                                     Text("→", Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                                     Text(
-                                        p.new + (p.conflict?.let { "  ($it)" } ?: ""), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                                        p.new + (conflictLabel?.let { "  ($it)" } ?: ""), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1,
                                         overflow = TextOverflow.Ellipsis, color = if (bad) cs.onErrorContainer else if (p.changed) cs.onSurface else cs.onSurfaceVariant,
                                     )
                                 }
@@ -1273,7 +1305,7 @@ private fun SafMountTipDialog(accountEmail: String? = null, onDismiss: () -> Uni
                             if (isDrive) {
                                 stringResource(R.string.saf_tip_drive_why_body)
                             } else {
-                                "In the file picker, open any folder inside your Drive or storage (e.g. Work, Documents, or create a new folder).\n\nAndroid blocks selecting the top-level root (\"My Drive\") for privacy, but any subfolder is fully allowed."
+                                stringResource(R.string.saf_tip_generic_body)
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
@@ -1309,7 +1341,7 @@ private fun SafMountTipDialog(accountEmail: String? = null, onDismiss: () -> Uni
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text(stringResource(R.string.action_cancel))
             }
         },
     )
@@ -1323,12 +1355,13 @@ private fun AboutDialog(onDismiss: () -> Unit) {
     val versionName = remember(ctx) {
         runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull()?.takeIf { it.isNotBlank() }
     }
+    val noticesUnavailable = stringResource(R.string.settings_notices_unavailable)
     val noticesText by androidx.compose.runtime.produceState<String?>(initialValue = null, key1 = showLicenses) {
         if (showLicenses && value == null) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
                     ctx.assets.open("THIRD_PARTY_NOTICES.md").bufferedReader().use { it.readText() }
-                }.getOrDefault("Open-source notices unavailable.")
+                }.getOrDefault(noticesUnavailable)
             }
         }
     }
@@ -1337,19 +1370,19 @@ private fun AboutDialog(onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
-        title = { Text(if (showLicenses) "Open-source licenses" else "About Wayfinder") },
+        title = { Text(stringResource(if (showLicenses) R.string.settings_open_source_licenses else R.string.settings_about_title)) },
         text = {
             if (!showLicenses) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     // The version line is left out if the installed version can't be read.
-                    if (versionName != null) Text("Version $versionName", style = MaterialTheme.typography.titleSmall, color = cs.primary)
+                    if (versionName != null) Text(stringResource(R.string.settings_version_format, versionName), style = MaterialTheme.typography.titleSmall, color = cs.primary)
                     Text(
-                        "Desktop-class file manager for Android laptops and tablets with multi-tab browsing, dual-pane transfers, archive support, and SMB / WebDAV / FTP networking.",
+                        stringResource(R.string.settings_about_description),
                         style = MaterialTheme.typography.bodyMedium,
                         color = cs.onSurface,
                     )
                     Text(
-                        "Copyright 2026 The Wayfinder Authors. Licensed under the Apache License, Version 2.0.",
+                        stringResource(R.string.settings_about_copyright),
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                     )
@@ -1358,7 +1391,7 @@ private fun AboutDialog(onDismiss: () -> Unit) {
                 Surface(shape = RoundedCornerShape(12.dp), color = cs.surfaceContainerLow) {
                     androidx.compose.foundation.text.selection.SelectionContainer {
                         Text(
-                            text = noticesText ?: "Loading notices…",
+                            text = noticesText ?: stringResource(R.string.settings_loading_notices),
                             modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(12.dp),
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
@@ -1370,11 +1403,11 @@ private fun AboutDialog(onDismiss: () -> Unit) {
         },
         dismissButton = {
             TextButton(onClick = { showLicenses = !showLicenses }) {
-                Text(if (showLicenses) "Back" else "Open-source licenses")
+                Text(stringResource(if (showLicenses) R.string.action_back else R.string.settings_open_source_licenses))
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
         },
     )
 }
@@ -1476,19 +1509,34 @@ private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
                             onClick = { onDismiss(); openAppDefaultSettings() },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(stringResource(R.string.default_handler_app_settings), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                stringResource(R.string.default_handler_app_settings),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                         OutlinedButton(
                             onClick = { onDismiss(); triggerOpenWithPrompt() },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(stringResource(R.string.default_handler_test_prompt), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                stringResource(R.string.default_handler_test_prompt),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                         TextButton(
                             onClick = onDismiss,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(stringResource(R.string.default_handler_not_now), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                stringResource(R.string.default_handler_not_now),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                     }
                 } else {
@@ -1498,13 +1546,13 @@ private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         TextButton(onClick = onDismiss) {
-                            Text(stringResource(R.string.default_handler_not_now), maxLines = 1)
+                            Text(stringResource(R.string.default_handler_not_now), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(onClick = { onDismiss(); triggerOpenWithPrompt() }) {
-                            Text(stringResource(R.string.default_handler_test_prompt), maxLines = 1)
+                            Text(stringResource(R.string.default_handler_test_prompt), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         Button(onClick = { onDismiss(); openAppDefaultSettings() }) {
-                            Text(stringResource(R.string.default_handler_app_settings), maxLines = 1)
+                            Text(stringResource(R.string.default_handler_app_settings), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

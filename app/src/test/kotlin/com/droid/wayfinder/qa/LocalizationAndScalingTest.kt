@@ -62,8 +62,10 @@ class LocalizationAndScalingTest {
     @Test fun formatSizeUsesLocaleDecimalAndGroupingSeparators() {
         val onePointFiveMb = (1.5 * 1024 * 1024).toLong()
         assertEquals("512 B", formatSize(512L, Locale.US))
+        assertEquals("512 o", formatSize(512L, Locale.FRANCE))
         assertEquals("1.5 MB", formatSize(onePointFiveMb, Locale.US))
-        assertEquals("1,5 MB", formatSize(onePointFiveMb, Locale.FRANCE))
+        assertEquals("1,5 Mo", formatSize(onePointFiveMb, Locale.FRANCE))
+        assertEquals("1,5 Mo", formatSize(onePointFiveMb, Locale.CANADA_FRENCH))
         assertEquals("1,5 MB", formatSize(onePointFiveMb, Locale.GERMANY))
     }
 

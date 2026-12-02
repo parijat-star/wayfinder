@@ -96,7 +96,7 @@ fun ConnectOneDriveDialog(
                 Column {
                     Text(
                         text = if (reauthAcc != null) {
-                            "Sign in to ${reauthAcc.email}"
+                            stringResource(R.string.cloud_sign_in_to_email, reauthAcc.email)
                         } else {
                             stringResource(R.string.onedrive_dialog_title)
                         },
@@ -152,11 +152,7 @@ fun ConnectOneDriveDialog(
                             tint = cs.primary,
                         )
                         Text(
-                            text = if (mode == 0) {
-                                "Signs in directly with Microsoft via OAuth 2.0 + PKCE in your browser. Mounts your full top-level OneDrive root, and encrypts your refresh token in Android hardware Keystore."
-                            } else {
-                                "Displays an 8-character Microsoft code you can approve at microsoft.com/devicelogin on your phone or laptop — ideal for hardware keys, passkeys, or enterprise Conditional Access."
-                            },
+                            text = stringResource(if (mode == 0) R.string.onedrive_mode_browser_desc else R.string.onedrive_mode_device_code_desc),
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
                         )
@@ -179,7 +175,7 @@ fun ConnectOneDriveDialog(
                             tint = cs.onSurfaceVariant,
                         )
                         Text(
-                            text = "Advanced: Custom Entra Application (Client) ID",
+                            text = stringResource(R.string.onedrive_advanced_client_id),
                             style = MaterialTheme.typography.labelMedium,
                             color = cs.onSurfaceVariant,
                             modifier = Modifier.padding(start = 4.dp),
@@ -198,17 +194,16 @@ fun ConnectOneDriveDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "1-time Entra Client ID setup (free, 2 min)",
+                                text = stringResource(R.string.onedrive_setup_guide_title),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = cs.onSurface,
                             )
                             Text(
-                                text = "1. Open Entra App Registrations → New registration → select Personal & organizational accounts.\n" +
-                                    "2. Under Authentication → Mobile & desktop applications, add redirect URI http://localhost and enable Allow public client flows (for Device Code).\n" +
-                                    "3. Paste the Application (client) ID UUID below — Wayfinder remembers it for future accounts.",
+                                text = stringResource(R.string.onedrive_setup_guide_steps),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant,
                             )
+                            val redirectUriLabel = stringResource(R.string.copy_label_redirect_uri)
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -217,13 +212,13 @@ fun ConnectOneDriveDialog(
                                     onClick = { vm.openExternalUrl(ENTRA_APP_REGISTRATIONS_URL) },
                                 ) {
                                     Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
-                                    Text("Open Entra Portal", Modifier.padding(start = 6.dp))
+                                    Text(stringResource(R.string.onedrive_open_entra_portal), Modifier.padding(start = 6.dp))
                                 }
                                 OutlinedButton(
-                                    onClick = { vm.copyValue("http://localhost", "Redirect URI") },
+                                    onClick = { vm.copyValue("http://localhost", redirectUriLabel) },
                                 ) {
                                     Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
-                                    Text("Copy http://localhost", Modifier.padding(start = 6.dp))
+                                    Text(stringResource(R.string.onedrive_copy_localhost), Modifier.padding(start = 6.dp))
                                 }
                             }
                         }
@@ -238,7 +233,7 @@ fun ConnectOneDriveDialog(
                         label = { Text(stringResource(R.string.onedrive_client_id_label)) },
                         placeholder = { Text("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx") },
                         supportingText = if (clientId.isNotBlank() && !validClientId) {
-                            { Text("Must be a 36-character Microsoft Entra Application (Client) ID UUID") }
+                            { Text(stringResource(R.string.onedrive_client_id_invalid)) }
                         } else {
                             null
                         },
@@ -254,7 +249,7 @@ fun ConnectOneDriveDialog(
                     enabled = !s.oneDriveSigningIn,
                     singleLine = true,
                     label = { Text(stringResource(R.string.onedrive_label_optional)) },
-                    placeholder = { Text("OneDrive · Personal") },
+                    placeholder = { Text(stringResource(R.string.onedrive_alias_placeholder)) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .onFocusChanged { vm.setTextFocus(it.isFocused) },
@@ -274,7 +269,7 @@ fun ConnectOneDriveDialog(
                         ) {
                             if (session != null) {
                                 Text(
-                                    text = "Enter this code at ${session.verificationUri.removePrefix("https://")}",
+                                    text = stringResource(R.string.onedrive_enter_code_at, session.verificationUri.removePrefix("https://")),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSurfaceVariant,
                                 )
@@ -286,21 +281,22 @@ fun ConnectOneDriveDialog(
                                     letterSpacing = 3.sp,
                                     color = cs.primary,
                                 )
+                                val signInCodeLabel = stringResource(R.string.copy_label_sign_in_code)
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     OutlinedButton(
-                                        onClick = { vm.copyValue(session.userCode, "Sign-in code") },
+                                        onClick = { vm.copyValue(session.userCode, signInCodeLabel) },
                                     ) {
                                         Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
-                                        Text("Copy code", Modifier.padding(start = 6.dp))
+                                        Text(stringResource(R.string.onedrive_copy_code), Modifier.padding(start = 6.dp))
                                     }
                                     Button(
                                         onClick = { vm.openExternalUrl(session.verificationUri) },
                                     ) {
                                         Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
-                                        Text("Open sign-in page", Modifier.padding(start = 6.dp))
+                                        Text(stringResource(R.string.onedrive_open_sign_in_page), Modifier.padding(start = 6.dp))
                                     }
                                 }
                             }
@@ -310,19 +306,17 @@ fun ConnectOneDriveDialog(
                             ) {
                                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                                 Text(
-                                    text = if (mode == 0) {
-                                        "Waiting for Microsoft sign-in in your browser…"
-                                    } else if (session != null) {
-                                        "Waiting for approval…"
-                                    } else {
-                                        "Requesting sign-in code from Microsoft…"
-                                    },
+                                    text = stringResource(
+                                        if (mode == 0) R.string.onedrive_waiting_browser
+                                        else if (session != null) R.string.onedrive_waiting_approval
+                                        else R.string.onedrive_requesting_code,
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSurface,
                                 )
                             }
                             TextButton(onClick = vm::cancelOneDriveSignIn) {
-                                Text("Cancel sign-in")
+                                Text(stringResource(R.string.action_cancel_sign_in))
                             }
                         }
                     }

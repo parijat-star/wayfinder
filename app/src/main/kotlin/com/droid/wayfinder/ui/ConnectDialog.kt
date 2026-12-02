@@ -46,10 +46,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.droid.wayfinder.R
 import com.droid.wayfinder.data.ConnectConfig
 import com.droid.wayfinder.data.Protocol
 import com.droid.wayfinder.data.RemoteUri
@@ -64,6 +67,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<SavedServer>, onDismiss: () -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val res = LocalResources.current
     var protocol by remember { mutableStateOf(initial?.protocol ?: Protocol.SMB) }
     var address by remember { mutableStateOf(initial?.address?.rootPath.orEmpty()) }
     var host by remember { mutableStateOf(initial?.host.orEmpty()) }
@@ -116,7 +120,7 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
-        title = { Text("Connect to Server") },
+        title = { Text(stringResource(R.string.connect_server_title)) },
         text = {
             @OptIn(ExperimentalLayoutApi::class)
             val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 400
@@ -136,7 +140,7 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp), tint = cs.error)
                             Text(
-                                "Warning: Credentials and files are sent unencrypted over ${protocol.label}. Prefer $secureAlt.",
+                                stringResource(R.string.connect_cleartext_warning, protocol.label, secureAlt),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.error,
                             )
@@ -144,20 +148,20 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                     }
                     OutlinedTextField(
                         address, ::onAddress, Modifier.fillMaxWidth().focusRequester(fr), singleLine = true,
-                        label = { Text("Server address or UNC path") },
+                        label = { Text(stringResource(R.string.connect_address_label)) },
                         placeholder = { Text("smb://nas/media  •  \\\\nas\\media  •  davs://cloud/dav  •  ftp://user@host:21/pub") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(host, { host = it.trim(); result = null }, Modifier.weight(1f), singleLine = true, label = { Text("Host") })
+                        OutlinedTextField(host, { host = it.trim(); result = null }, Modifier.weight(1f), singleLine = true, label = { Text(stringResource(R.string.connect_host_label)) })
                         OutlinedTextField(
                             port, { v -> port = v.filter { it.isDigit() }.take(5); result = null }, Modifier.width(92.dp), singleLine = true,
-                            label = { Text("Port") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            label = { Text(stringResource(R.string.connect_port_label)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         )
                     }
                     OutlinedTextField(
                         path, { path = it; result = null }, Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text(if (protocol == Protocol.SMB) "Share / folder (optional)" else "Base path (optional)") },
+                        label = { Text(stringResource(if (protocol == Protocol.SMB) R.string.connect_share_optional_label else R.string.connect_base_path_optional_label)) },
                         placeholder = { Text(if (protocol == Protocol.SMB) "media" else if (protocol.isWebDav) "remote.php/dav/files/me" else "pub") },
                     )
                     Row(
@@ -165,43 +169,50 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Switch(guest, { guest = it; result = null })
-                        Text(if (protocol == Protocol.SMB) "  Guest" else "  Anonymous", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            stringResource(if (protocol == Protocol.SMB) R.string.connect_guest_label else R.string.connect_anonymous_label),
+                            Modifier.padding(start = 8.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
+                    val passwordLabel = stringResource(
+                        if (initial?.user?.isNotEmpty() == true && initial.remember) R.string.connect_password_saved_label else R.string.dialog_password_label,
+                    )
                     if (narrow) {
                         OutlinedTextField(
-                            user, { user = it; result = null }, Modifier.fillMaxWidth(), enabled = !guest, singleLine = true, label = { Text("User name") },
+                            user, { user = it; result = null }, Modifier.fillMaxWidth(), enabled = !guest, singleLine = true, label = { Text(stringResource(R.string.connect_username_label)) },
                         )
                         OutlinedTextField(
                             pass, { pass = it; result = null }, Modifier.fillMaxWidth(), enabled = !guest, singleLine = true,
-                            label = { Text(if (initial?.user?.isNotEmpty() == true && initial?.remember == true) "Password (saved)" else "Password") },
+                            label = { Text(passwordLabel) },
                             visualTransformation = PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         )
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
-                                user, { user = it; result = null }, Modifier.weight(1f), enabled = !guest, singleLine = true, label = { Text("User name") },
+                                user, { user = it; result = null }, Modifier.weight(1f), enabled = !guest, singleLine = true, label = { Text(stringResource(R.string.connect_username_label)) },
                             )
                             OutlinedTextField(
                                 pass, { pass = it; result = null }, Modifier.weight(1f), enabled = !guest, singleLine = true,
-                                label = { Text(if (initial?.user?.isNotEmpty() == true && initial?.remember == true) "Password (saved)" else "Password") },
+                                label = { Text(passwordLabel) },
                                 visualTransformation = PasswordVisualTransformation(),
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             )
                         }
                     }
                     if (protocol == Protocol.SMB) OutlinedTextField(
-                        domain, { domain = it }, Modifier.fillMaxWidth(), enabled = !guest, singleLine = true, label = { Text("Domain / workgroup (optional)") },
+                        domain, { domain = it }, Modifier.fillMaxWidth(), enabled = !guest, singleLine = true, label = { Text(stringResource(R.string.dialog_domain_optional_label)) },
                     )
                     OutlinedTextField(
-                        alias, { alias = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Sidebar name (optional)") },
+                        alias, { alias = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.connect_sidebar_name_optional_label)) },
                     )
                     Row(
                         Modifier.fillMaxWidth().clickable(enabled = !guest) { rememberPw = !rememberPw }.padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(rememberPw, { rememberPw = it }, enabled = !guest)
-                        Text("Remember credentials (stored encrypted)", style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(R.string.connect_remember_credentials), style = MaterialTheme.typography.bodyMedium)
                     }
                     FlowRow(
                         Modifier.fillMaxWidth(),
@@ -216,12 +227,15 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                                     testing = true
                                     result = null
                                     val r = vm.testConnection(config())
-                                    result = r.fold({ "Connected ($it ms)" to true }, { (it.message ?: "Connection failed") to false })
+                                    result = r.fold(
+                                        { res.getString(R.string.connect_connected_ms, it) to true },
+                                        { (it.message ?: res.getString(R.string.connect_failed)) to false },
+                                    )
                                     testing = false
                                 }
                             },
                             enabled = canGo && !testing,
-                        ) { Text("Test connection", maxLines = 1, softWrap = false) }
+                        ) { Text(stringResource(R.string.connect_test_connection), maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }
                         when {
                             testing -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                             result != null -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -236,7 +250,7 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                         }
                     }
                 if (saved.isNotEmpty()) {
-                    Text("Saved servers", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelLarge, color = cs.primary)
+                    Text(stringResource(R.string.connect_saved_servers), Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelLarge, color = cs.primary)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         saved.forEach { sv ->
                             AssistChip({ fill(vm.connectConfigFor(sv)) }, label = { Text("${sv.label} (${sv.protocol.label})") })
@@ -245,7 +259,7 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                     }
                 }
         },
-        confirmButton = { TextButton({ vm.connectMount(config()) }, enabled = canGo) { Text("Connect & Mount") } },
-        dismissButton = { TextButton(onDismiss) { Text("Cancel") } },
+        confirmButton = { TextButton({ vm.connectMount(config()) }, enabled = canGo) { Text(stringResource(R.string.connect_and_mount)) } },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.action_cancel)) } },
     )
 }
