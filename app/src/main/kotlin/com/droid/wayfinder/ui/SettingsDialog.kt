@@ -427,10 +427,12 @@ private fun IntegrationsSettingsContent(vm: BrowserViewModel, s: AppState) {
 
     // 1. Google Drive
     SettingsCard {
-        val driveSub = if (s.driveAccounts.isEmpty()) {
+        val linkedDriveEmails = s.driveAccounts.filter { it.isAccountLinked }.map { it.email }.distinct()
+        val unlinkedDriveRows = s.driveAccounts.filter { !it.isAccountLinked }
+        val driveSub = if (linkedDriveEmails.isEmpty()) {
             "Connect Google Account or mount a Drive folder"
         } else {
-            s.driveAccounts.joinToString { it.email }
+            linkedDriveEmails.joinToString()
         }
         SettingsToggleRow(
             title = stringResource(R.string.google_drive_section),
@@ -439,20 +441,61 @@ private fun IntegrationsSettingsContent(vm: BrowserViewModel, s: AppState) {
             leading = { GoogleDriveIcon(Modifier.size(22.dp)) },
             onCheckedChange = { vm.setSidebarModuleVisible(SidebarModule.GoogleDrive, it) },
         )
+        linkedDriveEmails.forEach { email ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 36.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    email,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurface,
+                )
+                TextButton(
+                    onClick = { vm.requestMountSaf(email) },
+                    modifier = btnMod,
+                ) {
+                    Text(stringResource(R.string.action_mount_drive_saf))
+                }
+            }
+        }
+        unlinkedDriveRows.forEach { acc ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 36.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(acc.title, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+                    Text(acc.email, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                }
+                TextButton(
+                    onClick = { vm.requestLinkDriveAccount(acc) },
+                    modifier = btnMod,
+                ) {
+                    Text(stringResource(R.string.google_drive_link_account))
+                }
+            }
+        }
         FlowRow(
             modifier = Modifier.padding(start = 36.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             OutlinedButton(
-                onClick = {
-                    if (s.driveAccounts.isEmpty()) vm.requestGoogleAccountSignIn()
-                    else vm.requestMountSaf(s.driveAccounts.first().email)
-                },
+                onClick = { vm.requestAddGoogleAccount() },
                 modifier = btnMod,
             ) {
                 Icon(Icons.Outlined.Add, null, Modifier.size(16.dp))
-                Text(stringResource(R.string.action_mount_drive_folder), Modifier.padding(start = 6.dp))
+                Text(stringResource(R.string.google_drive_add_account), Modifier.padding(start = 6.dp))
+            }
+            if (linkedDriveEmails.isNotEmpty()) {
+                OutlinedButton(
+                    onClick = { vm.requestMountDriveFolder() },
+                    modifier = btnMod,
+                ) {
+                    Text(stringResource(R.string.action_mount_drive_folder))
+                }
             }
         }
     }
@@ -880,6 +923,11 @@ private fun SystemAndAboutSettingsContent(vm: BrowserViewModel, s: AppState) {
         )
         Text(
             text = "Copyright 2026 The Wayfinder Authors. Licensed under the Apache License, Version 2.0.",
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
+        )
+        Text(
+            text = "Google Drive is a trademark of Google LLC. Use of this trademark is subject to Google Permissions.",
             style = MaterialTheme.typography.bodySmall,
             color = cs.onSurfaceVariant,
         )

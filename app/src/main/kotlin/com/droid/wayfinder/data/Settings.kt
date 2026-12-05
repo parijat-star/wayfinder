@@ -161,6 +161,35 @@ class Settings(context: Context) {
         get() = SafMount.parse(p.getString("safMounts", null))
         set(v) = p.edit().putString("safMounts", SafMount.serialize(v)).apply()
 
+    /** Canonicalizes and deduplicates any legacy persisted SAF mounts in-place, returning `oldId -> newId` redirects. */
+    fun deduplicatePersistedSafMounts(): Map<String, String> {
+        val raw = p.getString("safMounts", null) ?: return emptyMap()
+        val (deduped, redirects) = SafMount.deduplicateWithRedirects(SafMount.parseRaw(raw))
+        val serialized = SafMount.serialize(deduped)
+        if (serialized != raw) {
+            p.edit().putString("safMounts", serialized).apply()
+        }
+        return redirects
+    }
+
+    /** Confirmed 1-to-1 Google Drive `acc=<sqlId>;` root ID -> account email bindings. */
+    var driveAccountRoots: Map<String, String>
+        get() = p.getString("driveAccountRoots", null).orEmpty()
+            .split('\n')
+            .mapNotNull { line ->
+                val idx = line.indexOf('\t')
+                if (idx <= 0 || idx >= line.lastIndex) null
+                else line.substring(0, idx).trim() to line.substring(idx + 1).trim()
+            }
+            .filter { (k, v) -> k.isNotEmpty() && v.contains('@') }
+            .toMap(LinkedHashMap())
+        set(v) {
+            val serialized = v.entries
+                .filter { (k, email) -> k.isNotBlank() && email.contains('@') }
+                .joinToString("\n") { (k, email) -> "${k.trim()}\t${email.trim()}" }
+            p.edit().putString("driveAccountRoots", serialized).apply()
+        }
+
     /** Whether to show the SAF pre-flight helper dialog before launching the system folder picker. */
     var showSafMountTip: Boolean
         get() = p.getBoolean("showSafMountTip", true)
