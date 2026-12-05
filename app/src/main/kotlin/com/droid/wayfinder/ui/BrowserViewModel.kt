@@ -168,7 +168,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private val smb = SmbFileSystem(servers)
     private val dav = WebDavFileSystem(servers)
     private val ftp = FtpFileSystem(servers)
-    private var safMounts: List<SafMount> = settings.safMounts
+    private val safMountsLock = Any()
+    private val inFlightSafMountUris: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    @Volatile private var safMounts: List<SafMount> = settings.safMounts
     private val saf = SafFileSystem(app) { safMounts }
     private val gdrive = DriveRestFileSystem(app)
     internal val oneDriveStore = OneDriveAccountStore(app)
@@ -256,6 +258,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
     private var storageVolumeCallback: Any? = null
     private var pendingMountAccount: String? = null
+    private var pendingMountInitialRootId: String? = null
+    private var pendingLinkDriveSqlId: String? = null
+    private var pendingLinkMountId: String? = null
+    private var reopenSafTipAfterAccountPick: Boolean = false
     private var returnToSettingsSection: SettingsSection? = null
     internal val isNetworkDiscoveryRunning: Boolean get() = discovery.isStarted
     internal var phoneConnectRetryDelaysMs: LongArray = longArrayOf(0L, 1_000L, 3_000L, 6_000L)
@@ -334,7 +340,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             startPath != null -> 0
             else -> settings.activeTab
         }.coerceIn(0, tabs.lastIndex)
-        val initialDrive = GoogleDriveManager.discoverAccounts(app, safMounts)
+        val initialDrive = discoverDriveAccounts()
         val initialPhone = detectPhone(emptyList(), safMounts)
         val initialBtGranted = PhoneDetector.hasBluetoothConnectPermission(app)
         val initialQuickAccess = PhoneDetector.isQuickAccessProviderAvailable(app)
@@ -739,8 +745,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             for (delayMs in delays) {
                 if (delayMs > 0L) withContext(Dispatchers.Default) { kotlinx.coroutines.delay(delayMs) }
                 val snapshot = withContext(Dispatchers.IO) {
-                    safMounts = settings.safMounts
-                    syncPersistedSafMounts()
+                    synchronized(safMountsLock) {
+                        syncPersistedSafMounts()
+                    }
                     val saved = servers.saved()
                     val serverMounts = saved.filter { it.mounted }.map { sv ->
                         Mount(
@@ -754,18 +761,18 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     val phone = detectPhone(serverMounts, safMounts)
                     val btGranted = PhoneDetector.hasBluetoothConnectPermission(app)
                     val qaAvailable = PhoneDetector.isQuickAccessProviderAvailable(app)
-                    val currentMounts = computeMounts(saved, phone?.takeIf { it.isMounted }?.path)
-                    Triple(saved, phone, currentMounts) to (btGranted to qaAvailable)
+                    (saved to phone) to (btGranted to qaAvailable)
                 }
-                val (triple, flags) = snapshot
+                val (pair, flags) = snapshot
                 val (btGranted, qaAvailable) = flags
-                val (saved, phone, currentMounts) = triple
+                val (saved, phone) = pair
                 val prevPhone = _state.value.pairedPhone
                 _state.update {
+                    val freshMounts = computeMounts(saved, phone?.takeIf { p -> p.isMounted }?.path, it.linuxRootPath)
                     it.copy(
                         savedServers = saved,
-                        mounts = currentMounts,
-                        network = networkEntries(saved, currentMounts),
+                        mounts = freshMounts,
+                        network = networkEntries(saved, freshMounts),
                         pairedPhone = phone,
                         phoneConnected = phone != null,
                         bluetoothPermissionGranted = btGranted,
@@ -873,54 +880,114 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             .filter { m -> (!isPhoneSafMount(m) || m.path == mountedPhonePath) && m.path != linuxPath }
             .map { m -> Mount(m.path, m.label, "Cloud / storage provider", m.id, saf = true) }
 
+    private fun rewriteSafPath(path: String, redirects: Map<String, String>): String {
+        for ((oldId, newId) in redirects) {
+            val oldRoot = "${RemoteUri.SAF_SCHEME}://$oldId"
+            if (path == oldRoot) return "${RemoteUri.SAF_SCHEME}://$newId"
+            if (path.startsWith("$oldRoot/")) return "${RemoteUri.SAF_SCHEME}://$newId${path.substring(oldRoot.length)}"
+        }
+        return path
+    }
+
+    private fun migrateRedirectedSafPaths(redirects: Map<String, String>) {
+        if (redirects.isEmpty()) return
+        settings.pins?.let { pins ->
+            val updatedPins = pins.map { rewriteSafPath(it, redirects) }.distinct()
+            if (updatedPins != pins) settings.pins = updatedPins
+        }
+        val tabs = settings.tabs
+        if (tabs.isNotEmpty()) {
+            val updatedTabs = tabs.map { rewriteSafPath(it, redirects) }
+            if (updatedTabs != tabs) settings.tabs = updatedTabs
+        }
+    }
+
+    private fun discoverDriveAccounts(mounts: List<SafMount> = safMounts): List<com.droid.wayfinder.data.DriveAccount> =
+        GoogleDriveManager.discoverAccounts(
+            context = app,
+            mounts = mounts,
+            savedRoots = settings.driveAccountRoots,
+            unlinkedLabelFormatter = { sqlId ->
+                if (!sqlId.isNullOrBlank()) {
+                    str(com.droid.wayfinder.R.string.google_drive_unlinked_numbered_subtitle, sqlId)
+                } else {
+                    str(com.droid.wayfinder.R.string.google_drive_unlinked_subtitle)
+                }
+            },
+        )
+
+    private fun buildSafMountLabel(
+        uri: Uri,
+        explicitDriveEmail: String?,
+        expectedDriveRootId: String?,
+        existingMounts: List<SafMount>,
+    ): String {
+        val treeId = runCatching { android.provider.DocumentsContract.getTreeDocumentId(uri) }.getOrDefault("")
+        val authority = uri.authority.orEmpty()
+        val provider = SafLabels.providerLabel(authority, treeId)
+        val name = GoogleDriveManager.queryTreeDisplayName(app, uri)
+        if (authority == GoogleDriveManager.DOCS_AUTHORITY) {
+            val resolvedEmail = GoogleDriveManager.resolveDriveAccountEmail(
+                context = app,
+                treeUri = uri,
+                explicitEmail = explicitDriveEmail,
+                expectedRootId = expectedDriveRootId,
+                mounts = existingMounts,
+                savedRoots = settings.driveAccountRoots,
+            )
+            return GoogleDriveManager.buildDriveSafLabel(name, resolvedEmail)
+        }
+        return when {
+            PhoneDetector.isPhoneAuthority(authority) -> name?.takeIf { it.isNotBlank() } ?: provider
+            name.isNullOrBlank() || name == provider -> provider
+            else -> "$provider · $name"
+        }
+    }
+
     /**
      * Synchronizes any persisted SAF tree URI permissions held by the app into [safMounts]
      * so tree grants received on startup or across sessions are automatically mounted.
      */
     private fun syncPersistedSafMounts() {
-        val persisted = runCatching {
-            app.contentResolver.persistedUriPermissions.filter { perm ->
-                perm.isReadPermission && android.provider.DocumentsContract.isTreeUri(perm.uri)
-            }
-        }.getOrDefault(emptyList())
-        if (persisted.isEmpty()) return
-        var updated = safMounts
-        var changed = false
-        for (perm in persisted) {
-            val rawUri = perm.uri
-            val auth = rawUri.authority.orEmpty()
-            val uri = if (auth.contains('@')) rawUri.buildUpon().authority(auth.substringAfter('@')).build() else rawUri
-            val uriStr = uri.toString()
-            if (updated.any { it.uri == uriStr }) continue
-            val treeId = runCatching { android.provider.DocumentsContract.getTreeDocumentId(uri) }.getOrDefault("")
-            val provider = SafLabels.providerLabel(uri.authority.orEmpty(), treeId)
-            val name = GoogleDriveManager.queryTreeDisplayName(app, uri)
-            val label = when {
-                !name.isNullOrBlank() && name.contains("@") && uri.authority == GoogleDriveManager.DOCS_AUTHORITY ->
-                    "Drive ($name)"
-                PhoneDetector.isPhoneAuthority(uri.authority) ->
-                    name?.takeIf { it.isNotBlank() } ?: provider
-                name.isNullOrBlank() || name == provider -> provider
-                else -> "$provider · $name"
-            }
-            val mount = SafMount(java.util.UUID.randomUUID().toString().replace("-", "").take(8), label, uriStr)
-            updated = updated + mount
-            changed = true
-        }
-        if (changed) {
+        synchronized(safMountsLock) {
+            val redirects = settings.deduplicatePersistedSafMounts()
+            migrateRedirectedSafPaths(redirects)
+            val savedRoots = settings.driveAccountRoots
+            val rawMounts = settings.safMounts
+            val (sqlIdToEmail, emailToSqlId) = GoogleDriveManager.buildAccountRootMappings(app, rawMounts, savedRoots)
+            var updated = GoogleDriveManager.sanitizeConflictingDriveMounts(rawMounts, sqlIdToEmail, emailToSqlId)
+            var changed = updated != rawMounts
             safMounts = updated
-            settings.safMounts = updated
+            val persisted = runCatching {
+                app.contentResolver.persistedUriPermissions.filter { perm ->
+                    perm.isReadPermission && android.provider.DocumentsContract.isTreeUri(perm.uri)
+                }
+            }.getOrDefault(emptyList())
+            for (perm in persisted) {
+                val uri = SafMount.canonicalTreeUri(perm.uri)
+                val uriStr = uri.toString()
+                if (uriStr in inFlightSafMountUris) continue
+                if (updated.any { SafMount.canonicalTreeUriString(it.uri) == uriStr }) continue
+                val label = buildSafMountLabel(uri, explicitDriveEmail = null, expectedDriveRootId = null, existingMounts = updated)
+                val mount = SafMount(java.util.UUID.randomUUID().toString().replace("-", "").take(8), label, uriStr)
+                updated = updated + mount
+                changed = true
+            }
+            if (changed) {
+                val deduped = SafMount.deduplicate(updated)
+                safMounts = deduped
+                settings.safMounts = deduped
+            }
         }
     }
 
     private fun refreshMounts() {
-        safMounts = settings.safMounts // other windows may have (un)mounted locations
         syncPersistedSafMounts()
         val saved = servers.saved()
         val serverMounts = saved.filter { it.mounted }.map { sv ->
             Mount(sv.rootPath, sv.label, "${sv.protocol.label}${if (sv.user.isNotEmpty() && !sv.guest) " · ${sv.user}" else ""}", sv.key, saf = false)
         }
-        val driveAccs = GoogleDriveManager.discoverAccounts(app, safMounts)
+        val driveAccs = discoverDriveAccounts(safMounts)
         val phoneVisible = _state.value.sidebarVisibility.phone
         val phone = if (phoneVisible) detectPhone(serverMounts, safMounts) else null
         val btGranted = if (phoneVisible) PhoneDetector.hasBluetoothConnectPermission(app) else _state.value.bluetoothPermissionGranted
@@ -5335,18 +5402,106 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
 
     fun requestGoogleAccountSignIn() {
+        pendingLinkDriveSqlId = null
+        pendingLinkMountId = null
+        reopenSafTipAfterAccountPick = false
         setCompactSidebarOpen(false)
-        emit(UiEvent.PickGoogleAccount)
+        emit(UiEvent.PickGoogleAccount())
+    }
+
+    fun requestAddGoogleAccount(reopenMountTip: Boolean = false) {
+        pendingLinkDriveSqlId = null
+        pendingLinkMountId = null
+        reopenSafTipAfterAccountPick = reopenMountTip
+        setCompactSidebarOpen(false)
+        if (reopenMountTip && _state.value.dialog is Dialog.SafMountTip) {
+            dismissDialog()
+        }
+        emit(UiEvent.PickGoogleAccount())
+    }
+
+    fun requestMountDriveFolder() {
+        val firstLinked = _state.value.driveAccounts.firstOrNull { it.isAccountLinked }?.email
+        if (firstLinked == null) {
+            requestGoogleAccountSignIn()
+        } else {
+            requestMountSaf(firstLinked)
+        }
+    }
+
+    fun selectSafMountTipAccount(email: String) {
+        if (email.isNotBlank()) {
+            showDialog(Dialog.SafMountTip(email))
+        }
+    }
+
+    fun requestLinkDriveAccount(acc: com.droid.wayfinder.data.DriveAccount) {
+        val sqlId = acc.unlinkedSqlId?.takeIf { it.isNotBlank() }
+        val mountId = acc.mountPath?.takeIf { it.startsWith("saf://") }?.removePrefix("saf://")
+        pendingLinkDriveSqlId = sqlId
+        pendingLinkMountId = mountId
+        reopenSafTipAfterAccountPick = false
+        setCompactSidebarOpen(false)
+        val folderTitle = acc.title.substringAfterLast('·').trim().ifEmpty { str(com.droid.wayfinder.R.string.google_drive_section) }
+        emit(UiEvent.PickGoogleAccount(promptText = str(com.droid.wayfinder.R.string.google_drive_choose_owner_prompt, folderTitle)))
+    }
+
+    fun onGoogleAccountPickCancelled() {
+        pendingLinkDriveSqlId = null
+        pendingLinkMountId = null
+        reopenSafTipAfterAccountPick = false
     }
 
     fun onGoogleAccountPicked(email: String?) {
+        val linkSqlId = pendingLinkDriveSqlId
+        val linkMountId = pendingLinkMountId
+        val reopenTip = reopenSafTipAfterAccountPick
+        pendingLinkDriveSqlId = null
+        pendingLinkMountId = null
+        reopenSafTipAfterAccountPick = false
+
+        val cleanEmail = email?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanEmail != null && (linkSqlId != null || linkMountId != null)) {
+            val (_, emailToSqlId) = GoogleDriveManager.buildAccountRootMappings(app, safMounts, settings.driveAccountRoots)
+            val existingSqlId = emailToSqlId[cleanEmail.lowercase()]
+            if (linkSqlId != null && existingSqlId != null && existingSqlId != linkSqlId) {
+                refreshMounts()
+                toast(str(com.droid.wayfinder.R.string.toast_drive_account_conflict, cleanEmail))
+                return
+            }
+            synchronized(safMountsLock) {
+                if (linkSqlId != null) {
+                    settings.driveAccountRoots = settings.driveAccountRoots + (linkSqlId to cleanEmail)
+                }
+                val updated = settings.safMounts.map { m ->
+                    val mSqlId = GoogleDriveManager.extractDriveAccountRootId(m.uri)
+                    val matches = (linkSqlId != null && mSqlId == linkSqlId) || (linkSqlId == null && m.id == linkMountId)
+                    if (matches) {
+                        val subfolder = GoogleDriveManager.extractDriveSubfolderName(m.label, cleanEmail)
+                        m.copy(label = GoogleDriveManager.buildDriveSafLabel(subfolder, cleanEmail))
+                    } else {
+                        m
+                    }
+                }
+                safMounts = updated
+                settings.safMounts = updated
+            }
+            refreshMounts()
+            toast(str(com.droid.wayfinder.R.string.toast_drive_account_linked, cleanEmail))
+            return
+        }
+
         refreshMounts()
-        if (!email.isNullOrBlank()) {
-            val existing = _state.value.driveAccounts.firstOrNull { it.email.equals(email, ignoreCase = true) }
+        if (cleanEmail != null) {
+            if (reopenTip) {
+                showDialog(Dialog.SafMountTip(cleanEmail))
+                return
+            }
+            val existing = _state.value.driveAccounts.firstOrNull { it.email.equals(cleanEmail, ignoreCase = true) }
             if (existing != null && existing.isMounted && existing.mountPath != null) {
                 navigate(existing.mountPath)
             } else {
-                requestMountSaf(email)
+                requestMountSaf(cleanEmail)
             }
         }
     }
@@ -5354,8 +5509,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun openDriveAccount(acc: com.droid.wayfinder.data.DriveAccount) {
         if (acc.isMounted && acc.mountPath != null) {
             navigate(acc.mountPath)
-        } else {
+        } else if (acc.isAccountLinked) {
             requestMountSaf(acc.email)
+        } else {
+            requestLinkDriveAccount(acc)
         }
     }
 
@@ -5513,21 +5670,41 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         pendingMountAccount = accountEmail
         val initialUri = if (accountEmail != null) {
             runCatching {
-                GoogleDriveManager.buildInitialDriveRootUri(app, accountEmail, safMounts)
+                GoogleDriveManager.buildInitialDriveRootUri(app, accountEmail, safMounts, settings.driveAccountRoots)
             }.getOrNull()
+        } else {
+            null
+        }
+        pendingMountInitialRootId = if (initialUri?.authority == GoogleDriveManager.DOCS_AUTHORITY) {
+            initialUri.pathSegments?.getOrNull(1)
         } else {
             null
         }
         emit(UiEvent.PickDocumentTree(initialUri = initialUri, accountEmail = accountEmail))
     }
 
+    fun onMountSafCancelled() {
+        pendingMountAccount = null
+        pendingMountInitialRootId = null
+    }
+
     /** Keeps access to a tree picked with ACTION_OPEN_DOCUMENT_TREE and mounts it as `saf://<id>`. */
     fun mountSaf(rawUri: Uri) {
+        val targetAcc = pendingMountAccount
+        val expectedDriveRootId = pendingMountInitialRootId
+        pendingMountAccount = null
+        pendingMountInitialRootId = null
         val cr = app.contentResolver
         val auth = rawUri.authority.orEmpty()
-        val uri = if (auth.contains('@')) rawUri.buildUpon().authority(auth.substringAfter('@')).build() else rawUri
+        val strippedUri = if (auth.contains('@')) rawUri.buildUpon().authority(auth.substringAfter('@')).build() else rawUri
+        val canonicalUri = SafMount.canonicalTreeUri(rawUri)
+        val canonicalUriStr = canonicalUri.toString()
         val rw = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        val persisted = listOf(uri, rawUri).distinct().any { candidate ->
+
+        // Guard canonicalUriStr before persisting permission so ON_RESUME / ContentObserver calls to
+        // syncPersistedSafMounts() never race ahead and insert a second genericSafMount while we query IO.
+        inFlightSafMountUris += canonicalUriStr
+        val persisted = listOf(rawUri, strippedUri, canonicalUri).distinct().any { candidate ->
             try {
                 cr.takePersistableUriPermission(candidate, rw)
                 true
@@ -5540,49 +5717,127 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 }
             }
         }
-        if (!persisted && cr.persistedUriPermissions.none { it.uri == uri }) {
-            toast("Couldn't keep access to this location"); return
-        }
-        safMounts.firstOrNull { it.uri == uri.toString() }?.let {
-            if (_state.value.dialog is Dialog.Settings) closeSettings()
-            refreshMounts()
-            navigate(it.path)
+        val hasPersistedGrant = persisted || runCatching {
+            cr.persistedUriPermissions.any { SafMount.canonicalTreeUriString(it.uri.toString()) == canonicalUriStr }
+        }.getOrDefault(false)
+        if (!hasPersistedGrant) {
+            inFlightSafMountUris -= canonicalUriStr
+            toast("Couldn't keep access to this location")
             return
         }
-        viewModelScope.launch {
-            val targetAcc = pendingMountAccount
-            pendingMountAccount = null
-            val label = withContext(Dispatchers.IO) {
-                val treeId = runCatching { android.provider.DocumentsContract.getTreeDocumentId(uri) }.getOrDefault("")
-                val provider = SafLabels.providerLabel(uri.authority.orEmpty(), treeId)
-                val name = GoogleDriveManager.queryTreeDisplayName(app, uri)
-                when {
-                    targetAcc != null -> if (!name.isNullOrBlank() && name != targetAcc) "Drive ($targetAcc) · $name" else "Drive ($targetAcc)"
-                    !name.isNullOrBlank() && name.contains("@") && uri.authority == GoogleDriveManager.DOCS_AUTHORITY -> "Drive ($name)"
-                    name.isNullOrBlank() || name == provider -> provider
-                    else -> "$provider · $name"
-                }
-            }
-            val m = SafMount(java.util.UUID.randomUUID().toString().replace("-", "").take(8), label, uri.toString())
-            safMounts = safMounts + m
-            settings.safMounts = safMounts
+
+        val isDriveTree = canonicalUri.authority == GoogleDriveManager.DOCS_AUTHORITY
+        val driveEmail = targetAcc?.takeIf { isDriveTree }
+        val existingImmediate = synchronized(safMountsLock) {
+            safMounts = settings.safMounts
+            safMounts.firstOrNull { SafMount.canonicalTreeUriString(it.uri) == canonicalUriStr }
+        }
+        if (existingImmediate != null &&
+            (driveEmail == null || GoogleDriveManager.extractEmail(existingImmediate.label) != null)
+        ) {
+            inFlightSafMountUris -= canonicalUriStr
             if (_state.value.dialog is Dialog.Settings) closeSettings()
             refreshMounts()
-            navigate(m.path)
-            toast(str(com.droid.wayfinder.R.string.toast_mounted_label, label))
+            navigate(existingImmediate.path)
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                val snapshotMounts = safMounts
+                val label = withContext(Dispatchers.IO) {
+                    buildSafMountLabel(canonicalUri, driveEmail, expectedDriveRootId, snapshotMounts)
+                }
+                val resolvedEmail = if (isDriveTree) GoogleDriveManager.extractEmail(label) else null
+                val sqlId = if (isDriveTree) GoogleDriveManager.extractDriveAccountRootId(canonicalUriStr) else null
+                val mounted = synchronized(safMountsLock) {
+                    if (sqlId != null && resolvedEmail != null) {
+                        settings.driveAccountRoots = settings.driveAccountRoots + (sqlId to resolvedEmail)
+                    }
+                    val current = settings.safMounts
+                    val existing = current.firstOrNull { SafMount.canonicalTreeUriString(it.uri) == canonicalUriStr }
+                    val target = if (existing != null) {
+                        val upgradedLabel = if (resolvedEmail != null && GoogleDriveManager.extractEmail(existing.label) == null) {
+                            label
+                        } else {
+                            existing.label
+                        }
+                        existing.copy(label = upgradedLabel, uri = canonicalUriStr)
+                    } else {
+                        SafMount(
+                            id = java.util.UUID.randomUUID().toString().replace("-", "").take(8),
+                            label = label,
+                            uri = canonicalUriStr,
+                        )
+                    }
+                    val next = if (existing != null) {
+                        current.map { if (it.id == existing.id) target else it }
+                    } else {
+                        current + target
+                    }
+                    val deduped = SafMount.deduplicate(next)
+                    safMounts = deduped
+                    settings.safMounts = deduped
+                    target
+                }
+                inFlightSafMountUris -= canonicalUriStr
+                if (_state.value.dialog is Dialog.Settings) closeSettings()
+                refreshMounts()
+                navigate(mounted.path)
+                if (existingImmediate == null) {
+                    toast(str(com.droid.wayfinder.R.string.toast_mounted_label, mounted.label))
+                }
+                if (isDriveTree && GoogleDriveManager.extractEmail(mounted.label) == null) {
+                    pendingLinkDriveSqlId = sqlId
+                    pendingLinkMountId = mounted.id
+                    reopenSafTipAfterAccountPick = false
+                    val folderName = GoogleDriveManager.extractDriveSubfolderName(mounted.label)
+                        .ifEmpty { str(com.droid.wayfinder.R.string.google_drive_section) }
+                    emit(
+                        UiEvent.PickGoogleAccount(
+                            promptText = str(com.droid.wayfinder.R.string.google_drive_choose_owner_prompt, folderName),
+                        ),
+                    )
+                }
+            } finally {
+                inFlightSafMountUris -= canonicalUriStr
+            }
         }
     }
 
     private fun unmountSaf(id: String) {
-        val m = safMounts.firstOrNull { it.id == id } ?: return
-        runCatching {
-            app.contentResolver.releasePersistableUriPermission(
-                Uri.parse(m.uri), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            )
+        val m = safMounts.firstOrNull { it.id == id } ?: settings.safMounts.firstOrNull { it.id == id } ?: return
+        val targetCanonical = SafMount.canonicalTreeUriString(m.uri)
+        val rwFlags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val matchingPerms = runCatching {
+            app.contentResolver.persistedUriPermissions.filter { perm ->
+                SafMount.canonicalTreeUriString(perm.uri.toString()) == targetCanonical
+            }
+        }.getOrDefault(emptyList())
+        for (perm in matchingPerms) {
+            val grantedFlags = (if (perm.isReadPermission) android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
+                (if (perm.isWritePermission) android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+            val releaseFlags = if (grantedFlags != 0) grantedFlags else rwFlags
+            val canonical = SafMount.canonicalTreeUri(perm.uri)
+            for (candidate in listOf(perm.uri, canonical).distinct()) {
+                runCatching { app.contentResolver.releasePersistableUriPermission(candidate, releaseFlags) }
+            }
         }
-        safMounts = safMounts - m
-        settings.safMounts = safMounts
-        saf.disconnect(id)
+        runCatching {
+            app.contentResolver.releasePersistableUriPermission(Uri.parse(m.uri), rwFlags)
+        }
+        val removedIds = ArrayList<String>()
+        synchronized(safMountsLock) {
+            val remaining = settings.safMounts.filter { existing ->
+                val remove = existing.id == id || SafMount.canonicalTreeUriString(existing.uri) == targetCanonical
+                if (remove) removedIds += existing.id
+                !remove
+            }
+            safMounts = remaining
+            settings.safMounts = remaining
+        }
+        if (id !in removedIds) removedIds += id
+        removedIds.forEach { saf.disconnect(it) }
     }
 
     // ---------------------------------------------------------------- picker mode (GET_CONTENT / OPEN_DOCUMENT / OPEN_DOCUMENT_TREE / CREATE_DOCUMENT)

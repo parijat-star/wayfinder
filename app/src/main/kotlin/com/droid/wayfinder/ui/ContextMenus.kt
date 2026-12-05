@@ -973,6 +973,13 @@ fun driveAccountMenu(vm: BrowserViewModel, acc: com.droid.wayfinder.data.DriveAc
         add(item(vm.str(R.string.action_open), Icons.Outlined.FolderOpen) { vm.navigate(acc.mountPath) })
         add(item(vm.str(R.string.action_open_in_new_tab), Icons.Outlined.Tab) { vm.newTab(acc.mountPath, activate = true) })
         add(item(vm.str(R.string.action_open_in_new_window), Icons.Outlined.Web) { vm.newWindow(acc.mountPath) })
+        add(MenuEntry.Divider)
+        if (acc.isAccountLinked) {
+            add(item(vm.str(R.string.action_mount_drive_saf), Icons.Outlined.AddToDrive) { vm.requestMountSaf(acc.email) })
+        } else {
+            add(item(vm.str(R.string.google_drive_link_account), Icons.Outlined.Add) { vm.requestLinkDriveAccount(acc) })
+        }
+        add(item(vm.str(R.string.google_drive_add_account), Icons.Outlined.Add) { vm.requestAddGoogleAccount() })
         if (mount != null) {
             add(MenuEntry.Divider)
             add(item(vm.str(R.string.action_unmount), Icons.Outlined.Eject) { vm.eject(mount) })
@@ -981,6 +988,7 @@ fun driveAccountMenu(vm: BrowserViewModel, acc: com.droid.wayfinder.data.DriveAc
     } else {
         add(item(vm.str(R.string.action_browse_drive_rest), Icons.Outlined.FolderOpen) { vm.navigate("gdrive://${acc.email}/root") })
         add(item(vm.str(R.string.action_mount_drive_saf), Icons.Outlined.AddToDrive) { vm.requestMountSaf(acc.email) })
+        add(item(vm.str(R.string.google_drive_add_account), Icons.Outlined.Add) { vm.requestAddGoogleAccount() })
     }
     add(MenuEntry.Divider)
     addAll(sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.GoogleDrive))

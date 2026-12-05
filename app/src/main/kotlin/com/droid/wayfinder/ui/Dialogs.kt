@@ -146,7 +146,14 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
             askDomain = !d.host.contains("://"),
         ) { _, u, p, dom, r -> vm.submitAuth(d.host, u, p, dom, r) }
         Dialog.Shortcuts -> ShortcutsDialog(vm::dismissDialog)
-        is Dialog.SafMountTip -> SafMountTipDialog(accountEmail = d.accountEmail, onDismiss = vm::dismissDialog, onProceed = { vm.confirmSafMountTip(it, d.accountEmail) })
+        is Dialog.SafMountTip -> SafMountTipDialog(
+            accountEmail = d.accountEmail,
+            availableAccounts = s.driveAccounts.filter { it.isAccountLinked }.map { it.email }.distinct(),
+            onSelectAccount = vm::selectSafMountTipAccount,
+            onAddGoogleAccount = { vm.requestAddGoogleAccount(reopenMountTip = true) },
+            onDismiss = vm::dismissDialog,
+            onProceed = { vm.confirmSafMountTip(it, d.accountEmail) },
+        )
         is Dialog.BatchRename -> BatchRenameDialog(d, vm::dismissDialog) { plan -> vm.batchRename(d.dir, plan) }
         Dialog.About -> AboutDialog(vm::dismissDialog)
         Dialog.DefaultHandler -> DefaultHandlerDialog(vm::dismissDialog)
@@ -1233,11 +1240,22 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SafMountTipDialog(accountEmail: String? = null, onDismiss: () -> Unit, onProceed: (dontShowAgain: Boolean) -> Unit) {
+private fun SafMountTipDialog(
+    accountEmail: String? = null,
+    availableAccounts: List<String> = emptyList(),
+    onSelectAccount: (String) -> Unit = {},
+    onAddGoogleAccount: () -> Unit = {},
+    onDismiss: () -> Unit,
+    onProceed: (dontShowAgain: Boolean) -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
     var dontShowAgain by remember { mutableStateOf(false) }
     val isDrive = accountEmail != null
+    val selectableAccounts = remember(accountEmail, availableAccounts) {
+        if (accountEmail == null) emptyList() else (listOf(accountEmail) + availableAccounts).distinct()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1250,6 +1268,30 @@ private fun SafMountTipDialog(accountEmail: String? = null, onDismiss: () -> Uni
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (isDrive) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            stringResource(R.string.saf_tip_drive_account_label),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = cs.onSurface,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            selectableAccounts.forEach { email ->
+                                FilterChip(
+                                    selected = email.equals(accountEmail, ignoreCase = true),
+                                    onClick = { if (!email.equals(accountEmail, ignoreCase = true)) onSelectAccount(email) },
+                                    label = { Text(email, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                )
+                            }
+                            OutlinedButton(onClick = onAddGoogleAccount) {
+                                Text(stringResource(R.string.saf_tip_drive_switch_account))
+                            }
+                        }
+                    }
+                }
                 Text(
                     if (isDrive) {
                         stringResource(R.string.saf_tip_drive_intro, accountEmail.orEmpty())
@@ -1350,6 +1392,11 @@ private fun AboutDialog(onDismiss: () -> Unit) {
                     )
                     Text(
                         "Copyright 2026 The Wayfinder Authors. Licensed under the Apache License, Version 2.0.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    Text(
+                        "Google Drive is a trademark of Google LLC. Use of this trademark is subject to Google Permissions.",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                     )

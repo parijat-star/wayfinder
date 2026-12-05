@@ -18,12 +18,142 @@ data class SafMount(val id: String, val label: String, val uri: String) {
     val path: String get() = "${RemoteUri.SAF_SCHEME}://$id"
 
     companion object {
-        fun serialize(list: List<SafMount>): String =
-            list.joinToString("\n") { "${it.id}\t${it.label.replace('\t', ' ').replace('\n', ' ')}\t${it.uri}" }
+        private const val HEX = "0123456789ABCDEF"
 
-        fun parse(s: String?): List<SafMount> = s.orEmpty().split('\n').mapNotNull { line ->
+        /**
+         * Normalizes a SAF tree URI string to Android's canonical `content://<authority>/tree/<encodedTreeDocId>`
+         * form (stripping multi-user `<userId>@` authority prefixes and trailing `/document/<docId>` segments
+         * added by `DocumentsUI` picker results so they match `ContentResolver.persistedUriPermissions`).
+         */
+        fun canonicalTreeUriString(uriString: String): String {
+            if (!uriString.startsWith("content://", ignoreCase = true)) return uriString
+            val rest = uriString.substring("content://".length)
+            val slashIdx = rest.indexOf('/')
+            val qIdx = rest.indexOf('?')
+            val hashIdx = rest.indexOf('#')
+            var authEnd = rest.length
+            if (slashIdx in 0 until authEnd) authEnd = slashIdx
+            if (qIdx in 0 until authEnd) authEnd = qIdx
+            if (hashIdx in 0 until authEnd) authEnd = hashIdx
+
+            val rawAuth = rest.substring(0, authEnd)
+            val cleanAuth = if (rawAuth.contains('@')) rawAuth.substringAfter('@') else rawAuth
+            if (cleanAuth.isEmpty()) return uriString
+
+            if (slashIdx == authEnd) {
+                var pathEnd = rest.length
+                if (qIdx in (slashIdx + 1) until pathEnd) pathEnd = qIdx
+                if (hashIdx in (slashIdx + 1) until pathEnd) pathEnd = hashIdx
+                val rawPath = rest.substring(slashIdx + 1, pathEnd)
+                val segs = rawPath.split('/').filter { it.isNotEmpty() }
+                if (segs.size >= 2 && segs[0] == "tree") {
+                    val treeDocId = percentDecodeUtf8(segs[1])
+                    if (treeDocId.isNotEmpty()) {
+                        return "content://$cleanAuth/tree/${encodeUriSegment(treeDocId)}"
+                    }
+                }
+            }
+            return if (rawAuth.contains('@')) "content://$cleanAuth${rest.substring(authEnd)}" else uriString
+        }
+
+        fun canonicalTreeUri(rawUri: Uri): Uri {
+            val canonical = canonicalTreeUriString(rawUri.toString())
+            return runCatching { Uri.parse(canonical) }.getOrNull() ?: rawUri
+        }
+
+        private fun labelSpecificityScore(label: String): Int {
+            var score = 0
+            if (GoogleDriveManager.extractEmail(label) != null) score += 4
+            if (label.contains('·')) score += 2
+            if (label.isNotBlank()) score += 1
+            return score
+        }
+
+        /**
+         * Collapses [list] so at most one [SafMount] exists per canonical tree URI, preferring account-qualified
+         * labels (e.g. `"Drive (user@gmail.com) · Folder"`) over generic provider labels (`"Google Drive · Folder"`).
+         * Returns the deduplicated mounts along with a map of `discardedId -> survivingId` for migrating tabs/pins.
+         */
+        fun deduplicateWithRedirects(list: List<SafMount>): Pair<List<SafMount>, Map<String, String>> {
+            if (list.isEmpty()) return emptyList<SafMount>() to emptyMap()
+            val byCanonicalUri = LinkedHashMap<String, SafMount>()
+            val redirects = HashMap<String, String>()
+            for (m in list) {
+                val canonUri = canonicalTreeUriString(m.uri)
+                val normalized = if (m.uri == canonUri) m else m.copy(uri = canonUri)
+                val existing = byCanonicalUri[canonUri]
+                if (existing == null) {
+                    byCanonicalUri[canonUri] = normalized
+                } else if (labelSpecificityScore(normalized.label) > labelSpecificityScore(existing.label)) {
+                    byCanonicalUri[canonUri] = normalized
+                    if (existing.id != normalized.id) {
+                        redirects[existing.id] = normalized.id
+                        for (entry in redirects.entries) {
+                            if (entry.value == existing.id) entry.setValue(normalized.id)
+                        }
+                    }
+                } else if (normalized.id != existing.id) {
+                    redirects[normalized.id] = existing.id
+                }
+            }
+            return byCanonicalUri.values.toList() to redirects
+        }
+
+        fun deduplicate(list: List<SafMount>): List<SafMount> = deduplicateWithRedirects(list).first
+
+        fun serialize(list: List<SafMount>): String =
+            deduplicate(list).joinToString("\n") { "${it.id}\t${it.label.replace('\t', ' ').replace('\n', ' ')}\t${it.uri}" }
+
+        fun parseRaw(s: String?): List<SafMount> = s.orEmpty().split('\n').mapNotNull { line ->
             val f = line.split('\t')
             if (f.size < 3 || f[0].isEmpty()) null else SafMount(f[0], f[1], f[2])
+        }
+
+        fun parse(s: String?): List<SafMount> = deduplicate(parseRaw(s))
+
+        private fun encodeUriSegment(s: String): String {
+            val bytes = s.toByteArray(Charsets.UTF_8)
+            val sb = StringBuilder(bytes.size * 2)
+            for (b in bytes) {
+                val u = b.toInt() and 0xFF
+                val c = u.toChar()
+                if (u < 0x80 && ((c in 'A'..'Z') || (c in 'a'..'z') || (c in '0'..'9') || "_-!.~'()*".indexOf(c) >= 0)) {
+                    sb.append(c)
+                } else {
+                    sb.append('%')
+                    sb.append(HEX[u ushr 4])
+                    sb.append(HEX[u and 0x0F])
+                }
+            }
+            return sb.toString()
+        }
+
+        private fun percentDecodeUtf8(s: String): String {
+            if (!s.contains('%')) return s
+            val out = java.io.ByteArrayOutputStream(s.length)
+            var i = 0
+            while (i < s.length) {
+                val c = s[i]
+                if (c == '%' && i + 2 < s.length) {
+                    val hi = Character.digit(s[i + 1], 16)
+                    val lo = Character.digit(s[i + 2], 16)
+                    if (hi >= 0 && lo >= 0) {
+                        out.write((hi shl 4) or lo)
+                        i += 3
+                        continue
+                    }
+                }
+                val chunk = if (Character.isHighSurrogate(c) && i + 1 < s.length && Character.isLowSurrogate(s[i + 1])) {
+                    i += 2
+                    String(charArrayOf(c, s[i - 1]))
+                } else {
+                    i += 1
+                    c.toString()
+                }
+                val utf8 = chunk.toByteArray(Charsets.UTF_8)
+                out.write(utf8, 0, utf8.size)
+            }
+            return String(out.toByteArray(), Charsets.UTF_8)
         }
     }
 }

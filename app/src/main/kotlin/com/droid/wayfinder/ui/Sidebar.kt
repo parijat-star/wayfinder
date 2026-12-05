@@ -398,8 +398,13 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                     text = stringResource(R.string.google_drive_section),
                     onSecondary = { menu.show(it, sidebarSectionMenu(vm, com.droid.wayfinder.data.SidebarModule.GoogleDrive)) },
                     trailing = {
-                        HeaderAction(Icons.Outlined.AddToDrive, stringResource(R.string.action_mount_drive_folder)) {
-                            if (s.driveAccounts.isEmpty()) vm.requestGoogleAccountSignIn() else vm.requestMountSaf(s.driveAccounts.first().email)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            HeaderAction(Icons.Outlined.Add, stringResource(R.string.google_drive_add_account)) {
+                                vm.requestAddGoogleAccount()
+                            }
+                            HeaderAction(Icons.Outlined.AddToDrive, stringResource(R.string.action_mount_drive_folder)) {
+                                vm.requestMountDriveFolder()
+                            }
                         }
                     },
                 )
@@ -595,7 +600,7 @@ private fun TreeItem(vm: BrowserViewModel, s: AppState, r: TreeRowData, activePa
     val selected = when {
         driveAcc != null && !r.expanded ->
             (driveAcc.mountPath != null && (driveAcc.mountPath == activePath || FsPath.isWithin(driveAcc.mountPath, activePath))) ||
-                activePath.startsWith("gdrive://${driveAcc.email}")
+                (driveAcc.isAccountLinked && activePath.startsWith("gdrive://${driveAcc.email}"))
         oneDriveAcc != null && !r.expanded ->
             activePath == oneDriveAcc.rootPath || FsPath.isWithin(oneDriveAcc.rootPath, activePath)
         dropboxAcc != null && !r.expanded ->

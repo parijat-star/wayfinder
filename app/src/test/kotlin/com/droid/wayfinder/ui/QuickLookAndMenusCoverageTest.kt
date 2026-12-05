@@ -287,11 +287,17 @@ class QuickLookAndMenusCoverageTest {
         idle()
         assertEquals(1, hh.s.tabs.size)
 
-        // driveAccountMenu: unmounted vs mounted (plus Hide Google Drive in sidebar & Customize sidebar…)
+        // driveAccountMenu: unmounted vs mounted vs unlinked (plus Hide Google Drive in sidebar & Customize sidebar…)
         val unmountedAcc = DriveAccount("alice@gmail.com", "Alice", isMounted = false, mountPath = null)
         val unmountedDriveItems = driveAccountMenu(hh.vm, unmountedAcc, null).filterIsInstance<MenuEntry.Item>()
         assertEquals(
-            listOf("Browse My Drive (REST API)", "Mount folder via picker (SAF)…", "Hide Google Drive in sidebar", "Customize sidebar…"),
+            listOf(
+                "Browse My Drive (REST API)",
+                "Mount folder via picker (SAF)…",
+                "Add Google account",
+                "Hide Google Drive in sidebar",
+                "Customize sidebar…",
+            ),
             unmountedDriveItems.map { it.label },
         )
         unmountedDriveItems.single { it.label == "Mount folder via picker (SAF)…" }.action()
@@ -301,11 +307,25 @@ class QuickLookAndMenusCoverageTest {
         val mountedAcc = DriveAccount("alice@gmail.com", "Alice", isMounted = true, mountPath = "saf://m1")
         val mountedDriveItems = driveAccountMenu(hh.vm, mountedAcc, safMount).filterIsInstance<MenuEntry.Item>()
         assertEquals(
-            listOf("Open", "Open in new tab", "Open in new window", "Unmount", "Forget", "Hide Google Drive in sidebar", "Customize sidebar…"),
+            listOf(
+                "Open",
+                "Open in new tab",
+                "Open in new window",
+                "Mount folder via picker (SAF)…",
+                "Add Google account",
+                "Unmount",
+                "Forget",
+                "Hide Google Drive in sidebar",
+                "Customize sidebar…",
+            ),
             mountedDriveItems.map { it.label },
         )
         mountedDriveItems.single { it.label == "Unmount" }.action()
         mountedDriveItems.single { it.label == "Forget" }.action()
+
+        val unlinkedAcc = DriveAccount("Google Account #2 · Unlinked", "Drive · Work", isMounted = true, mountPath = "saf://m2", unlinkedSqlId = "2")
+        val unlinkedDriveItems = driveAccountMenu(hh.vm, unlinkedAcc, safMount).filterIsInstance<MenuEntry.Item>()
+        assertTrue(unlinkedDriveItems.any { it.label == "Link Google account…" })
 
         // phoneMenu: mounted vs unmounted actions (plus Hide Phone in sidebar & Customize sidebar…)
         val phone = PairedPhone(name = "Pixel 9 Pro", subtitle = "Internal Storage", path = dirFile.path, isConnected = true, isMounted = true)

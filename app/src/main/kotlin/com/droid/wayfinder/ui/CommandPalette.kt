@@ -245,6 +245,9 @@ fun paletteCommands(
         if (vis.networkAndCloud) {
             add(c(vm.str(R.string.palette_connect_server), vm.str(R.string.palette_connect_server_desc), "Ctrl+Shift+K", Icons.Outlined.Dns) { vm.showConnectDialog() })
         }
+        if (vis.googleDrive) {
+            add(c(vm.str(R.string.google_drive_add_account), vm.str(R.string.palette_add_google_account_desc), null, Icons.Outlined.Cloud) { vm.requestAddGoogleAccount() })
+        }
         if (vis.oneDrive) {
             add(c(vm.str(R.string.palette_connect_onedrive), vm.str(R.string.palette_connect_onedrive_desc), null, Icons.Outlined.Cloud) { vm.showConnectOneDriveDialog() })
         }
