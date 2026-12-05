@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="widget_surface">#E6EBF8</color>
+    <color name="widget_card_surface">#FFFFFF</color>
+    <color name="widget_thumb_surface">#EEF2FB</color>
+    <color name="widget_button_surface">#D3E3FD</color>
+    <color name="widget_button_on_surface">#041E49</color>
+    <color name="widget_count_pill_surface">#DDE4F5</color>
+    <color name="widget_on_surface">#1B1B1F</color>
+    <color name="widget_on_surface_variant">#44474F</color>
+    <color name="widget_outline_variant">#2E74777F</color>
+    <color name="widget_star_accent">#D97706</color>
+
+    <color name="widget_kind_folder">#2B57B5</color>
+    <color name="widget_kind_image">#137333</color>
+    <color name="widget_kind_video">#B31412</color>
+    <color name="widget_kind_audio">#7627BB</color>
+    <color name="widget_kind_pdf">#B31412</color>
+    <color name="widget_kind_doc">#175ABC</color>
+    <color name="widget_kind_sheet">#137333</color>
+    <color name="widget_kind_slides">#9E5100</color>
+    <color name="widget_kind_archive">#7A5E00</color>
+    <color name="widget_kind_code">#00695C</color>
+    <color name="widget_kind_apk">#137333</color>
+    <color name="widget_kind_generic">#4E5257</color>
+</resources>

@@ -129,6 +129,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         const val EXTRA_PATH = "com.droid.wayfinder.extra.PATH"
         const val EXTRA_NEW_WINDOW = "com.droid.wayfinder.extra.NEW_WINDOW"
         const val EXTRA_OPEN_IN_NEW_TAB = "com.droid.wayfinder.extra.OPEN_IN_NEW_TAB"
+        const val EXTRA_WIDGET_OPEN_FILE = "com.droid.wayfinder.extra.WIDGET_OPEN_FILE"
         const val EXTRA_PICKER = "com.droid.wayfinder.extra.PICKER"
         const val EXTRA_PICKER_MULTIPLE = "com.droid.wayfinder.extra.PICKER_MULTIPLE"
         const val EXTRA_PICKER_MIME = "com.droid.wayfinder.extra.PICKER_MIME"
@@ -147,6 +148,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private val settings = Settings(app)
     private var secondaryWindow: Boolean = handle.get<Any>(EXTRA_NEW_WINDOW) as? Boolean == true
     private val openStartInNewTab: Boolean = handle.get<Any>(EXTRA_OPEN_IN_NEW_TAB) as? Boolean == true
+    private val openStartAsWidgetFile: Boolean = handle.get<Any>(EXTRA_WIDGET_OPEN_FILE) as? Boolean == true
     private val startPath: String? = (handle.get<Any>(EXTRA_PATH) as? String)?.takeIf { it.isNotBlank() && !it.contains('\u0000') }
     private val initialTearSessionId: String? = (handle.get<Any>(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID) as? String)
     private val initialTearLaunchSecret: String? = (handle.get<Any>(com.droid.wayfinder.data.EXTRA_TEAR_LAUNCH_SECRET) as? String)
@@ -276,6 +278,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val pins = settings.pins ?: defaultPins(roots)
         // Clear one-shot launch extras immediately so process-death recreation never re-consumes stale start paths.
         handle.remove<Any>(EXTRA_PATH)
+        handle.remove<Any>(EXTRA_WIDGET_OPEN_FILE)
         handle.remove<Any>(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID)
         handle.remove<Any>(com.droid.wayfinder.data.EXTRA_TEAR_LAUNCH_SECRET)
 
@@ -304,7 +307,15 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
         // A requested file (e.g. an .apk from another app) opens its enclosing folder with the file selected.
         val startNorm = startPath?.let { localizeDocPath(FsPath.normalize(it)) }
-        val startFile = if (claimedTransfer == null) startNorm?.let { fileTarget(it) } else null
+        val startFile = if (claimedTransfer == null) {
+            startNorm?.let { p ->
+                fileTarget(p) ?: if (openStartAsWidgetFile && !FsPath.isVirtual(p)) {
+                    FsPath.parent(p)?.takeIf { it != FsPath.SMB_ROOT }?.let { it to p }
+                } else {
+                    null
+                }
+            }
+        } else null
         val start = startFile?.first ?: startNorm?.let { p -> archiveTarget(p) ?: p }
         val startShowsHidden = if (claimedTransfer != null) {
             hasHiddenSegment(claimedTransfer.path) || claimedTransfer.selection.any { hasHiddenSegment(it) }
@@ -390,6 +401,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 handle[STATE_SECONDARY_TABS] = ArrayList(tabs.map { it.path })
             }
             tabs.forEachIndexed { i, t -> load(t.id, select = startFile?.second?.takeIf { i == initialActiveIdx }) }
+            if (openStartAsWidgetFile && startNorm != null && picker == null && !FsPath.isVirtual(startNorm)) {
+                openFile(startNorm, displayName = FsPath.name(startNorm))
+            }
         }
         revealInTree(_state.value.active.path)
         roots.firstOrNull()?.let { ensureChildren(it.path) }
@@ -2057,6 +2071,39 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         revealInTree(t.path)
     }
 
+    /** Opens a home-screen widget collection (`starred://` or `tag://<Tag>`), reusing an existing tab if open. */
+    fun openWidgetCollection(collectionPath: String) {
+        if (picker != null || !FsPath.isCollection(collectionPath)) return
+        val existing = _state.value.tabs.firstOrNull { it.path == collectionPath }
+        if (existing != null) {
+            _state.update { s ->
+                s.copy(
+                    activeId = existing.id,
+                    rightActive = false,
+                    compactSidebarOpen = false,
+                    paletteOpen = false,
+                    quickLook = null,
+                )
+            }
+            load(existing.id, keepSelection = true)
+            persist()
+            revealInTree(existing.path)
+        } else {
+            openShortcutPath(collectionPath)
+        }
+    }
+
+    /** Opens an authenticated item tapped inside a home-screen collection widget. */
+    fun openWidgetTarget(path: String, openFile: Boolean) {
+        if (picker != null || path.isBlank() || path.contains('\u0000')) return
+        val norm = FsPath.normalize(path)
+        if (openFile && !FsPath.isVirtual(norm)) {
+            openFile(norm, displayName = FsPath.name(norm))
+        } else {
+            openShortcutPath(norm)
+        }
+    }
+
     /**
      * If [p] points at a file rather than a folder (e.g. `/…/app-debug.apk`), returns the enclosing folder
      * and the file. Browsable archives, folders and virtual locations return null.
@@ -3371,6 +3418,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
         viewModelScope.launch(Dispatchers.IO) {
             com.droid.wayfinder.AppShortcutSync.disablePinnedShortcutsForPaths(app, normalizedDeleted)
+            com.droid.wayfinder.widget.CollectionWidgetProvider.refreshAll(app)
+            com.droid.wayfinder.widget.ShortcutWidgetProvider.refreshAll(app)
         }
     }
 
@@ -3599,6 +3648,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 else icuStr(com.droid.wayfinder.R.string.toast_moved_many_to_trash_plural, res.size),
                 undo = true,
             )
+            viewModelScope.launch(Dispatchers.IO) {
+                com.droid.wayfinder.widget.CollectionWidgetProvider.refreshAll(app)
+                com.droid.wayfinder.widget.ShortcutWidgetProvider.refreshAll(app)
+            }
         }
     }
 
@@ -3623,7 +3676,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun restoreFromTrash() {
         val paths = selectionPaths().filter { trash.originalOf(it) != null }
         if (paths.isEmpty()) return
-        launchOp(str(com.droid.wayfinder.R.string.op_restoring), { _ -> paths.map { trash.restore(it) } }) { toast(icuStr(com.droid.wayfinder.R.string.toast_restored_plural, it.size)) }
+        launchOp(str(com.droid.wayfinder.R.string.op_restoring), { _ -> paths.map { trash.restore(it) } }) {
+            toast(icuStr(com.droid.wayfinder.R.string.toast_restored_plural, it.size))
+            viewModelScope.launch(Dispatchers.IO) {
+                com.droid.wayfinder.widget.CollectionWidgetProvider.refreshAll(app)
+                com.droid.wayfinder.widget.ShortcutWidgetProvider.refreshAll(app)
+            }
+        }
     }
 
     fun emptyTrash() { launchOp(str(com.droid.wayfinder.R.string.op_emptying_trash), { _ -> trash.empty() }) { toast(str(com.droid.wayfinder.R.string.toast_trash_emptied)) } }
@@ -4220,6 +4279,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         launchOp(title, { report -> reverse(u, report) }) { inverse ->
             if (inverse != null) to.addLast(inverse)
             syncUndo()
+            viewModelScope.launch(Dispatchers.IO) {
+                com.droid.wayfinder.widget.CollectionWidgetProvider.refreshAll(app)
+                com.droid.wayfinder.widget.ShortcutWidgetProvider.refreshAll(app)
+            }
         }
     }
 

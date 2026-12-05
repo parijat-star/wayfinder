@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp"
+    android:height="28dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <!-- Wayfinder two-tone orange folder logo (matches ic_launcher_foreground.xml) -->
+    <path
+        android:fillColor="#FFE8710A"
+        android:pathData="M8,12h17l6,6h25a4,4 0 0 1 4,4v32a4,4 0 0 1 -4,4h-48a4,4 0 0 1 -4,-4v-38a4,4 0 0 1 4,-4z" />
+    <path
+        android:fillColor="#FFFA9B3D"
+        android:pathData="M8,24h48a4,4 0 0 1 4,4v26a4,4 0 0 1 -4,4h-48a4,4 0 0 1 -4,-4v-26a4,4 0 0 1 4,-4z" />
+</vector>

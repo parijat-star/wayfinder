@@ -23,6 +23,7 @@ object IntentGuard {
     /** Extras only our own code may set. */
     val INTERNAL_EXTRAS = listOf(
         BrowserViewModel.EXTRA_PATH, BrowserViewModel.EXTRA_NEW_WINDOW, BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB,
+        BrowserViewModel.EXTRA_WIDGET_OPEN_FILE,
         BrowserViewModel.EXTRA_PICKER,
         BrowserViewModel.EXTRA_PICKER_MULTIPLE, BrowserViewModel.EXTRA_PICKER_MIME,
         BrowserViewModel.EXTRA_PICKER_MODE, BrowserViewModel.EXTRA_PICKER_TITLE,
