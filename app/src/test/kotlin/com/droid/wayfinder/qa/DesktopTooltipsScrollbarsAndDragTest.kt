@@ -10,12 +10,17 @@ import android.graphics.Point
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -52,6 +57,7 @@ import com.droid.wayfinder.ui.HorizontalScrollbar
 import com.droid.wayfinder.ui.SCROLLBAR_THUMB_TAG_PREFIX
 import com.droid.wayfinder.ui.SCROLLBAR_TRACK_TAG_PREFIX
 import com.droid.wayfinder.ui.TOOLTIP_TEST_TAG
+import com.droid.wayfinder.ui.VerticalScrollbar
 import com.droid.wayfinder.ui.WayfinderDragShadowBuilder
 import com.droid.wayfinder.ui.buildOutboundDragClipData
 import com.droid.wayfinder.ui.theme.WayfinderTheme
@@ -237,6 +243,45 @@ class DesktopTooltipsScrollbarsAndDragTest {
             "Expected RTL track tap near left edge to scrub thumb leftward (before=${thumbBounds.left}, after=${thumbAfterTap.left})",
             thumbAfterTap.left < thumbBounds.left - 10f,
         )
+    }
+
+    @Test
+    fun verticalScrollbarNeverInflatesWrapContentParentBoxBeyondScrollViewport() {
+        val tallContent = mutableStateOf(true)
+        rule.setContent {
+            WayfinderTheme(false) {
+                Box(Modifier.width(320.dp).height(600.dp)) {
+                    val scrollState = rememberScrollState()
+                    Box(Modifier.fillMaxWidth().testTag("wrap_scroll_box")) {
+                        Column(Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(scrollState)) {
+                            Box(Modifier.fillMaxWidth().height(if (tallContent.value) 420.dp else 90.dp))
+                        }
+                        VerticalScrollbar(
+                            state = scrollState,
+                            modifier = Modifier.align(Alignment.TopEnd),
+                            tag = "bounded_vscroll",
+                        )
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        val densityPx = rule.density.density
+        val overflowBoxBounds = rule.onNodeWithTag("wrap_scroll_box", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val trackBounds = rule.onNodeWithTag(SCROLLBAR_TRACK_TAG_PREFIX + "bounded_vscroll", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .fetchSemanticsNode()
+            .boundsInRoot
+        assertEquals(180f * densityPx, overflowBoxBounds.height, 2f * densityPx)
+        assertEquals(overflowBoxBounds.height - 8f * densityPx, trackBounds.height, 2f * densityPx)
+
+        // Dynamically shrinking content below viewport height collapses the Box immediately without flashing 600dp.
+        tallContent.value = false
+        rule.waitForIdle()
+        val collapsedBoxBounds = rule.onNodeWithTag("wrap_scroll_box", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(90f * densityPx, collapsedBoxBounds.height, 2f * densityPx)
+        assertEquals(0, rule.onAllNodesWithTag(SCROLLBAR_TRACK_TAG_PREFIX + "bounded_vscroll", useUnmergedTree = true).fetchSemanticsNodes().size)
     }
 
     @Test

@@ -30,7 +30,6 @@ import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -70,10 +69,12 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -361,6 +362,8 @@ fun VerticalScrollbar(
         isScrollInProgress = state.isScrollInProgress,
         modifier = modifier,
         tag = tag,
+        isVisibleInLayout = { state.canScrollForward || state.canScrollBackward },
+        viewportHeightPx = { state.layoutInfo.viewportSize.height },
         onScrubToFraction = { targetFraction ->
             val total = state.layoutInfo.totalItemsCount
             if (total > 0) {
@@ -403,6 +406,8 @@ fun VerticalScrollbar(
         isScrollInProgress = state.isScrollInProgress,
         modifier = modifier,
         tag = tag,
+        isVisibleInLayout = { state.canScrollForward || state.canScrollBackward },
+        viewportHeightPx = { state.layoutInfo.viewportSize.height },
         onScrubToFraction = { targetFraction ->
             val total = state.layoutInfo.totalItemsCount
             if (total > 0) {
@@ -441,6 +446,8 @@ fun VerticalScrollbar(
         isScrollInProgress = state.isScrollInProgress,
         modifier = modifier,
         tag = tag,
+        isVisibleInLayout = { state.maxValue > 0 && state.viewportSize > 0 },
+        viewportHeightPx = { state.viewportSize },
         onScrubToFraction = { targetFraction ->
             val targetPx = (targetFraction * state.maxValue).roundToInt().coerceIn(0, state.maxValue)
             scope.launch { state.scrollTo(targetPx) }
@@ -561,6 +568,8 @@ private fun VerticalScrollbarTrack(
     isScrollInProgress: Boolean,
     modifier: Modifier,
     tag: String,
+    isVisibleInLayout: () -> Boolean = { metrics.visible },
+    viewportHeightPx: () -> Int = { 0 },
     onScrubToFraction: (Float) -> Unit,
 ) {
     if (!metrics.visible) return
@@ -597,7 +606,25 @@ private fun VerticalScrollbarTrack(
 
     Box(
         modifier
-            .fillMaxHeight()
+            .layout { measurable, constraints ->
+                if (!isVisibleInLayout()) {
+                    measurable.measure(Constraints.fixed(0, 0))
+                    layout(0, 0) {}
+                } else {
+                    val vpPx = viewportHeightPx()
+                    val targetHeight = when {
+                        vpPx > 0 -> vpPx.coerceIn(constraints.minHeight, constraints.maxHeight)
+                        constraints.hasBoundedHeight -> constraints.maxHeight
+                        else -> constraints.minHeight
+                    }
+                    val placeable = measurable.measure(
+                        constraints.copy(minHeight = targetHeight, maxHeight = targetHeight),
+                    )
+                    layout(placeable.width, placeable.height) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
+            }
             .width(12.dp)
             .padding(horizontal = 2.dp, vertical = 4.dp)
             .onSizeChanged { trackHeightPx = it.height }
