@@ -339,6 +339,86 @@ class DialogsUiTest {
         assertNull(h.s.dialog)
     }
 
+    @Test
+    @Config(sdk = [35], qualifiers = "w1360dp-h1000dp-land-xhdpi")
+    fun propertiesDialogLeavesNoEmptyGapAboveCloseButtonWhenScrollable() {
+        launch {
+            file("wallpapers/Dark_Bot holding laptop left.jpg", "jpeg-bytes")
+            navigate(pathOf("wallpapers")); select("wallpapers/Dark_Bot holding laptop left.jpg")
+        }
+        val entry = h.s.active.entries.single { it.name == "Dark_Bot holding laptop left.jpg" }
+        val sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        h.vm.showDialog(
+            Dialog.Properties(
+                entries = listOf(entry),
+                bytes = 278_455L,
+                space = com.droid.wayfinder.data.FsSpace(free = 234_000_000_000L, total = 447_000_000_000L),
+                posix = com.droid.wayfinder.data.PosixInfo(mode = 432, inode = 14327822L, links = 1L, uid = 1010198, gid = 1023),
+                imageInfo = com.droid.wayfinder.data.ImageInfo(
+                    width = 3840,
+                    height = 2160,
+                    camera = "Google Pixel 9",
+                    lens = "24mm f/1.8",
+                    aperture = "f/1.8",
+                    shutterSpeed = "1/250 s",
+                    iso = "ISO 100",
+                    focalLength = "6.8 mm (24 mm equiv.)",
+                    exposureBias = "+0.3 EV",
+                    whiteBalance = "Auto",
+                    location = "37.42200° N, 122.08400° W",
+                ),
+                checksums = com.droid.wayfinder.data.Checksums(sha256 = sha, crc32 = "352441c2"),
+            ),
+        )
+        idle()
+
+        val densityPx = rule.density.density
+        val scrollNode = rule.onNode(
+            androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange) and
+                androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog()),
+            useUnmergedTree = true,
+        ).fetchSemanticsNode()
+        val trackBounds = rule.onNode(
+            androidx.compose.ui.test.hasTestTag(com.droid.wayfinder.ui.SCROLLBAR_TRACK_TAG_PREFIX + "propertiesDialog"),
+            useUnmergedTree = true,
+        ).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val closeBounds = rule.onNode(
+            hasText("Close") and androidx.compose.ui.test.hasClickAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog()),
+        ).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+
+        val scrollBounds = scrollNode.boundsInRoot
+        val gapToCloseDp = (closeBounds.top - scrollBounds.bottom) / densityPx
+        assertTrue(
+            "Expected Close button flush below properties scroll viewport (<= 8dp layout gap), but found ${gapToCloseDp}dp gap",
+            gapToCloseDp in 0f..8f,
+        )
+        assertEquals(scrollBounds.top, trackBounds.top - 4f * densityPx, 2f * densityPx)
+        assertEquals(scrollBounds.bottom, trackBounds.bottom + 4f * densityPx, 2f * densityPx)
+
+        // Short Properties content (non-overflowing) also keeps Close immediately beneath the content with no scrollbar.
+        h.vm.showDialog(Dialog.Properties(entries = listOf(entry), bytes = 278_455L))
+        idle()
+        val shortScrollBounds = rule.onNode(
+            androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange) and
+                androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog()),
+            useUnmergedTree = true,
+        ).fetchSemanticsNode().boundsInRoot
+        val shortCloseBounds = rule.onNode(
+            hasText("Close") and androidx.compose.ui.test.hasClickAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog()),
+        ).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val shortGapDp = (shortCloseBounds.top - shortScrollBounds.bottom) / densityPx
+        assertTrue(
+            "Expected Close button flush below non-overflowing properties content (<= 8dp layout gap), got ${shortGapDp}dp",
+            shortGapDp in 0f..8f,
+        )
+        rule.onNode(
+            androidx.compose.ui.test.hasTestTag(com.droid.wayfinder.ui.SCROLLBAR_TRACK_TAG_PREFIX + "propertiesDialog"),
+            useUnmergedTree = true,
+        ).assertDoesNotExist()
+        rule.onNodeWithText("Close").performClick(); idle()
+        assertNull(h.s.dialog)
+    }
+
     @Test fun propertiesDialogDisplaysApkMetadataAndSigningCertificate() {
         launch {
             file("apps/sample.apk", "not-a-real-apk")
