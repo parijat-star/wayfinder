@@ -738,4 +738,54 @@
     <string name="apk_install_restricted_by_admin" description="Toast shown when installing APK files from unknown sources is blocked by a device or profile administrator. [CHAR_LIMIT=85]">Installing apps from unknown sources is restricted by your administrator</string>
     <string name="apk_install_no_installer" description="Toast shown when no Android PackageInstaller is available to handle an APK file. %1$s is the APK filename. [CHAR_LIMIT=75]">No app installer is available to install %1$s</string>
     <string name="apk_install_failed" description="Toast shown when launching the Android PackageInstaller for an APK fails due to missing URI access. %1$s is the APK filename. [CHAR_LIMIT=65]">Can\u2019t install %1$s from this location</string>
+
+    <!-- Home-screen collection widgets -->
+    <string name="widget_collection_label" description="Name of the configurable Wayfinder collection widget shown in the Android system widget picker. [CHAR_LIMIT=30]">Collection</string>
+    <string name="widget_collection_description" description="Description of the Wayfinder collection widget in the Android system widget picker explaining that users choose Starred or a color tag. [CHAR_LIMIT=110]">Browse and open your Starred or color-tagged files right from your home screen.</string>
+    <string name="widget_configure_title" description="Heading at the top of the widget configuration screen asking the user to pick a collection. [CHAR_LIMIT=35]">Choose a collection</string>
+    <string name="widget_configure_subtitle" description="Subtitle in the widget configuration screen explaining how the widget works and that Grid/List view can be switched anytime. [CHAR_LIMIT=120]">Show your Starred or color-tagged files on your home screen. Switch between grid and list views anytime.</string>
+    <string name="widget_configure_layout_label" description="Section label in the widget configuration screen for choosing the initial Grid or List layout. [CHAR_LIMIT=25]">Default layout</string>
+    <string name="widget_configure_layout_grid" description="Segmented button label in the widget configuration screen selecting Grid view with thumbnails. [CHAR_LIMIT=15]">Grid</string>
+    <string name="widget_configure_layout_list" description="Segmented button label in the widget configuration screen selecting List view. [CHAR_LIMIT=15]">List</string>
+    <string name="widget_configure_preview_label" description="Section label in the widget configuration screen above the live miniature widget preview. [CHAR_LIMIT=25]">Preview</string>
+    <string name="widget_configure_empty_count" description="Count label shown on a collection card in the widget configuration screen when zero files belong to that collection. [CHAR_LIMIT=15]">Empty</string>
+    <string name="widget_configure_add" description="Primary button label in the widget configuration screen confirming placement of a new widget. [CHAR_LIMIT=20]">Add widget</string>
+    <string name="widget_configure_save" description="Primary button label in the widget configuration screen saving edits to an existing widget. [CHAR_LIMIT=20]">Save</string>
+    <string name="widget_switch_to_list" description="Accessibility label for the widget header button when currently in grid view, switching the widget to list view. [CHAR_LIMIT=30]">Switch to list view</string>
+    <string name="widget_switch_to_grid" description="Accessibility label for the widget header button when currently in list view, switching the widget to grid view. [CHAR_LIMIT=30]">Switch to grid view</string>
+    <string name="widget_open_collection_desc" description="Accessibility label on the widget header collection name that opens the collection in Wayfinder. %1$s is the collection name (e.g. Starred, Urgent). [CHAR_LIMIT=45]">Open %1$s in Wayfinder</string>
+    <string name="widget_empty_starred_title" description="Empty-state title inside a Starred widget when the user has not starred any items yet. [CHAR_LIMIT=35]">No starred files yet</string>
+    <string name="widget_empty_tag_title" description="Empty-state title inside a color-tag widget when no files carry that tag. %1$s is the tag name (e.g. Urgent). [CHAR_LIMIT=40]">No files tagged %1$s</string>
+    <string name="widget_empty_hint" description="Secondary hint inside an empty collection widget inviting the user to tap and open Wayfinder. [CHAR_LIMIT=40]">Tap to open in Wayfinder</string>
+    <string name="widget_permission_needed_title" description="Empty-state title inside a collection widget when All files access has not yet been granted to Wayfinder. [CHAR_LIMIT=30]">Allow file access</string>
+    <string name="widget_permission_needed_hint" description="Secondary hint inside a collection widget when All files access has not yet been granted. [CHAR_LIMIT=55]">Tap to open Wayfinder and allow access</string>
+    <string name="widget_item_missing_toast" description="Toast shown when tapping a widget file that has been moved or deleted from storage. [CHAR_LIMIT=50]">That item is no longer available</string>
+    <string name="widget_preview_documents" description="Category label on a sample card in the static widget picker preview for documents. [CHAR_LIMIT=18]">Documents</string>
+    <string name="widget_preview_photos" description="Category label on a sample card in the static widget picker preview for images. [CHAR_LIMIT=18]">Photos</string>
+    <string name="widget_preview_slides" description="Category label on a sample card in the static widget picker preview for presentations. [CHAR_LIMIT=18]">Slides</string>
+    <string name="widget_preview_notes" description="Category label on a sample card in the static widget picker preview for notes. [CHAR_LIMIT=18]">Notes</string>
+    <string name="widget_preview_media" description="Category label on a sample card in the static widget picker preview for videos. [CHAR_LIMIT=18]">Media</string>
+    <string name="widget_preview_archives" description="Category label on a sample card in the static widget picker preview for archives. [CHAR_LIMIT=18]">Archives</string>
+
+    <!-- Home-screen 1x1 file or folder shortcut widget -->
+    <string name="widget_shortcut_label" description="Name of the 1x1 file or folder shortcut widget shown in the Android system widget picker. [CHAR_LIMIT=30]">File or folder shortcut</string>
+    <string name="widget_shortcut_description" description="Description of the 1x1 shortcut widget in the Android system widget picker explaining that users can pin any file or folder. [CHAR_LIMIT=110]">Pin a 1\u00D71 shortcut to any file or folder right on your home screen.</string>
+    <string name="widget_shortcut_open_file_desc" description="Accessibility label on a 1x1 home-screen file shortcut widget. %1$s is the file name. [CHAR_LIMIT=45]">Open %1$s</string>
+    <string name="widget_shortcut_open_folder_desc" description="Accessibility label on a 1x1 home-screen folder shortcut widget. %1$s is the folder name. [CHAR_LIMIT=50]">Open %1$s in Wayfinder</string>
+    <string name="widget_shortcut_configure_title" description="Heading at the top of the 1x1 shortcut widget configuration screen. [CHAR_LIMIT=35]">Pin a file or folder</string>
+    <string name="widget_shortcut_configure_subtitle" description="Subtitle in the 1x1 shortcut widget configuration screen explaining how clicking a file vs folder works. [CHAR_LIMIT=120]">Files open directly when tapped; folders open in Wayfinder.</string>
+    <string name="widget_shortcut_pin_current_folder" description="Button label in the 1x1 shortcut widget picker that selects the currently open folder as the shortcut target. %1$s is the folder name. [CHAR_LIMIT=50]">Pin this folder: %1$s</string>
+    <string name="widget_shortcut_select_folder_tooltip" description="Accessibility label and hover tooltip on the button that selects a folder row without opening it. [CHAR_LIMIT=25]">Select folder</string>
+    <string name="widget_shortcut_up_folder_tooltip" description="Accessibility label and hover tooltip on the button that navigates up to the parent folder in the shortcut picker. [CHAR_LIMIT=30]">Up to parent folder</string>
+    <string name="widget_shortcut_filter_placeholder" description="Placeholder text in the search filter input inside the 1x1 shortcut widget file browser. [CHAR_LIMIT=35]">Filter files and folders</string>
+    <string name="widget_shortcut_clear_filter" description="Accessibility label and tooltip for clearing the search filter in the 1x1 shortcut widget file browser. [CHAR_LIMIT=20]">Clear filter</string>
+    <string name="widget_shortcut_label_field" description="Text field label for customizing the name displayed beneath the 1x1 home-screen shortcut widget. [CHAR_LIMIT=25]">Shortcut label</string>
+    <string name="widget_shortcut_label_hint" description="Placeholder text inside the custom label input for the 1x1 home-screen shortcut widget. [CHAR_LIMIT=40]">Name shown on home screen</string>
+    <string name="widget_shortcut_target_file" description="Status caption under the 1x1 widget preview when a file is selected. [CHAR_LIMIT=35]">Opens file directly</string>
+    <string name="widget_shortcut_target_folder" description="Status caption under the 1x1 widget preview when a folder is selected. [CHAR_LIMIT=35]">Opens folder in Wayfinder</string>
+    <string name="widget_shortcut_no_selection" description="Helper prompt shown under the 1x1 widget preview before a file or folder has been chosen. [CHAR_LIMIT=45]">Select a file or folder to pin</string>
+    <string name="widget_shortcut_folder_empty" description="Empty-state text shown inside the 1x1 shortcut widget browser when the current directory has no entries. [CHAR_LIMIT=35]">This folder is empty</string>
+    <string name="widget_shortcut_no_matches" description="Empty-state text shown inside the 1x1 shortcut widget browser when the filter matches no entries. [CHAR_LIMIT=40]">No matching files or folders</string>
+    <string name="widget_shortcut_allow_access_button" description="Button label in the 1x1 shortcut widget configuration screen opening Android storage permission settings. [CHAR_LIMIT=30]">Open storage settings</string>
+    <string name="widget_shortcut_allow_access_body" description="Explanation shown in the 1x1 shortcut widget configuration screen when All files access is required to browse local folders. [CHAR_LIMIT=120]">Allow file access so Wayfinder can browse your folders and files to pin.</string>
 </resources>
