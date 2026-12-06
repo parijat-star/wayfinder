@@ -5,7 +5,7 @@
     <string name="locations_section" description="Section header in the left navigation sidebar above local storage volumes and connected devices. [CHAR_LIMIT=25]">Locations</string>
     <string name="google_drive_section" description="Section header in the left navigation sidebar above signed-in Google Drive accounts. [CHAR_LIMIT=25]">Google Drive</string>
     <string name="network_and_cloud_section" description="Section header in the left navigation sidebar above SMB, WebDAV, FTP, and cloud mounts. [CHAR_LIMIT=30]">Network &amp; cloud</string>
-    <string name="color_tags_section" description="Section header in the left navigation sidebar above color tag filter rows. [CHAR_LIMIT=25]">Color tags</string>
+    <string name="color_tags_section" description="Section header in the left navigation sidebar and details pane above color tag options. [CHAR_LIMIT=25]">Color tags</string>
     <string name="nav_recents" description="Navigation item label in the sidebar and breadcrumb bar for recently modified files. [CHAR_LIMIT=20]">Recents</string>
     <string name="nav_starred" description="Navigation item label in the sidebar and breadcrumb bar for user-starred files and folders. [CHAR_LIMIT=20]">Starred</string>
     <string name="nav_trash" description="Navigation item label in the sidebar and breadcrumb bar for the Trash bin. [CHAR_LIMIT=20]">Trash</string>
@@ -591,6 +591,11 @@
     <string name="tooltip_dual_pane" description="Hover tooltip for the toolbar Dual pane toggle showing its keyboard shortcuts. [CHAR_LIMIT=36]">Dual pane (Ctrl+4 / F3)</string>
     <string name="tooltip_new_tab" description="Hover tooltip for the title bar New tab button showing its keyboard shortcut. [CHAR_LIMIT=32]">New tab (Ctrl+T)</string>
     <string name="tooltip_close_details" description="Hover tooltip for the details pane Close button showing its keyboard shortcut. [CHAR_LIMIT=36]">Close details (Alt+P)</string>
+    <string name="tooltip_open" description="Hover tooltip for the details pane Open icon button showing its keyboard shortcut. [CHAR_LIMIT=25]">Open (Enter)</string>
+    <string name="tooltip_pin_to_sidebar" description="Hover tooltip for the details pane Pin icon button showing its keyboard shortcut. [CHAR_LIMIT=35]">Pin to sidebar (Ctrl+B)</string>
+    <string name="tooltip_unpin_from_sidebar" description="Hover tooltip for the details pane Unpin icon button showing its keyboard shortcut. [CHAR_LIMIT=40]">Unpin from sidebar (Ctrl+B)</string>
+    <string name="tooltip_rename" description="Hover tooltip for the details pane Rename icon button showing its keyboard shortcut. [CHAR_LIMIT=25]">Rename (F2)</string>
+    <string name="tooltip_properties" description="Hover tooltip for the details pane Properties icon button showing its keyboard shortcut. [CHAR_LIMIT=32]">Properties (Ctrl+I)</string>
     <string name="tooltip_quicklook_close" description="Hover tooltip for the Quick Look Close button showing its keyboard shortcut. [CHAR_LIMIT=30]">Close (Space)</string>
     <string name="tooltip_quicklook_previous" description="Hover tooltip for the Quick Look Previous item button showing its keyboard shortcut. [CHAR_LIMIT=30]">Previous (←)</string>
     <string name="tooltip_quicklook_next" description="Hover tooltip for the Quick Look Next item button showing its keyboard shortcut. [CHAR_LIMIT=30]">Next (→)</string>
@@ -664,6 +669,7 @@
     <string name="action_unlock" description="Confirm button label in the ZIP password dialog to verify the password and continue. [CHAR_LIMIT=20]">Unlock</string>
     <string name="archive_password_protected" description="Badge text and accessibility label indicating an archive or entry is password-protected. [CHAR_LIMIT=30]">Password-protected</string>
     <string name="preview_encryption_label" description="Metadata row label in the right-hand Details pane for encrypted archive entries. [CHAR_LIMIT=25]">Encryption</string>
+    <string name="preview_gps_label" description="Metadata row label in the right-hand Details pane for EXIF GPS coordinates of an image. [CHAR_LIMIT=20]">GPS</string>
 
     <!-- Launcher / taskbar dynamic app shortcuts -->
     <string name="shortcut_downloads" description="Launcher and taskbar app shortcut label for the Downloads folder. [CHAR_LIMIT=25]">Downloads</string>

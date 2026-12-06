@@ -6,6 +6,8 @@ package com.droid.wayfinder.ui
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,14 +20,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,45 +43,39 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.PushPin
-import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.ColorTag
 import com.droid.wayfinder.data.FileEntry
-import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FileKind
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.MediaPreviewLoader
+import com.droid.wayfinder.data.PreviewMetadata
 import com.droid.wayfinder.data.formatSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -108,61 +112,35 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                         }
                     }
                 }
-            when (sel.size) {
-                0 -> {
-                    val itemCount = if (tab.path == FsPath.RECENTS_ROOT) tab.visible(s.showHidden).size else tab.entries.size
-                    Preview(null, FsPath.name(tab.path).ifEmpty { "/" }, "Folder")
-                    Fact("Items", itemCount.toString())
-                    Fact("Location", s.titleOf(tab.path))
-                }
-                1 -> {
-                    val e = sel[0]
-                    Preview(null, e.name, e.kind.label, e, vm)
-                    Fact("Type", e.typeLabel)
-                    if (e.isEncrypted) Fact(stringResource(R.string.preview_encryption_label), stringResource(R.string.archive_password_protected))
-                    e.subtitle?.takeIf { it.isNotBlank() }?.let { Fact("Summary", it) }
-                    if (!e.isDir) Fact("Size", formatSize(e.size))
-                    Fact("Modified", formatDateFull(e.modified))
-                    Fact("Location", s.displayPath(FsPath.parent(e.path) ?: e.path, " / "))
-                    val inTrash = vm.isInTrash(e.path) || vm.isInTrash(tab.path)
-                    if (FsPath.isLocalFile(e.path)) PosixFact(e)
-                    if (!e.isServer && !e.isShare && !inTrash) MarksEditor(vm, s, e)
-                    val btnPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
-                    val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp))
-                    FlowRow(
-                        Modifier.padding(top = 16.dp).fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        FilledTonalButton({ vm.openSelection() }, modifier = btnMod, contentPadding = btnPadding) { Text("Open", maxLines = 1, softWrap = false) }
-                        if (FsPath.isOneDrive(e.path)) {
-                            FilledTonalButton({ vm.openInOneDriveWeb(e.path) }, modifier = btnMod, contentPadding = btnPadding) {
-                                Text(stringResource(R.string.onedrive_action_open_web), maxLines = 1, softWrap = false)
-                            }
-                        }
-                        if (FsPath.isDropbox(e.path)) {
-                            FilledTonalButton({ vm.openInDropboxWeb(e.path) }, modifier = btnMod, contentPadding = btnPadding) {
-                                Text(stringResource(R.string.dropbox_action_open_web), maxLines = 1, softWrap = false)
-                            }
-                        }
-                        if (FsPath.isLocalFile(e.path) && !e.isDir && !inTrash) FilledTonalButton({ vm.share() }, modifier = btnMod, contentPadding = btnPadding) { Text("Share", maxLines = 1, softWrap = false) }
-                        if (!e.isServer && !e.isShare && !FsPath.isZip(e.path) && !FsPath.isVirtual(e.path) && !inTrash) {
-                            val pinned = e.path in s.pins
-                            FilledTonalButton({ vm.togglePin(e.path) }, modifier = btnMod, contentPadding = btnPadding) {
-                                Text(if (pinned) "Unpin" else "Pin", maxLines = 1, softWrap = false)
-                            }
-                        }
-                        if (!e.isServer && !e.isShare && !FsPath.isZip(e.path) && !inTrash) FilledTonalButton({ vm.requestRename() }, modifier = btnMod, contentPadding = btnPadding) { Text("Rename", maxLines = 1, softWrap = false) }
+                when (sel.size) {
+                    0 -> {
+                        val itemCount = if (tab.path == FsPath.RECENTS_ROOT) tab.visible(s.showHidden).size else tab.entries.size
+                        Preview(null, FsPath.name(tab.path).ifEmpty { "/" }, "Folder")
+                        Fact("Items", itemCount.toString())
+                        Fact("Location", s.titleOf(tab.path))
                     }
-                    if (!e.isDir && !e.isLink && FsPath.isLocalFile(e.path) && (e.kind == FileKind.Text || e.kind == FileKind.Code)) TextSnippet(vm, e)
+                    1 -> {
+                        val e = sel[0]
+                        Preview(null, e.name, e.kind.label, e, vm)
+                        Fact("Type", e.typeLabel)
+                        if (e.isEncrypted) Fact(stringResource(R.string.preview_encryption_label), stringResource(R.string.archive_password_protected))
+                        e.subtitle?.takeIf { it.isNotBlank() }?.let { Fact("Summary", it) }
+                        if (!e.isDir) Fact("Size", formatSize(e.size))
+                        Fact("Modified", formatDateFull(e.modified))
+                        Fact("Location", s.displayPath(FsPath.parent(e.path) ?: e.path, " / "))
+                        MediaAndImageFacts(vm, e)
+                        val inTrash = vm.isInTrash(e.path) || vm.isInTrash(tab.path)
+                        if (!e.isServer && !e.isShare && !inTrash) ColorTagsEditor(vm, s, e)
+                        PreviewActions(vm, s, e, inTrash)
+                        if (!e.isDir && !e.isLink && FsPath.isLocalFile(e.path) && (e.kind == FileKind.Text || e.kind == FileKind.Code)) TextSnippet(vm, e)
+                    }
+                    else -> {
+                        Preview(null, icuStringResource(R.string.selected_count_plural, sel.size), "Multiple")
+                        Fact("Total size", formatSize(sel.filter { !it.isDir }.sumOf { it.size }))
+                        Fact("Folders", sel.count { it.isDir }.toString())
+                        Fact("Files", sel.count { !it.isDir }.toString())
+                    }
                 }
-                else -> {
-                    Preview(null, icuStringResource(R.string.selected_count_plural, sel.size), "Multiple")
-                    Fact("Total size", formatSize(sel.filter { !it.isDir }.sumOf { it.size }))
-                    Fact("Folders", sel.count { it.isDir }.toString())
-                    Fact("Files", sel.count { !it.isDir }.toString())
-                }
-            }
             }
             ColumnScrollbar(scroll, Modifier.align(Alignment.CenterEnd))
         }
@@ -174,7 +152,7 @@ private fun Preview(
     imagePath: String?,
     name: String,
     kindLabel: String,
-    entry: com.droid.wayfinder.data.FileEntry? = null,
+    entry: FileEntry? = null,
     vm: BrowserViewModel? = null,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -235,52 +213,139 @@ private fun Preview(
     Text(name, Modifier.padding(top = 12.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
 }
 
-/** POSIX mode summary, e.g. `-rw-rw---- (0660) • uid 1000 / gid 1015`. */
+/** Compact image (dimensions, EXIF GPS), video (duration, resolution), and audio (duration) facts. */
 @Composable
-private fun PosixFact(e: FileEntry) {
-    val info by produceState<com.droid.wayfinder.data.PosixInfo?>(null, e.path, e.modified) {
-        value = withContext(Dispatchers.IO) { FileInfo.lstat(e.path) }
+private fun MediaAndImageFacts(vm: BrowserViewModel, e: FileEntry) {
+    val meta by produceState<PreviewMetadata?>(null, e.path, e.size, e.modified, e.isLink, e.mode) {
+        value = vm.inspectPreviewMetadata(e)
     }
-    info?.let { p -> Fact("Mode", "${FileInfo.posixString(p.mode)} (${FileInfo.octal(p.mode)})\nuid ${p.uid} / gid ${p.gid}", mono = true) }
+    val m = meta ?: return
+    m.dimensions?.let { Fact(stringResource(R.string.properties_image_dimensions_label), it, ltrNumeric = true) }
+    m.location?.let { Fact(stringResource(R.string.preview_gps_label), it, ltrNumeric = true) }
+    m.duration?.let { Fact(stringResource(R.string.properties_media_duration_label), it, ltrNumeric = true) }
+    m.resolution?.let { Fact(stringResource(R.string.properties_media_resolution_label), it, ltrNumeric = true) }
 }
 
-/** Star, pin, and color-tag chips for one item. */
+/** Color-tag swatches arranged 4 on the first row and 3 on the second row. */
 @Composable
-private fun MarksEditor(vm: BrowserViewModel, s: AppState, e: FileEntry) {
+private fun ColorTagsEditor(vm: BrowserViewModel, s: AppState, e: FileEntry) {
     val cs = MaterialTheme.colorScheme
-    val starred = s.marks.isStarred(e.path)
-    val pinned = e.path in s.pins
     val tags = s.marks.tagsOf(e.path)
     Column(Modifier.padding(top = 10.dp)) {
-        Text("Tags", style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
-        FlowRow(
+        Text(stringResource(R.string.color_tags_section), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+        Column(
             Modifier.padding(top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (!FsPath.isVirtual(e.path) && !FsPath.isZip(e.path)) {
-                val pinDesc = stringResource(if (pinned) R.string.action_unpin_from_sidebar else R.string.action_pin_to_sidebar)
-                ActionTooltip(pinDesc) {
-                    Box(
-                        Modifier.size(48.dp)
-                            .focusRing(CircleShape)
-                            .semantics {
-                                role = Role.Checkbox
-                                this.selected = pinned
+            ColorTag.entries.chunked(4).forEach { rowTags ->
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    rowTags.forEach { t ->
+                        val on = t in tags
+                        val tagColor = Color(t.argb)
+                        val tagDesc = stringResource(if (on) R.string.action_remove_color_tag else R.string.action_add_color_tag, t.label)
+                        val tagTooltip = stringResource(R.string.tooltip_color_tag, t.label)
+                        val tagA11y = stringResource(R.string.a11y_color_tag, t.label)
+                        ActionTooltip(tagTooltip) {
+                            Box(
+                                Modifier.size(48.dp)
+                                    .focusRing(CircleShape)
+                                    .semantics {
+                                        role = Role.Checkbox
+                                        this.selected = on
+                                        contentDescription = tagA11y
+                                    }
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Checkbox, onClickLabel = tagDesc) { vm.toggleTag(t, listOf(e.path)) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    Modifier.size(36.dp)
+                                        .then(if (on) Modifier.border(2.dp, cs.onSurface.copy(alpha = 0.75f), CircleShape) else Modifier),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(
+                                        Modifier.size(28.dp).clip(CircleShape).background(tagColor),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (on) {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                null,
+                                                Modifier.size(15.dp),
+                                                tint = if (tagColor.luminance() > 0.45f) Color.Black else Color.White,
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            .clip(CircleShape)
-                            .clickable(role = Role.Checkbox, onClickLabel = pinDesc) { vm.togglePin(e.path) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            if (pinned) androidx.compose.material.icons.Icons.Filled.PushPin else androidx.compose.material.icons.Icons.Outlined.PushPin,
-                            pinDesc,
-                            Modifier.size(20.dp),
-                            tint = if (pinned) cs.primary else cs.onSurfaceVariant,
-                        )
+                        }
                     }
                 }
             }
+        }
+        if (tags.isNotEmpty()) Text(
+            tags.sortedBy { it.ordinal }.joinToString(" • ") { it.label },
+            Modifier.padding(top = 4.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
+        )
+    }
+}
+
+/** Bottom action row: Open, Pin, Star, Rename, and Properties icon buttons. */
+@Composable
+private fun PreviewActions(vm: BrowserViewModel, s: AppState, e: FileEntry, inTrash: Boolean) {
+    val cs = MaterialTheme.colorScheme
+    val pinned = e.path in s.pins
+    val starred = s.marks.isStarred(e.path)
+    val webBtnPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+    val webBtnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp))
+    FlowRow(
+        Modifier.padding(top = 16.dp).fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        val openDesc = stringResource(R.string.action_open)
+        ActionTooltip(stringResource(R.string.tooltip_open)) {
+            IconButton(
+                { vm.openSelection() },
+                Modifier.size(48.dp).focusRing(CircleShape),
+            ) {
+                Icon(
+                    if (e.isDir) Icons.Outlined.FolderOpen else Icons.AutoMirrored.Outlined.OpenInNew,
+                    openDesc,
+                    Modifier.size(20.dp),
+                    tint = cs.onSurfaceVariant,
+                )
+            }
+        }
+        if (!e.isServer && !e.isShare && !FsPath.isZip(e.path) && !FsPath.isVirtual(e.path) && !inTrash) {
+            val pinDesc = stringResource(if (pinned) R.string.action_unpin_from_sidebar else R.string.action_pin_to_sidebar)
+            val pinTooltip = stringResource(if (pinned) R.string.tooltip_unpin_from_sidebar else R.string.tooltip_pin_to_sidebar)
+            ActionTooltip(pinTooltip) {
+                Box(
+                    Modifier.size(48.dp)
+                        .focusRing(CircleShape)
+                        .semantics {
+                            role = Role.Checkbox
+                            this.selected = pinned
+                            contentDescription = pinDesc
+                        }
+                        .clip(CircleShape)
+                        .clickable(role = Role.Checkbox, onClickLabel = pinDesc) { vm.togglePin(e.path) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (pinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                        null,
+                        Modifier.size(20.dp),
+                        tint = if (pinned) cs.primary else cs.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        if (!e.isServer && !e.isShare && !inTrash) {
             val starDesc = stringResource(if (starred) R.string.action_remove_from_starred else R.string.action_add_to_starred)
             ActionTooltip(starDesc) {
                 Box(
@@ -289,6 +354,7 @@ private fun MarksEditor(vm: BrowserViewModel, s: AppState, e: FileEntry) {
                         .semantics {
                             role = Role.Checkbox
                             this.selected = starred
+                            contentDescription = starDesc
                         }
                         .clip(CircleShape)
                         .clickable(role = Role.Checkbox, onClickLabel = starDesc) { vm.toggleStar(listOf(e.path)) },
@@ -296,47 +362,44 @@ private fun MarksEditor(vm: BrowserViewModel, s: AppState, e: FileEntry) {
                 ) {
                     Icon(
                         if (starred) Icons.Filled.Star else Icons.Outlined.StarOutline,
-                        starDesc,
+                        null,
                         Modifier.size(20.dp),
                         tint = if (starred) StarColor else cs.onSurfaceVariant,
                     )
                 }
             }
-            ColorTag.entries.forEach { t ->
-                val on = t in tags
-                val tagDesc = stringResource(if (on) R.string.action_remove_color_tag else R.string.action_add_color_tag, t.label)
-                val tagTooltip = stringResource(R.string.tooltip_color_tag, t.label)
-                val tagA11y = stringResource(R.string.a11y_color_tag, t.label)
-                ActionTooltip(tagTooltip) {
-                    Box(
-                        Modifier.size(48.dp)
-                            .focusRing(CircleShape)
-                            .semantics {
-                                role = Role.Checkbox
-                                this.selected = on
-                                contentDescription = tagA11y
-                            }
-                            .clip(CircleShape)
-                            .clickable(role = Role.Checkbox, onClickLabel = tagDesc) { vm.toggleTag(t, listOf(e.path)) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            Modifier.size(28.dp).clip(CircleShape)
-                                .background(Color(t.argb).copy(alpha = if (on) 1f else 0.25f))
-                                .then(if (on) Modifier.border(2.dp, cs.onSurface.copy(alpha = 0.5f), CircleShape) else Modifier),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (on) Icon(Icons.Filled.Check, t.label, Modifier.size(14.dp), tint = Color.White)
-                        }
-                    }
+        }
+        if (!e.isServer && !e.isShare && !FsPath.isZip(e.path) && !inTrash) {
+            val renameDesc = stringResource(R.string.action_rename)
+            ActionTooltip(stringResource(R.string.tooltip_rename)) {
+                IconButton(
+                    { vm.requestRename() },
+                    Modifier.size(48.dp).focusRing(CircleShape),
+                ) {
+                    Icon(Icons.Outlined.Edit, renameDesc, Modifier.size(20.dp), tint = cs.onSurfaceVariant)
                 }
             }
         }
+        val propsDesc = stringResource(R.string.action_properties)
+        ActionTooltip(stringResource(R.string.tooltip_properties)) {
+            IconButton(
+                { vm.showProperties() },
+                Modifier.size(48.dp).focusRing(CircleShape),
+            ) {
+                Icon(Icons.Outlined.Info, propsDesc, Modifier.size(20.dp), tint = cs.onSurfaceVariant)
+            }
+        }
+        if (FsPath.isOneDrive(e.path)) {
+            FilledTonalButton({ vm.openInOneDriveWeb(e.path) }, modifier = webBtnMod, contentPadding = webBtnPadding) {
+                Text(stringResource(R.string.onedrive_action_open_web), maxLines = 1, softWrap = false)
+            }
+        }
+        if (FsPath.isDropbox(e.path)) {
+            FilledTonalButton({ vm.openInDropboxWeb(e.path) }, modifier = webBtnMod, contentPadding = webBtnPadding) {
+                Text(stringResource(R.string.dropbox_action_open_web), maxLines = 1, softWrap = false)
+            }
+        }
     }
-    if (tags.isNotEmpty()) Text(
-        tags.sortedBy { it.ordinal }.joinToString(" • ") { it.label }, Modifier.padding(start = 84.dp, top = 4.dp),
-        style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
-    )
 }
 
 /** First lines of a text/code file. */
@@ -363,9 +426,15 @@ private fun TextSnippet(vm: BrowserViewModel, e: FileEntry) {
 }
 
 @Composable
-private fun Fact(label: String, value: String, mono: Boolean = false) {
+private fun Fact(label: String, value: String, ltrNumeric: Boolean = false) {
+    val baseStyle = MaterialTheme.typography.bodyMedium
+    val valueStyle = if (ltrNumeric) {
+        baseStyle.copy(fontFeatureSettings = "tnum", textDirection = TextDirection.Ltr)
+    } else {
+        baseStyle
+    }
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-        Text(label, Modifier.widthIn(min = 84.dp).padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, fontFamily = if (mono) FontFamily.Monospace else null)
+        Text(label, Modifier.widthIn(min = 84.dp).padding(end = 8.dp), style = baseStyle, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, Modifier.weight(1f), style = valueStyle)
     }
 }

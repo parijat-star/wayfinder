@@ -141,6 +141,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         internal const val REMOTE_THUMB_MAX_IMAGE_BYTES = 40L * 1024 * 1024
         internal const val REMOTE_THUMB_VIDEO_PREFIX_BYTES = 16L * 1024 * 1024
         internal const val EPHEMERAL_TOAST_DURATION_MS = 1_500L
+        private const val PREVIEW_META_CACHE_MAX = 64
         private val ADDRESS_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
     }
 
@@ -217,6 +218,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private var mediaJob: Job? = null
     private var imageJob: Job? = null
     private var apkJob: Job? = null
+    private val previewMetaCache = LinkedHashMap<String, com.droid.wayfinder.data.PreviewMetadata?>(PREVIEW_META_CACHE_MAX, 0.75f, true)
     private var zipVerifyJob: Job? = null
     private var pendingZipAction: (() -> Unit)? = null
     private var pendingZipCancel: (() -> Unit)? = null
@@ -4062,10 +4064,59 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     fun copyValue(text: String, what: String) = emit(UiEvent.CopyText(text, what))
 
+    /**
+     * Loads compact preview-pane metadata off the main thread with an in-memory LRU cache:
+     * - Images: dimensions + optional EXIF GPS location
+     * - Videos: duration + resolution
+     * - Audio: duration
+     */
+    internal suspend fun inspectPreviewMetadata(entry: FileEntry): com.droid.wayfinder.data.PreviewMetadata? {
+        if (entry.isDir || entry.isServer || entry.isShare) return null
+        val isMedia = entry.kind == FileKind.Video || entry.kind == FileKind.Audio
+        val isImage = !isMedia && com.droid.wayfinder.data.ImageInspector.isInspectableImage(entry)
+        if (!isMedia && !isImage) return null
+
+        val key = "${entry.path}|${entry.size}|${entry.modified}|${entry.isLink}|${entry.mode}"
+        synchronized(previewMetaCache) {
+            if (previewMetaCache.containsKey(key)) return previewMetaCache[key]
+        }
+
+        return withContext(Dispatchers.IO) {
+            if (FsPath.isLocalFile(entry.path) && !isSafeLocalRegularFile(entry)) {
+                synchronized(previewMetaCache) { putPreviewMetaCache(key, null) }
+                return@withContext null
+            }
+            try {
+                val meta = when {
+                    isMedia -> com.droid.wayfinder.data.PreviewMetadata.fromMediaInfo(inspectMediaEntry(entry), entry.kind)
+                    isImage -> com.droid.wayfinder.data.PreviewMetadata.fromImageInfo(inspectImageEntry(entry))
+                    else -> null
+                }
+                synchronized(previewMetaCache) { putPreviewMetaCache(key, meta) }
+                meta
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    private fun putPreviewMetaCache(key: String, value: com.droid.wayfinder.data.PreviewMetadata?) {
+        previewMetaCache[key] = value
+        while (previewMetaCache.size > PREVIEW_META_CACHE_MAX) {
+            val eldest = previewMetaCache.entries.iterator().next().key
+            previewMetaCache.remove(eldest)
+        }
+    }
+
     private suspend fun inspectMediaEntry(entry: FileEntry): com.droid.wayfinder.data.MediaInfo? {
         val ext = entry.extension.takeIf { it.isNotBlank() }
         val directUri = when {
-            FsPath.isLocalFile(entry.path) -> Uri.fromFile(File(entry.path))
+            FsPath.isLocalFile(entry.path) -> {
+                if (!isSafeLocalRegularFile(entry)) return null
+                Uri.fromFile(File(entry.path))
+            }
             FsPath.isSaf(entry.path) -> saf.documentUriOf(entry.path)
                 ?.takeIf { com.droid.wayfinder.data.MediaInspector.isLocalSeekableContentUri(it) }
             FsPath.isDoc(entry.path) -> com.droid.wayfinder.data.SystemDocumentsBridge.toDocumentsContractUri(entry.path, tree = false)
@@ -4086,6 +4137,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     private suspend fun inspectImageEntry(entry: FileEntry): com.droid.wayfinder.data.ImageInfo? {
         if (FsPath.isLocalFile(entry.path)) {
+            if (!isSafeLocalRegularFile(entry)) return null
             return com.droid.wayfinder.data.ImageInspector.inspectFile(File(entry.path))
         }
         val contentUri = when {

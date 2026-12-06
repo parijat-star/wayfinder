@@ -15,6 +15,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
@@ -129,7 +130,7 @@ class LocalizationAndScalingTest {
         assertEquals(!initialRightActive, harness.s.rightActive)
     }
 
-    @Test fun previewPaneActionButtonsFitOnSingleRowWithoutWrappingRenameText() {
+    @Test fun previewPaneActionIconButtonsFitOnSingleRow() {
         val harness = VmHarness().also { h = it }
         harness.file("preview_button_test.txt", "hello world")
         harness.vm.refresh()
@@ -143,13 +144,16 @@ class LocalizationAndScalingTest {
         }
         rule.waitForIdle()
 
-        val openBounds = rule.onNodeWithText("Open").fetchSemanticsNode().boundsInRoot
-        val shareBounds = rule.onNodeWithText("Share").fetchSemanticsNode().boundsInRoot
-        val renameBounds = rule.onNodeWithText("Rename").fetchSemanticsNode().boundsInRoot
+        val openBounds = rule.onNodeWithContentDescription("Open").fetchSemanticsNode().boundsInRoot
+        val pinBounds = rule.onNodeWithContentDescription("Pin to sidebar").fetchSemanticsNode().boundsInRoot
+        val starBounds = rule.onNodeWithContentDescription("Add to Starred").fetchSemanticsNode().boundsInRoot
+        val renameBounds = rule.onNodeWithContentDescription("Rename").fetchSemanticsNode().boundsInRoot
+        val propsBounds = rule.onNodeWithContentDescription("Properties").fetchSemanticsNode().boundsInRoot
 
-        // All three buttons in PreviewPane fit side-by-side on the same horizontal row and have equal single-line height
-        assertEquals(openBounds.top, shareBounds.top, 2f)
-        assertEquals(openBounds.top, renameBounds.top, 2f)
-        assertEquals(openBounds.height, renameBounds.height, 2f)
+        // All five action icon buttons fit side-by-side on the same horizontal row.
+        assertEquals(openBounds.center.y, pinBounds.center.y, 2f)
+        assertEquals(openBounds.center.y, starBounds.center.y, 2f)
+        assertEquals(openBounds.center.y, renameBounds.center.y, 2f)
+        assertEquals(openBounds.center.y, propsBounds.center.y, 2f)
     }
 }
