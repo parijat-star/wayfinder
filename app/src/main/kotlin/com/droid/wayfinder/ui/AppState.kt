@@ -165,6 +165,8 @@ data class AppState(
     val tree: TreeState = TreeState(),
     val ops: List<OpStatus> = emptyList(),
     val dialog: Dialog? = null,
+    /** Active onboarding / spotlight tour state (inactive when phase == OnboardingPhase.None). */
+    val onboarding: com.droid.wayfinder.data.OnboardingState = com.droid.wayfinder.data.OnboardingState(),
     val addressEditing: Boolean = false,
     val textFocus: Boolean = false,
     val canUndo: Boolean = false,

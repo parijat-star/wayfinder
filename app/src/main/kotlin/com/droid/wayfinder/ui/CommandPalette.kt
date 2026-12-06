@@ -355,6 +355,7 @@ fun paletteCommands(
         add(c(vm.str(R.string.action_settings), vm.str(R.string.palette_settings_desc), "Ctrl+,", Icons.Outlined.Settings) { vm.showSettings() })
         add(c(vm.str(R.string.action_customize_sidebar), vm.str(R.string.palette_customize_sidebar_desc), null, Icons.Outlined.Settings) { vm.showSettings(com.droid.wayfinder.data.SettingsSection.Integrations) })
         add(c(vm.str(R.string.action_default_file_handler), vm.str(R.string.palette_default_file_handler_desc), null, Icons.Outlined.AppRegistration) { vm.showDefaultHandlerDialog() })
+        add(c(vm.str(R.string.action_replay_onboarding), vm.str(R.string.palette_replay_onboarding_desc), null, Icons.Outlined.Info) { vm.startOnboardingReplay() })
         add(c("Keyboard shortcuts", "Show all shortcuts", "F1", Icons.Outlined.Keyboard) { vm.showDialog(Dialog.Shortcuts) })
         add(c("About Wayfinder", "Version and open-source licenses", null, Icons.Outlined.Info) { vm.showDialog(Dialog.About) })
     }

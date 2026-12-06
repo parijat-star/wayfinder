@@ -176,6 +176,20 @@ class Settings(context: Context) {
         get() = p.getBoolean("shownDefaultHandlerPrompt", false)
         set(v) = p.edit().putBoolean("shownDefaultHandlerPrompt", v).apply()
 
+    /** Whether the user has finished or skipped the first-run onboarding flow. */
+    var onboardingCompleted: Boolean
+        get() = p.getBoolean("onboardingCompleted", false)
+        set(v) = p.edit().putBoolean("onboardingCompleted", v).apply()
+
+    /**
+     * Persisted when onboarding opens Android's All-files-access settings screen so that even if
+     * the OS restarts the app process after granting the permission, Wayfinder resumes directly
+     * at the Open-with setup step instead of replaying the Welcome screen.
+     */
+    var onboardingAwaitingFileAccess: Boolean
+        get() = p.getBoolean("onboardingAwaitingFileAccess", false)
+        set(v) = p.edit().putBoolean("onboardingAwaitingFileAccess", v).apply()
+
     /** Optional sidebar modules hidden by user preference (all visible when empty). */
     var sidebarVisibility: SidebarVisibility
         get() = SidebarVisibility.parse(p.getString("hiddenSidebarModules", null))

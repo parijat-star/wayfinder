@@ -528,6 +528,31 @@ fun AppRoot(vm: BrowserViewModel) {
             if (ctrl && !shift && k == Key.K) { vm.closePalette(); return true }
             return false
         }
+        if (st.onboarding.isActive) {
+            if (!ctrl && !alt) {
+                when (st.onboarding.phase) {
+                    com.droid.wayfinder.data.OnboardingPhase.Spotlight -> when (k) {
+                        Key.Escape -> { vm.onboardingFinish(); return true }
+                        Key.DirectionRight -> { vm.onboardingNextSpotlight(); return true }
+                        Key.DirectionLeft -> {
+                            if (st.onboarding.spotlightIndex > 0) vm.onboardingPreviousSpotlight()
+                            return true
+                        }
+                        else -> Unit
+                    }
+                    com.droid.wayfinder.data.OnboardingPhase.OpenWith -> if (k == Key.Escape) {
+                        vm.onboardingStartSpotlight()
+                        return true
+                    }
+                    com.droid.wayfinder.data.OnboardingPhase.Welcome -> if (k == Key.Escape && st.onboarding.isReplay) {
+                        vm.onboardingFinish()
+                        return true
+                    }
+                    else -> Unit
+                }
+            }
+            return false
+        }
         if (st.dialog != null) return false
 
         // Quick Look overlay owns the keyboard while open.
@@ -929,7 +954,14 @@ fun AppRoot(vm: BrowserViewModel) {
     // Interface zoom (Ctrl+= / Ctrl+- / Ctrl+0) scales everything by overriding the density.
     val baseDensity = LocalDensity.current
     val zoomed = remember(baseDensity, s.zoom) { Density(baseDensity.density * s.zoom, baseDensity.fontScale) }
-    CompositionLocalProvider(LocalMenu provides menu, LocalDrag provides drag, LocalFocusCoordinator provides focusCoord, LocalDensity provides zoomed) {
+    val spotlightRegistry = remember { SpotlightBoundsRegistry() }
+    CompositionLocalProvider(
+        LocalMenu provides menu,
+        LocalDrag provides drag,
+        LocalFocusCoordinator provides focusCoord,
+        LocalDensity provides zoomed,
+        LocalSpotlightRegistry provides spotlightRegistry,
+    ) {
         Box(
             Modifier.fillMaxSize().background(cs.surfaceContainerLow)
                 .onPreviewKeyEvent(::onKey)
@@ -1032,6 +1064,14 @@ fun AppRoot(vm: BrowserViewModel) {
             }
             MenuHost(menu)
             Dialogs(vm, s)
+            if (s.onboarding.isActive) {
+                OnboardingOverlayHost(
+                    vm = vm,
+                    s = s,
+                    registry = spotlightRegistry,
+                    isCompactViewport = isCompactViewport,
+                )
+            }
             SnackbarHost(
                 hostState = snackbar,
                 modifier = Modifier
@@ -1106,7 +1146,8 @@ private fun CompactSidebarDrawer(vm: BrowserViewModel, s: AppState) {
             }
         }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(s.onboarding.isActive) {
+        if (s.onboarding.isActive) return@LaunchedEffect
         withFrameNanos { }
         if (!focusCoord.requestDrawerFirst()) focusCoord.requestSidebarFirst()
     }

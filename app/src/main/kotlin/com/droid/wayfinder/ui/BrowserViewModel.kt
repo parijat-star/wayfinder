@@ -257,6 +257,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private var storageVolumeCallback: Any? = null
     private var pendingMountAccount: String? = null
     private var returnToSettingsSection: SettingsSection? = null
+    private var sidebarVisibleBeforeOnboarding: Boolean? = null
     internal val isNetworkDiscoveryRunning: Boolean get() = discovery.isStarted
     internal var phoneConnectRetryDelaysMs: LongArray = longArrayOf(0L, 1_000L, 3_000L, 6_000L)
     internal var phoneDisconnectRetryDelaysMs: LongArray = longArrayOf(0L, 1_000L)
@@ -2802,7 +2803,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
 
     /**
-     * Shows the one-time "Make Wayfinder your default file handler?" onboarding dialog on first install
+     * Shows the one-time default file handler dialog on demand / legacy check
      * (skipped in secondary windows and file-picker mode).
      */
     fun maybeShowDefaultHandlerPrompt() {
@@ -2815,6 +2816,124 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun showDefaultHandlerDialog() {
         settings.shownDefaultHandlerPrompt = true
         showDialog(Dialog.DefaultHandler)
+    }
+
+    /**
+     * Starts the post-access onboarding flow once per installation (skipped in secondary windows
+     * and file-picker mode). If returning from All-files-access settings, resumes directly at the
+     * Open-with setup step; otherwise begins at the Welcome card.
+     */
+    fun maybeStartOnboarding() {
+        if (secondaryWindow || picker != null || settings.onboardingCompleted) return
+        val cur = _state.value
+        if (cur.onboarding.isActive || cur.dialog != null) return
+        val initial = if (settings.onboardingAwaitingFileAccess) {
+            settings.onboardingAwaitingFileAccess = false
+            settings.shownDefaultHandlerPrompt = true
+            com.droid.wayfinder.data.OnboardingState.startAtOpenWith()
+        } else {
+            com.droid.wayfinder.data.OnboardingState.startInitial(hasFileAccess = true)
+        }
+        _state.update {
+            it.copy(
+                paletteOpen = false,
+                quickLook = null,
+                addressEditing = false,
+                addressTabCompletable = false,
+                onboarding = initial,
+            )
+        }
+    }
+
+    /** Replays the full Welcome -> Open-with -> Spotlight onboarding tour from Settings or Command Palette. */
+    fun startOnboardingReplay() {
+        returnToSettingsSection = null
+        OnboardingOpenWithBridge.clear()
+        clearSelection()
+        _state.update {
+            it.copy(
+                dialog = null,
+                paletteOpen = false,
+                quickLook = null,
+                addressEditing = false,
+                addressTabCompletable = false,
+                onboarding = com.droid.wayfinder.data.OnboardingState.startReplay(),
+            )
+        }
+    }
+
+    fun onboardingAdvanceFromWelcome() {
+        settings.shownDefaultHandlerPrompt = true
+        _state.update { s ->
+            s.copy(onboarding = s.onboarding.advanceFromWelcome(hasFileAccess = true))
+        }
+    }
+
+    fun onboardingOnOpenWithPromptLaunched() {
+        settings.shownDefaultHandlerPrompt = true
+        _state.update { s ->
+            s.copy(onboarding = s.onboarding.onOpenWithPromptLaunched())
+        }
+    }
+
+    fun onboardingStartSpotlight() {
+        OnboardingOpenWithBridge.clear()
+        settings.shownDefaultHandlerPrompt = true
+        clearSelection()
+        if (sidebarVisibleBeforeOnboarding == null) {
+            sidebarVisibleBeforeOnboarding = _state.value.sidebarVisible
+        }
+        _state.update { s ->
+            s.copy(
+                addressEditing = false,
+                addressTabCompletable = false,
+                onboarding = s.onboarding.advanceToSpotlight(),
+            )
+        }
+    }
+
+    fun onboardingEnsureSidebarForSpotlight(target: com.droid.wayfinder.data.SpotlightTarget, compact: Boolean) {
+        if (_state.value.onboarding.phase != com.droid.wayfinder.data.OnboardingPhase.Spotlight) return
+        if (target.requiresSidebar) {
+            if (compact) {
+                if (!_state.value.compactSidebarOpen) setCompactSidebarOpen(true)
+            } else {
+                if (!_state.value.sidebarVisible) _state.update { it.copy(sidebarVisible = true) }
+            }
+        } else if (compact && _state.value.compactSidebarOpen) {
+            setCompactSidebarOpen(false)
+        }
+    }
+
+    fun onboardingNextSpotlight() {
+        val next = _state.value.onboarding.nextSpotlightStep()
+        if (!next.isActive) {
+            onboardingFinish()
+        } else {
+            _state.update { it.copy(onboarding = next) }
+        }
+    }
+
+    fun onboardingPreviousSpotlight() {
+        _state.update { s ->
+            s.copy(onboarding = s.onboarding.previousSpotlightStep())
+        }
+    }
+
+    fun onboardingFinish() {
+        OnboardingOpenWithBridge.clear()
+        settings.onboardingCompleted = true
+        settings.shownDefaultHandlerPrompt = true
+        settings.onboardingAwaitingFileAccess = false
+        val restoreSidebar = sidebarVisibleBeforeOnboarding
+        sidebarVisibleBeforeOnboarding = null
+        _state.update { s ->
+            s.copy(
+                onboarding = s.onboarding.complete(),
+                sidebarVisible = restoreSidebar ?: s.sidebarVisible,
+                compactSidebarOpen = false,
+            )
+        }
     }
 
     // ---------------------------------------------------------------- zoom, theme, columns, windows

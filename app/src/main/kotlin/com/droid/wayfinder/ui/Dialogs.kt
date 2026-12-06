@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -1384,84 +1385,19 @@ private fun AboutDialog(onDismiss: () -> Unit) {
 private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val cs = MaterialTheme.colorScheme
-
-    fun openAppDefaultSettings() {
-        val candidates = listOf(
-            android.content.Intent(
-                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                android.net.Uri.parse("package:${ctx.packageName}"),
-            ),
-            android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
-            android.content.Intent(android.provider.Settings.ACTION_SETTINGS),
-        )
-        for (intent in candidates) {
-            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (runCatching { ctx.startActivity(intent) }.isSuccess) break
-        }
-    }
-
-    fun triggerOpenWithPrompt() {
-        val downloadsIntent = android.content.Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
-            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        if (runCatching { ctx.startActivity(downloadsIntent) }.isFailure) {
-            openAppDefaultSettings()
-        }
-    }
+    val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
 
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp).widthIn(max = 600.dp).fillMaxWidth(),
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp).widthIn(max = 580.dp).fillMaxWidth(),
         title = { Text(stringResource(R.string.default_handler_title)) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    stringResource(R.string.default_handler_intro),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurface,
-                )
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = cs.surfaceContainerLow,
-                    border = BorderStroke(1.dp, cs.outlineVariant),
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(stringResource(R.string.default_handler_supported_title), style = MaterialTheme.typography.titleSmall, color = cs.primary)
-                        Text(
-                            stringResource(R.string.default_handler_supported_body),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurface,
-                        )
-                        androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 4.dp), color = cs.outlineVariant)
-                        Text(stringResource(R.string.default_handler_picker_note_title), style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-                        Text(
-                            stringResource(R.string.default_handler_picker_note_body),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                        )
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = cs.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, cs.outlineVariant),
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Outlined.Info, null, Modifier.size(18.dp), tint = cs.primary)
-                            Text(stringResource(R.string.default_handler_steps_title), style = MaterialTheme.typography.titleSmall, color = cs.primary)
-                        }
-                        Text(
-                            stringResource(R.string.default_handler_steps_body),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                        )
-                    }
-                }
+                OpenWithSetupBody()
             }
         },
         confirmButton = {
@@ -1473,20 +1409,20 @@ private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Button(
-                            onClick = { onDismiss(); openAppDefaultSettings() },
-                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onDismiss(); launchOpenWithChooser(ctx, fromOnboarding = false) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        ) {
+                            Text(stringResource(R.string.default_handler_setup_button), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = { onDismiss(); openAppDefaultSettings(ctx) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
                             Text(stringResource(R.string.default_handler_app_settings), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        OutlinedButton(
-                            onClick = { onDismiss(); triggerOpenWithPrompt() },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.default_handler_test_prompt), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
                         TextButton(
                             onClick = onDismiss,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
                             Text(stringResource(R.string.default_handler_not_now), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
@@ -1497,14 +1433,14 @@ private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        TextButton(onClick = onDismiss) {
-                            Text(stringResource(R.string.default_handler_not_now), maxLines = 1)
+                        TextButton(onClick = onDismiss, modifier = btnMod) {
+                            Text(stringResource(R.string.default_handler_not_now), maxLines = 1, softWrap = false)
                         }
-                        OutlinedButton(onClick = { onDismiss(); triggerOpenWithPrompt() }) {
-                            Text(stringResource(R.string.default_handler_test_prompt), maxLines = 1)
+                        OutlinedButton(onClick = { onDismiss(); openAppDefaultSettings(ctx) }, modifier = btnMod) {
+                            Text(stringResource(R.string.default_handler_app_settings), maxLines = 1, softWrap = false)
                         }
-                        Button(onClick = { onDismiss(); openAppDefaultSettings() }) {
-                            Text(stringResource(R.string.default_handler_app_settings), maxLines = 1)
+                        Button(onClick = { onDismiss(); launchOpenWithChooser(ctx, fromOnboarding = false) }, modifier = btnMod) {
+                            Text(stringResource(R.string.default_handler_setup_button), maxLines = 1, softWrap = false)
                         }
                     }
                 }

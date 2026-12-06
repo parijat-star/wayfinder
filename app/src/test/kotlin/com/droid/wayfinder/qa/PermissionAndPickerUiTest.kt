@@ -51,19 +51,41 @@ class PermissionAndPickerUiTest {
     @Test fun permissionScreenShownUntilAccessIsGranted() {
         allFilesAccess(false)
         ActivityScenario.launch(MainActivity::class.java).use { sc ->
-            rule.onNodeWithText("Allow access to all files").assertIsDisplayed()
-            rule.onNodeWithText("Open settings").performClick()
+            // First launch starts at the Welcome intro card, then moves to All Files Access.
+            rule.onNodeWithText("Welcome to Wayfinder").assertIsDisplayed()
+            rule.onNodeWithText("Get started").performClick()
+            rule.waitForIdle()
+
+            rule.onNodeWithText("Allow access to your files").assertIsDisplayed()
+            rule.onNodeWithText("Grant All Files Access").performClick()
             sc.onActivity { a ->
                 val started = shadowOf(a).nextStartedActivity
-                org.junit.Assert.assertNotNull("Open settings launches all-files-access settings", started)
+                org.junit.Assert.assertNotNull("Grant button launches all-files-access settings", started)
                 assertEquals(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, started.action)
             }
-            // User grants access in Settings and comes back: the browser appears without a restart.
+            // User grants access in Settings and comes back: browser mounts and onboarding moves to Open-with.
+            allFilesAccess(true)
+            sc.moveToState(Lifecycle.State.STARTED)
+            sc.moveToState(Lifecycle.State.RESUMED)
+            rule.waitForIdle()
+            rule.onNodeWithText("Handle “Open with” prompts").assertIsDisplayed()
+            rule.onNodeWithContentDescription("New tab").assertIsDisplayed()
+        }
+    }
+
+    @Test fun returningUserWithRevokedAccessSkipsWelcomeDirectlyToFileAccess() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        com.droid.wayfinder.data.Settings(ctx).onboardingCompleted = true
+        allFilesAccess(false)
+        ActivityScenario.launch(MainActivity::class.java).use { sc ->
+            rule.onNodeWithText("Allow access to your files").assertIsDisplayed()
+            rule.onNodeWithText("Grant All Files Access").assertIsDisplayed()
             allFilesAccess(true)
             sc.moveToState(Lifecycle.State.STARTED)
             sc.moveToState(Lifecycle.State.RESUMED)
             rule.waitForIdle()
             rule.onNodeWithContentDescription("New tab").assertIsDisplayed()
+            rule.onNodeWithText("Handle “Open with” prompts").assertDoesNotExist()
         }
     }
 

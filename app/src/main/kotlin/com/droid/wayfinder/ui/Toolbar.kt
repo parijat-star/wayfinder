@@ -386,7 +386,7 @@ fun Toolbar(
                 }
                 if (wide > 960.dp) {
                     if (selectionActions.showToolbarActions) SelectionActions(vm, selectionActions)
-                    else ViewToggle(vm, tab.viewMode, s.dualPane)
+                    else ViewToggle(vm, tab.viewMode, s.dualPane, spotlightActive = s.onboarding.isSpotlight)
                 }
                 if (wide > 760.dp) SortButton(vm, s)
                 OverflowMenu(
@@ -1533,12 +1533,18 @@ private data class ViewToggleOption(
 )
 
 @Composable
-private fun ViewToggle(vm: BrowserViewModel, mode: ViewMode, dual: Boolean) {
+private fun ViewToggle(vm: BrowserViewModel, mode: ViewMode, dual: Boolean, spotlightActive: Boolean = false) {
     val cs = MaterialTheme.colorScheme
     val dualTooltip = stringResource(R.string.tooltip_dual_pane)
     val dualDesc = stringResource(R.string.action_dual_pane)
     val toggleDualDesc = stringResource(R.string.action_toggle_dual_pane)
-    Row(Modifier.clip(RoundedCornerShape(20.dp)).background(cs.surfaceContainerHigh).padding(2.dp)) {
+    Row(
+        Modifier
+            .spotlightAnchor(com.droid.wayfinder.data.SpotlightTarget.ViewModes, enabled = spotlightActive)
+            .clip(RoundedCornerShape(20.dp))
+            .background(cs.surfaceContainerHigh)
+            .padding(2.dp),
+    ) {
         listOf(
             ViewToggleOption(ViewMode.Details, Icons.AutoMirrored.Outlined.ViewList, stringResource(R.string.tooltip_details_view), stringResource(R.string.action_details_view)),
             ViewToggleOption(ViewMode.List, Icons.Outlined.ViewHeadline, stringResource(R.string.action_list_view), stringResource(R.string.action_list_view)),
@@ -1907,7 +1913,10 @@ private fun OverflowMenu(
         ActionTooltip(moreTooltip) {
             IconButton(
                 { open = true },
-                Modifier.size(48.dp).focusRequester(moreRequester).focusRing(CircleShape),
+                Modifier.size(48.dp)
+                    .focusRequester(moreRequester)
+                    .focusRing(CircleShape)
+                    .spotlightAnchor(com.droid.wayfinder.data.SpotlightTarget.ViewModes, enabled = s.onboarding.isSpotlight && showViewItems),
                 colors = IconButtonDefaults.iconButtonColors(contentColor = cs.onSurfaceVariant),
             ) { Icon(Icons.Outlined.MoreVert, moreDesc) }
         }

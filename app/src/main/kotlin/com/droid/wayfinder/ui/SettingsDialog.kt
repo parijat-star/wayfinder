@@ -860,6 +860,12 @@ private fun SystemAndAboutSettingsContent(vm: BrowserViewModel, s: AppState) {
                 Text(stringResource(R.string.action_default_file_handler))
             }
             OutlinedButton(
+                onClick = { vm.startOnboardingReplay() },
+                modifier = btnMod,
+            ) {
+                Text(stringResource(R.string.action_replay_onboarding))
+            }
+            OutlinedButton(
                 onClick = { vm.showDialog(Dialog.Shortcuts) },
                 modifier = btnMod,
             ) {
