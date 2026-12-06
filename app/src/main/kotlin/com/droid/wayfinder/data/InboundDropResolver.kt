@@ -1,0 +1,402 @@
+// Copyright 2026 The Wayfinder Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package com.droid.wayfinder.data
+
+import android.content.ClipDescription
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import java.io.File
+
+/**
+ * Resolution plan for an inbound cross-app drag-and-drop payload delivered into Wayfinder.
+ */
+sealed class InboundDropPlan {
+    /**
+     * All dropped URIs resolved to verified local shared-storage files and/or directories that
+     * Wayfinder can transfer directly (fast same-volume atomic move, recursive folder transfer,
+     * conflict prompt, and Undo).
+     */
+    data class LocalTransfer(
+        val paths: List<String>,
+        val move: Boolean,
+    ) : InboundDropPlan()
+
+    /**
+     * One or more dropped URIs come from a non-local provider (e.g. browser, email, cloud SAF
+     * provider) and must be imported/copied into the destination folder.
+     */
+    data class ContentImport(
+        val items: List<InboundContentItem>,
+    ) : InboundDropPlan()
+}
+
+/** Single item to import in an [InboundDropPlan.ContentImport] batch. */
+data class InboundContentItem(
+    val uri: Uri,
+    val displayName: String,
+    val isDirectory: Boolean,
+    val localPath: String? = null,
+)
+
+/**
+ * Pure resolution logic for inbound system drag-and-drop URIs (desktop Home Screen via `Launcher3`,
+ * system Files app via `DocumentsUI`, other file managers, browsers, and content providers).
+ *
+ * All [Context.getContentResolver] and [File] calls in [resolve] perform I/O and MUST be invoked
+ * off the main thread.
+ */
+object InboundDropResolver {
+
+    /** DocumentsUI `FileOperationService` operation type constants carried in `clipper:opType`. */
+    internal const val CLIPPER_OP_TYPE_EXTRA = "clipper:opType"
+    internal const val DOCS_UI_OP_COPY = 1
+    internal const val DOCS_UI_OP_MOVE = 4
+
+    /**
+     * Returns true when [path] can accept an inbound cross-app drop (writable local/remote/SAF
+     * directory, Phone Quick Share root, Trash, Starred, or a color tag).
+     */
+    fun isAcceptableExternalDropTarget(path: String): Boolean {
+        if (path.isBlank() || path.contains('\u0000')) return false
+        if (path == FsPath.PHONE_ROOT || path == FsPath.TRASH_ROOT || path == FsPath.STARRED_ROOT) return true
+        if (FsPath.tagOf(path) != null) return true
+        return !FsPath.isReadOnly(path)
+    }
+
+    /**
+     * Resolves a dropped batch of [uris] into either a direct [InboundDropPlan.LocalTransfer]
+     * (supporting moves and directories) or an [InboundDropPlan.ContentImport] fallback.
+     */
+    fun resolve(
+        ctx: Context,
+        uris: List<Uri>,
+        destDir: String,
+        clipDescription: ClipDescription? = null,
+        ctrlPressed: Boolean = false,
+        primaryStorageRoot: String = LocalUriResolver.defaultPrimaryRoot(),
+    ): InboundDropPlan {
+        if (uris.isEmpty()) return InboundDropPlan.ContentImport(emptyList())
+
+        val ownFileProvider = "${ctx.packageName}.fileprovider"
+        val items = ArrayList<InboundContentItem>(uris.size)
+        var allResolvedLocal = true
+        var allMovableSources = true
+
+        for (i in uris.indices) {
+            val uri = uris[i]
+            val importable = uri.scheme.equals("content", ignoreCase = true) &&
+                !uri.authority.isNullOrBlank() &&
+                uri.authority != ownFileProvider
+
+            if (!importable) {
+                allResolvedLocal = false
+                allMovableSources = false
+                items += InboundContentItem(
+                    uri = uri,
+                    displayName = FileInfo.sanitizeFileName(
+                        uri.lastPathSegment?.substringAfterLast('/'),
+                        "Imported file ${i + 1}",
+                    ),
+                    isDirectory = false,
+                    localPath = null,
+                )
+                continue
+            }
+
+            val localMatch = resolveSharedStoragePath(ctx, uri, primaryStorageRoot)
+            if (localMatch != null) {
+                val file = File(localMatch.path)
+                val name = FileInfo.sanitizeFileName(file.name, "Imported file ${i + 1}")
+                if (!localMatch.movableSource) allMovableSources = false
+                items += InboundContentItem(
+                    uri = uri,
+                    displayName = name,
+                    isDirectory = file.isDirectory,
+                    localPath = localMatch.path,
+                )
+            } else {
+                allResolvedLocal = false
+                allMovableSources = false
+                val meta = queryExternalMeta(ctx, uri, i)
+                items += InboundContentItem(
+                    uri = uri,
+                    displayName = meta.displayName,
+                    isDirectory = meta.isDirectory,
+                    localPath = null,
+                )
+            }
+        }
+
+        if (allResolvedLocal && items.isNotEmpty()) {
+            val localPaths = items.mapNotNull { it.localPath }.distinct()
+            if (localPaths.isNotEmpty()) {
+                val move = shouldMoveLocalDrop(
+                    localPaths = localPaths,
+                    destDir = destDir,
+                    allMovableSources = allMovableSources,
+                    clipDescription = clipDescription,
+                    ctrlPressed = ctrlPressed,
+                    primaryStorageRoot = primaryStorageRoot,
+                )
+                return InboundDropPlan.LocalTransfer(paths = localPaths, move = move)
+            }
+        }
+
+        return InboundDropPlan.ContentImport(items = items)
+    }
+
+    /**
+     * Resolves a `content://media/...` URI (including multi-user `content://<uid>@media/...`) to an
+     * existing local shared-storage file or directory path, checking `_data` first and falling back
+     * to `volume_name` + `relative_path` + `_display_name`.
+     *
+     * Returns null for non-MediaStore URIs, missing paths, symlinks, storage roots, traversals, or
+     * app-private/excluded directories.
+     */
+    fun resolveMediaStoreLocalPath(
+        ctx: Context,
+        uri: Uri,
+        primaryStorageRoot: String = LocalUriResolver.defaultPrimaryRoot(),
+    ): String? {
+        if (!isMediaAuthority(uri)) return null
+        var dataPath: String? = null
+        var relativePath: String? = null
+        var displayName: String? = null
+        var volumeName: String? = null
+
+        val projection = arrayOf(
+            MediaStore.MediaColumns.DATA,
+            MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.VOLUME_NAME,
+        )
+        runCatching {
+            ctx.contentResolver.query(uri, projection, null, null, null)?.use { c ->
+                if (!c.moveToFirst()) return@use
+                val dataIdx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
+                if (dataIdx >= 0 && !c.isNull(dataIdx)) dataPath = c.getString(dataIdx)
+                val relIdx = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                if (relIdx >= 0 && !c.isNull(relIdx)) relativePath = c.getString(relIdx)
+                val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                if (nameIdx >= 0 && !c.isNull(nameIdx)) displayName = c.getString(nameIdx)
+                val volIdx = c.getColumnIndex(MediaStore.MediaColumns.VOLUME_NAME)
+                if (volIdx >= 0 && !c.isNull(volIdx)) volumeName = c.getString(volIdx)
+            }
+        }
+
+        validateLocalSharedPath(ctx, dataPath, primaryStorageRoot)?.let { return it }
+
+        val cleanName = displayName?.trim()?.takeIf {
+            it.isNotEmpty() && !it.contains('/') && !it.contains('\u0000') && it != "." && it != ".."
+        } ?: return null
+        val vol = volumeName?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            ?: uri.pathSegments.firstOrNull()?.lowercase()
+            ?: return null
+        val volRoot = when (vol) {
+            MediaStore.VOLUME_EXTERNAL_PRIMARY, MediaStore.VOLUME_EXTERNAL -> primaryStorageRoot
+            else -> if (vol.matches(Regex("[a-z0-9._-]+"))) "/storage/${vol.uppercase()}" else null
+        } ?: return null
+
+        val relSegments = relativePath.orEmpty()
+            .trim('/')
+            .split('/')
+            .filter { it.isNotEmpty() }
+        if (relSegments.any { it == "." || it == ".." || it.contains('\u0000') }) return null
+
+        val candidate = buildString {
+            append(FsPath.normalize(volRoot).trimEnd('/'))
+            for (seg in relSegments) {
+                append('/').append(seg)
+            }
+            append('/').append(cleanName)
+        }
+        validateLocalSharedPath(ctx, candidate, primaryStorageRoot)?.let { return it }
+
+        // Removable volume IDs on Android can be either uppercase or lowercase under /storage/<vol>.
+        if (vol != MediaStore.VOLUME_EXTERNAL_PRIMARY && vol != MediaStore.VOLUME_EXTERNAL) {
+            val lowerCandidate = buildString {
+                append("/storage/").append(vol)
+                for (seg in relSegments) {
+                    append('/').append(seg)
+                }
+                append('/').append(cleanName)
+            }
+            validateLocalSharedPath(ctx, lowerCandidate, primaryStorageRoot)?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * Returns true when [uri] points to the `MediaStore.Files` table (`content://media/<vol>/file/<id>`),
+     * used by Android desktop Launcher3 (`HomeScreenFilesMediaStoreProvider`) and file managers
+     * (excluding `images/media`, `video/media`, and `audio/media` gallery drags).
+     */
+    internal fun isMediaStoreFilesUri(uri: Uri): Boolean {
+        if (!isMediaAuthority(uri)) return false
+        val segs = uri.pathSegments ?: return false
+        return segs.size >= 3 && segs[1].equals("file", ignoreCase = true) && segs[2].toLongOrNull() != null
+    }
+
+    internal fun isSameLocalVolume(
+        srcPath: String,
+        destDir: String,
+        primaryStorageRoot: String = LocalUriResolver.defaultPrimaryRoot(),
+    ): Boolean {
+        if (!FsPath.isLocalFile(srcPath) || !FsPath.isLocalFile(destDir)) return false
+        val srcVol = localVolumeKey(srcPath, primaryStorageRoot) ?: return false
+        val dstVol = localVolumeKey(destDir, primaryStorageRoot) ?: return false
+        return srcVol == dstVol
+    }
+
+    private data class LocalResolution(
+        val path: String,
+        val movableSource: Boolean,
+    )
+
+    private data class ExternalMeta(
+        val displayName: String,
+        val isDirectory: Boolean,
+    )
+
+    private fun resolveSharedStoragePath(
+        ctx: Context,
+        uri: Uri,
+        primaryStorageRoot: String,
+    ): LocalResolution? {
+        if (isMediaAuthority(uri)) {
+            val path = resolveMediaStoreLocalPath(ctx, uri, primaryStorageRoot) ?: return null
+            return LocalResolution(
+                path = path,
+                movableSource = isMediaStoreFilesUri(uri),
+            )
+        }
+        if (uri.authority == SystemDocumentsBridge.EXTERNAL_STORAGE_AUTHORITY) {
+            val mapped = SystemDocumentsBridge.toWayfinderPath(uri, primaryStorageRoot) ?: return null
+            val valid = validateLocalSharedPath(ctx, mapped, primaryStorageRoot) ?: return null
+            return LocalResolution(
+                path = valid,
+                movableSource = true,
+            )
+        }
+        return null
+    }
+
+    private fun shouldMoveLocalDrop(
+        localPaths: List<String>,
+        destDir: String,
+        allMovableSources: Boolean,
+        clipDescription: ClipDescription?,
+        ctrlPressed: Boolean,
+        primaryStorageRoot: String,
+    ): Boolean {
+        if (ctrlPressed) return false
+        val opType = runCatching { clipDescription?.extras?.getInt(CLIPPER_OP_TYPE_EXTRA, -1) ?: -1 }.getOrDefault(-1)
+        if (opType == DOCS_UI_OP_COPY) return false
+        if (!allMovableSources && opType != DOCS_UI_OP_MOVE) return false
+        if (localPaths.any { FsPath.isZip(it) }) return false
+
+        if (destDir == FsPath.TRASH_ROOT) return true
+        if (!FsPath.isLocalFile(destDir)) return false
+        return localPaths.all { isSameLocalVolume(it, destDir, primaryStorageRoot) }
+    }
+
+    private fun validateLocalSharedPath(
+        ctx: Context,
+        rawPath: String?,
+        primaryStorageRoot: String,
+    ): String? {
+        val candidate = rawPath?.takeIf { it.isNotBlank() && !it.contains('\u0000') } ?: return null
+        if (".." in candidate.split('/')) return null
+        if (!FsPath.isLocalFile(candidate) || FileInfo.isSymlink(candidate)) return null
+
+        val primaryNorm = FsPath.normalize(primaryStorageRoot)
+        val canonicalPrimary = runCatching { File(primaryStorageRoot).canonicalPath }.getOrDefault(primaryNorm)
+        val canonical = runCatching { File(candidate).canonicalFile }.getOrNull() ?: return null
+        if (!canonical.exists()) return null
+        if (!canonical.isFile && !canonical.isDirectory) return null
+
+        val onSharedStorage = candidate.startsWith("/storage/") ||
+            canonical.path.startsWith("/storage/") ||
+            FsPath.isWithin(primaryNorm, candidate) ||
+            FsPath.isWithin(canonicalPrimary, canonical.path)
+        if (!onSharedStorage) return null
+
+        if (OutboundDragResolver.isStorageRoot(canonical.path, canonicalPrimary) ||
+            OutboundDragResolver.isStorageRoot(candidate, primaryNorm)
+        ) {
+            return null
+        }
+        if (LocalUriResolver.isExcludedFromExternalResolution(ctx, canonical.path, candidate)) {
+            return null
+        }
+        return FsPath.normalize(canonical.path)
+    }
+
+    private fun localVolumeKey(path: String, primaryStorageRoot: String): String? {
+        val norm = FsPath.normalize(path)
+        val primaryNorm = FsPath.normalize(primaryStorageRoot)
+        val canonicalPrimary = runCatching { File(primaryStorageRoot).canonicalPath }.getOrDefault(primaryNorm)
+        val canonical = runCatching { File(norm).canonicalPath }.getOrDefault(norm)
+        if (FsPath.isWithin(primaryNorm, norm) || FsPath.isWithin(canonicalPrimary, canonical)) {
+            return "primary"
+        }
+        for (p in listOf(canonical, norm)) {
+            if (p.startsWith("/storage/emulated/")) {
+                val userSeg = p.removePrefix("/storage/emulated/").substringBefore('/')
+                if (userSeg.isNotBlank()) return "emulated:$userSeg"
+            } else if (p.startsWith("/storage/")) {
+                val volSeg = p.removePrefix("/storage/").substringBefore('/')
+                if (volSeg.isNotBlank() && volSeg != "emulated" && volSeg != "self") {
+                    return "vol:${volSeg.lowercase()}"
+                }
+            }
+        }
+        return null
+    }
+
+    private fun isMediaAuthority(uri: Uri): Boolean =
+        uri.scheme.equals("content", ignoreCase = true) &&
+            (uri.authority.equals(MediaStore.AUTHORITY, ignoreCase = true) ||
+                uri.host.equals(MediaStore.AUTHORITY, ignoreCase = true))
+
+    private fun queryExternalMeta(ctx: Context, uri: Uri, index: Int): ExternalMeta {
+        var displayName: String? = null
+        var mimeType: String? = null
+        val cr = ctx.contentResolver
+        runCatching {
+            cr.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE),
+                null,
+                null,
+                null,
+            )?.use { c ->
+                if (!c.moveToFirst()) return@use
+                val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIdx >= 0 && !c.isNull(nameIdx)) displayName = c.getString(nameIdx)
+                val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                if (mimeIdx >= 0 && !c.isNull(mimeIdx)) mimeType = c.getString(mimeIdx)
+            }
+        }
+        // Some strict ContentProviders throw if COLUMN_MIME_TYPE is not in their allowed projection;
+        // fall back to querying OpenableColumns.DISPLAY_NAME alone.
+        if (displayName == null) {
+            runCatching {
+                cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) displayName = c.getString(0)
+                }
+            }
+        }
+        if (mimeType == null) {
+            mimeType = runCatching { cr.getType(uri) }.getOrNull()
+        }
+        val rawName = displayName ?: uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
+        val safeName = FileInfo.sanitizeFileName(rawName, "Imported file ${index + 1}")
+        val isDir = mimeType.equals(DocumentsContract.Document.MIME_TYPE_DIR, ignoreCase = true)
+        return ExternalMeta(displayName = safeName, isDirectory = isDir)
+    }
+}

@@ -315,7 +315,8 @@ fun AppRoot(vm: BrowserViewModel) {
     Box(
         Modifier
             .fillMaxSize()
-            .sameWindowDragBridge(drag, windowDragId)
+            .sameWindowDragBridge(drag, windowDragId, onExternalDropAccepted = { vm.onExternalDragAccepted(it) })
+            .externalWindowDropBridge(vm, drag, windowDragId)
             .tabDragSessionHost(vm, s, windowDragId, currentDisplayId, tabStripDropController),
     ) {
     val snackbar = remember { SnackbarHostState() }

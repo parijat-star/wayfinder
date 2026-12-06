@@ -271,7 +271,7 @@ object LocalUriResolver {
         } else {
             Intent.FLAG_GRANT_READ_URI_PERMISSION
         }
-        if (Build.VERSION.SDK_INT >= 34) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             return runCatching {
                 ctx.checkContentUriPermissionFull(uri, Process.myPid(), Process.myUid(), modeFlag) ==
                     PackageManager.PERMISSION_GRANTED
@@ -296,6 +296,41 @@ object LocalUriResolver {
         }.getOrDefault(false)
     }
 
+    /**
+     * Checks both read and write URI grantability for [uri] (`content://media/...`) in a single
+     * Binder IPC when write is granted (falling back to a read-only check when write is denied).
+     * Returns `(canRead, canWrite)`.
+     */
+    internal fun checkMediaReadWriteGrant(ctx: Context, uri: Uri): Pair<Boolean, Boolean> {
+        if (!isMediaUri(uri)) return false to false
+        mediaGrantCheckOverride?.let { override ->
+            val canWrite = override(ctx, uri, true)
+            val canRead = if (canWrite) true else override(ctx, uri, false)
+            return canRead to canWrite
+        }
+        if (Build.FINGERPRINT == "robolectric") return true to true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            val rwFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            val rwGranted = runCatching {
+                ctx.checkContentUriPermissionFull(uri, Process.myPid(), Process.myUid(), rwFlags) ==
+                    PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
+            if (rwGranted) return true to true
+            val rGranted = runCatching {
+                ctx.checkContentUriPermissionFull(
+                    uri,
+                    Process.myPid(),
+                    Process.myUid(),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                ) == PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
+            return rGranted to false
+        }
+        val canWrite = canGrantMediaUri(ctx, uri, write = true)
+        val canRead = if (canWrite) true else canGrantMediaUri(ctx, uri, write = false)
+        return canRead to canWrite
+    }
+
     private fun validateCandidate(ctx: Context, path: String): Pair<File, String?>? {
         if (!FsPath.isLocalFile(path) || path.contains('\u0000') || FileInfo.isSymlink(path)) return null
         val rawFile = File(path)
@@ -306,7 +341,7 @@ object LocalUriResolver {
         return canonical to mime
     }
 
-    private fun isExcludedFromExternalResolution(ctx: Context, canonicalPath: String, rawPath: String): Boolean {
+    internal fun isExcludedFromExternalResolution(ctx: Context, canonicalPath: String, rawPath: String): Boolean {
         val dataDir = ctx.applicationInfo?.dataDir
         if (!dataDir.isNullOrBlank()) {
             val canonicalData = runCatching { File(dataDir).canonicalPath }.getOrDefault(dataDir)
@@ -517,6 +552,6 @@ object LocalUriResolver {
         return uri.buildUpon().path(rebuiltPath).build()
     }
 
-    private fun defaultPrimaryRoot(): String =
+    internal fun defaultPrimaryRoot(): String =
         runCatching { Environment.getExternalStorageDirectory().path }.getOrDefault("/storage/emulated/0")
 }

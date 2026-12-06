@@ -707,7 +707,7 @@ private fun TabItem(
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val drag = LocalDrag.current
-    val dropHover = drag.hover == tab.path && drag.active
+    val dropHover = drag.isDropHover(tab.path)
     val bg = when {
         dropHover -> cs.primaryContainer
         selected || isBeingDraggedInStrip -> cs.surfaceContainerLow

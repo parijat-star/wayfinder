@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import com.droid.wayfinder.data.MarqueeMode
 import com.droid.wayfinder.data.MarqueeRect
 import com.droid.wayfinder.data.MarqueeSession
+import com.droid.wayfinder.data.SafMount
 import com.droid.wayfinder.data.marqueeAutoScrollSpeedPxPerSec
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
@@ -351,6 +352,12 @@ class DragController {
         private set
     var copyMode by mutableStateOf(false)
         private set
+    var externalActive by mutableStateOf(false)
+        private set
+    var externalHover by mutableStateOf<String?>(null)
+        private set
+    var externalCopyMode by mutableStateOf(false)
+        private set
     val active get() = paths.isNotEmpty()
 
     private val targets = LinkedHashMap<Any, DropTarget>()
@@ -358,6 +365,32 @@ class DragController {
 
     fun register(k: Any, t: DropTarget) { targets[k] = t }
     fun unregister(k: Any) { targets.remove(k) }
+
+    fun isDropHover(path: String?): Boolean =
+        path != null && ((active && hover == path) || (externalActive && externalHover == path))
+
+    fun startExternal() {
+        externalActive = true
+    }
+
+    fun updateExternalHover(path: String?) {
+        if (path != null) externalActive = true
+        externalHover = path
+    }
+
+    fun updateExternalCopyMode(copy: Boolean) {
+        externalCopyMode = copy
+    }
+
+    fun endExternal() {
+        externalActive = false
+        externalHover = null
+        externalCopyMode = false
+    }
+
+    fun hitExternal(at: Offset): String? =
+        targets.values.filter { it.bounds.contains(at) }
+            .minByOrNull { it.bounds.width * it.bounds.height }?.path
 
     fun start(p: List<String>, at: Offset, copy: Boolean = false) {
         paths = p
@@ -408,6 +441,8 @@ fun Modifier.dragSource(
     paths: () -> List<String>,
     onStart: () -> Unit,
     canDrag: (rootOffset: Offset) -> Boolean = { true },
+    safMounts: () -> List<SafMount> = { emptyList() },
+    knownDirPaths: () -> Set<String> = { emptySet() },
 ): Modifier {
     val drag = LocalDrag.current
     val menu = LocalMenu.current
@@ -418,6 +453,8 @@ fun Modifier.dragSource(
     val currentPaths by rememberUpdatedState(paths)
     val start by rememberUpdatedState(onStart)
     val allowDrag by rememberUpdatedState(canDrag)
+    val currentSafMounts by rememberUpdatedState(safMounts)
+    val currentKnownDirPaths by rememberUpdatedState(knownDirPaths)
     return this
         .onGloballyPositioned { holder[0] = it }
         .pointerInput(key) {
@@ -459,7 +496,14 @@ fun Modifier.dragSource(
                 if (p.isEmpty()) return@awaitEachGesture
 
                 val initCopy = currentEvent.keyboardModifiers.isCtrlPressed || currentEvent.keyboardModifiers.isMetaPressed
-                val startedSystemDrag = startSystemFileDrag(view, windowDragId, p, initCopy)
+                val startedSystemDrag = startSystemFileDrag(
+                    view = view,
+                    windowId = windowDragId,
+                    paths = p,
+                    initialCopyMode = initCopy,
+                    safMounts = currentSafMounts(),
+                    knownDirPaths = currentKnownDirPaths(),
+                )
                 if (startedSystemDrag) {
                     // Android WindowManager now owns the drag stream and dispatches DragEvents to AppRoot / external apps.
                     return@awaitEachGesture
