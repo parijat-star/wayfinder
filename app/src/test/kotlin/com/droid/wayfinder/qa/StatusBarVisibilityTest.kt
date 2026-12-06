@@ -3,6 +3,7 @@
 
 package com.droid.wayfinder.qa
 
+import android.graphics.Rect as AndroidRect
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -24,6 +25,8 @@ import com.droid.wayfinder.ui.SharedUi
 import com.droid.wayfinder.ui.Toolbar
 import com.droid.wayfinder.ui.computeCaptionMetrics
 import com.droid.wayfinder.ui.paletteCommands
+import com.droid.wayfinder.ui.resolveCaptionHorizontalInsets
+import com.droid.wayfinder.ui.resolveDesktopCaptionTopInsetPx
 import com.droid.wayfinder.ui.theme.WayfinderTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -84,6 +87,219 @@ class StatusBarVisibilityTest {
         assertEquals(0.dp, desktop.topInset)
         assertEquals(48.dp, desktop.height)
         assertEquals(140.dp, desktop.end)
+    }
+
+    @Test
+    fun computeCaptionMetricsReservesStatusBarInMaximizedDesktopMode() {
+        val density = Density(density = 2f, fontScale = 1f)
+
+        // Maximized desktop mode where the desktop caption bar (40.dp) sits below a visible
+        // system status bar (36.dp), so WindowInsets.captionBar.top == 76.dp (152px) and
+        // WindowInsets.statusBars.top == 36.dp (72px): reserve the 36.dp status bar above
+        // the 48.dp tab strip (total height = 84.dp).
+        val maximized40dpCaption = computeCaptionMetrics(
+            capTopPx = 152,
+            statusTopPx = 72,
+            cutoutTopPx = 0,
+            startPx = 280,
+            endPx = 288,
+            density = density,
+        )
+        assertEquals(36.dp, maximized40dpCaption.topInset)
+        assertEquals(84.dp, maximized40dpCaption.height)
+        assertEquals(140.dp, maximized40dpCaption.start)
+        assertEquals(144.dp, maximized40dpCaption.end)
+        assertTrue(maximized40dpCaption.hasDesktopCaption)
+
+        // Maximized desktop mode with 28.dp status bar + 48.dp caption bar (capTop == 76.dp = 152px):
+        // total height matches capTop (76.dp) with 28.dp topInset.
+        val maximized48dpCaption = computeCaptionMetrics(
+            capTopPx = 152,
+            statusTopPx = 56,
+            cutoutTopPx = 0,
+            startPx = 280,
+            endPx = 288,
+            density = density,
+        )
+        assertEquals(28.dp, maximized48dpCaption.topInset)
+        assertEquals(76.dp, maximized48dpCaption.height)
+        assertTrue(maximized48dpCaption.hasDesktopCaption)
+
+        // Maximized desktop mode with tall 56.dp caption bar below 36.dp status bar (capTop == 92.dp = 184px):
+        val maximizedTallCaption = computeCaptionMetrics(
+            capTopPx = 184,
+            statusTopPx = 72,
+            cutoutTopPx = 0,
+            startPx = 280,
+            endPx = 288,
+            density = density,
+        )
+        assertEquals(36.dp, maximizedTallCaption.topInset)
+        assertEquals(92.dp, maximizedTallCaption.height)
+
+        // Large font scale (1.35x -> minCaptionH = 64.8.dp) still guarantees full tab height below status bar.
+        val largeFont = computeCaptionMetrics(
+            capTopPx = 152,
+            statusTopPx = 72,
+            cutoutTopPx = 0,
+            startPx = 280,
+            endPx = 288,
+            density = Density(density = 2f, fontScale = 1.35f),
+        )
+        assertEquals(36.dp, largeFont.topInset)
+        assertEquals(36.dp + (48f * 1.35f).dp, largeFont.height)
+
+        // Top display cutout taller than status bar while leaving room for caption bar clears the cutout too.
+        val maximizedWithCutout = computeCaptionMetrics(
+            capTopPx = 152,
+            statusTopPx = 56,
+            cutoutTopPx = 72,
+            startPx = 280,
+            endPx = 288,
+            density = density,
+        )
+        assertEquals(36.dp, maximizedWithCutout.topInset)
+        assertEquals(84.dp, maximizedWithCutout.height)
+
+        // When a desktop shell suppresses statusBars (statusTopPx == 0) but caption bar bounding rects
+        // start below the status bar (r.top = 72px = 36.dp), captionRectTopPx still reserves 36.dp.
+        val maximizedFromRects = computeCaptionMetrics(
+            capTopPx = 152,
+            statusTopPx = 0,
+            cutoutTopPx = 0,
+            startPx = 280,
+            endPx = 288,
+            density = density,
+            captionRectTopPx = 72,
+        )
+        assertEquals(36.dp, maximizedFromRects.topInset)
+        assertEquals(84.dp, maximizedFromRects.height)
+        assertTrue(maximizedFromRects.hasDesktopCaption)
+
+        // Floating desktop window below status bar (statusTopPx == 0, capTopPx == 80px = 40.dp) keeps topInset = 0.dp.
+        val floating = computeCaptionMetrics(
+            capTopPx = 80,
+            statusTopPx = 0,
+            cutoutTopPx = 0,
+            startPx = 280,
+            endPx = 288,
+            density = density,
+            captionRectTopPx = 0,
+        )
+        assertEquals(0.dp, floating.topInset)
+        assertEquals(48.dp, floating.height)
+        assertTrue(floating.hasDesktopCaption)
+    }
+
+    @Test
+    fun resolveDesktopCaptionTopInsetPxDistinguishesStackedStatusBarFromFloatingPadding() {
+        val density = Density(density = 2f, fontScale = 1f)
+
+        // Floating window: controls start at y = 0 -> 0px top inset.
+        assertEquals(
+            0,
+            resolveDesktopCaptionTopInsetPx(
+                rects = listOf(AndroidRect(0, 0, 280, 80), AndroidRect(2560, 0, 2880, 80)),
+                capTopPx = 80,
+                widthPx = 2880,
+                density = density,
+            ),
+        )
+
+        // Floating window with vertically centered buttons ([8dp..40dp] inside [0..48dp]):
+        // symmetric 8dp top & bottom margins cancel out -> 0px top inset.
+        assertEquals(
+            0,
+            resolveDesktopCaptionTopInsetPx(
+                rects = listOf(AndroidRect(0, 16, 280, 80), AndroidRect(2560, 16, 2880, 80)),
+                capTopPx = 96,
+                widthPx = 2880,
+                density = density,
+            ),
+        )
+
+        // Maximized desktop window: 36dp status bar (0..72px) + 40dp caption bar (72..152px).
+        assertEquals(
+            72,
+            resolveDesktopCaptionTopInsetPx(
+                rects = listOf(AndroidRect(0, 72, 280, 152), AndroidRect(2560, 72, 2880, 152)),
+                capTopPx = 152,
+                widthPx = 2880,
+                density = density,
+            ),
+        )
+
+        // Maximized desktop window with 4dp symmetric vertical padding on buttons ([40dp..72dp] inside [36dp..76dp]).
+        assertEquals(
+            72,
+            resolveDesktopCaptionTopInsetPx(
+                rects = listOf(AndroidRect(0, 80, 280, 144), AndroidRect(2560, 80, 2880, 144)),
+                capTopPx = 152,
+                widthPx = 2880,
+                density = density,
+            ),
+        )
+
+        // Full-width top status-bar rect (> 45% width) is ignored so it doesn't drag minTop back to 0.
+        assertEquals(
+            72,
+            resolveDesktopCaptionTopInsetPx(
+                rects = listOf(
+                    AndroidRect(0, 0, 2880, 72),
+                    AndroidRect(0, 72, 280, 152),
+                    AndroidRect(2560, 72, 2880, 152),
+                ),
+                capTopPx = 152,
+                widthPx = 2880,
+                density = density,
+            ),
+        )
+
+        // Stale maximized rect during un-maximize transition (bottom = 152 > capTopPx = 96) is ignored -> 0.
+        assertEquals(
+            0,
+            resolveDesktopCaptionTopInsetPx(
+                rects = listOf(AndroidRect(0, 72, 280, 152), AndroidRect(2560, 72, 2880, 152)),
+                capTopPx = 96,
+                widthPx = 2880,
+                density = density,
+            ),
+        )
+    }
+
+    @Test
+    fun resolveCaptionHorizontalInsetsPreservesFullscreenAppHeaderDropdownWidth() {
+        val density = Density(density = 2f, fontScale = 1f)
+
+        // Fullscreen desktop header displays "[icon] Wayfinder v" (~156dp = 312px at 2x) on the start side.
+        // It must not be truncated down to 140dp (280px).
+        val (ltrStart, ltrEnd) = resolveCaptionHorizontalInsets(
+            rects = listOf(AndroidRect(0, 72, 312, 152), AndroidRect(2592, 72, 2880, 152)),
+            widthPx = 2880,
+            isRtl = false,
+            density = density,
+        )
+        assertEquals(312, ltrStart)
+        assertEquals(288, ltrEnd)
+
+        // Larger font scales (1.35x) widen the app title dropdown further (~200dp = 400px at 2x).
+        val (largeFontStart, _) = resolveCaptionHorizontalInsets(
+            rects = listOf(AndroidRect(0, 72, 400, 152), AndroidRect(2592, 72, 2880, 152)),
+            widthPx = 2880,
+            isRtl = false,
+            density = Density(density = 2f, fontScale = 1.35f),
+        )
+        assertEquals(400, largeFontStart)
+
+        // RTL mirrors the full-width app header dropdown onto the right edge (logical start).
+        val (rtlStart, rtlEnd) = resolveCaptionHorizontalInsets(
+            rects = listOf(AndroidRect(0, 72, 288, 152), AndroidRect(2568, 72, 2880, 152)),
+            widthPx = 2880,
+            isRtl = true,
+            density = density,
+        )
+        assertEquals(312, rtlStart)
+        assertEquals(288, rtlEnd)
     }
 
     @Test

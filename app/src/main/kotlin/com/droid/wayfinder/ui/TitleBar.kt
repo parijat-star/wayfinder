@@ -130,6 +130,9 @@ data class CaptionMetrics(
     val hasDesktopCaption: Boolean = false,
 )
 
+internal fun captionMinTabStripHeight(density: Density): Dp =
+    (48f * density.fontScale.coerceIn(1f, 1.35f)).dp
+
 internal fun computeCaptionMetrics(
     capTopPx: Int,
     statusTopPx: Int,
@@ -137,14 +140,45 @@ internal fun computeCaptionMetrics(
     startPx: Int,
     endPx: Int,
     density: Density,
+    captionRectTopPx: Int = 0,
 ): CaptionMetrics = with(density) {
-    val minCaptionH = (48f * density.fontScale.coerceIn(1f, 1.35f)).dp
-    // When no desktop caption bar is active (e.g. phone/tablet fullscreen with DeX disabled) and the
-    // system status bar is visible, reserve max(statusTopPx, cutoutTopPx) above the tab strip so clock,
-    // notification icons, and top camera cutouts never overlap the tabs. When statusBars are hidden
-    // (statusTopPx == 0), topInset collapses to 0.dp so the tab strip reclaims the top edge.
-    val topInset = if (capTopPx == 0 && statusTopPx > 0) maxOf(statusTopPx, cutoutTopPx).toDp() else 0.dp
-    val height = if (capTopPx == 0 && statusTopPx > 0) topInset + minCaptionH else max(minCaptionH, capTopPx.toDp())
+    val minCaptionH = captionMinTabStripHeight(density)
+    val minStackedCaptionPx = 24.dp.roundToPx()
+    // Reserve the top status bar / cutout band above the tab strip both:
+    //  1) in non-desktop fullscreen (capTopPx == 0 && statusTopPx > 0), and
+    //  2) in maximized / fullscreen desktop windowing where the desktop caption bar sits below the
+    //     system status bar so capTopPx spans statusBarHeight + captionBarHeight (while statusTopPx
+    //     and/or the caption bar bounding rects indicate where the status bar ends).
+    // When statusBars are hidden (statusTopPx == 0) or in a floating desktop window below the status
+    // bar, topInset collapses to 0.dp so the tab strip stays flush with the top edge.
+    val topInsetPx = when {
+        capTopPx == 0 && statusTopPx > 0 -> maxOf(statusTopPx, cutoutTopPx)
+        capTopPx > 0 -> {
+            val statusCandidate = if (statusTopPx > 0 && capTopPx - statusTopPx >= minStackedCaptionPx) {
+                statusTopPx
+            } else {
+                0
+            }
+            val rectCandidate = if (captionRectTopPx > 0 && capTopPx - captionRectTopPx >= minStackedCaptionPx) {
+                captionRectTopPx
+            } else {
+                0
+            }
+            val stackedTop = maxOf(statusCandidate, rectCandidate)
+            if (stackedTop > 0) {
+                if (cutoutTopPx > stackedTop && capTopPx - cutoutTopPx >= minStackedCaptionPx) cutoutTopPx else stackedTop
+            } else {
+                0
+            }
+        }
+        else -> 0
+    }
+    val topInset = topInsetPx.toDp()
+    val height = if (topInsetPx > 0) {
+        max(topInset + minCaptionH, capTopPx.toDp())
+    } else {
+        max(minCaptionH, capTopPx.toDp())
+    }
     CaptionMetrics(
         height = height,
         start = startPx.toDp(),
@@ -152,6 +186,43 @@ internal fun computeCaptionMetrics(
         topInset = topInset,
         hasDesktopCaption = capTopPx > 0,
     )
+}
+
+/**
+ * Infers the vertical offset above the desktop caption controls (e.g. a system status bar stacked above
+ * a maximized desktop caption bar) from [WindowInsets.Type.captionBar] bounding rects.
+ *
+ * Subtracts symmetric bottom margin (`capTopPx - maxBottom`) so vertically centered window buttons inside
+ * a floating caption bar (e.g. `[8dp..40dp]` inside `[0..48dp]`) resolve to `0`, whereas controls stacked
+ * beneath a status bar (e.g. `[36dp..76dp]` inside `[0..76dp]`) resolve to `36dp`.
+ */
+internal fun resolveDesktopCaptionTopInsetPx(
+    rects: List<AndroidRect>,
+    capTopPx: Int,
+    widthPx: Int,
+    density: Density,
+): Int {
+    if (capTopPx <= 0) return 0
+    val minTopOffsetPx = with(density) { 16.dp.roundToPx() }
+    val minCaptionBandPx = with(density) { 24.dp.roundToPx() }
+    val bottomTolerancePx = with(density) { 4.dp.roundToPx() }
+    val valid = rects.filter {
+        !it.isEmpty &&
+            (widthPx <= 0 || it.width() <= widthPx * 0.45f) &&
+            it.top in 0 until capTopPx &&
+            it.bottom > it.top &&
+            it.bottom <= capTopPx + bottomTolerancePx
+    }
+    if (valid.isEmpty()) return 0
+    val minTop = valid.minOf { it.top }
+    val maxBottom = valid.maxOf { it.bottom }.coerceAtMost(capTopPx)
+    val bottomMargin = (capTopPx - maxBottom).coerceAtLeast(0)
+    val inferredTop = (minTop - bottomMargin).coerceAtLeast(0)
+    return if (inferredTop >= minTopOffsetPx && capTopPx - inferredTop >= minCaptionBandPx) {
+        inferredTop
+    } else {
+        0
+    }
 }
 
 /**
@@ -211,7 +282,10 @@ internal fun resolveCaptionHorizontalInsets(
     density: Density,
 ): Pair<Int, Int> {
     val edgeTolerancePx = with(density) { 24.dp.roundToPx() }
-    val maxAppIconReserve = with(density) { 140.dp.roundToPx() }
+    // Allow full-screen desktop app headers showing "[icon] App Name v" (including at larger font
+    // scales) to clear cleanly without getting clipped at an icon-only width, while still capping
+    // at 35% of window width on narrow freeform windows.
+    val maxAppIconReserve = with(density) { (240f * density.fontScale.coerceIn(1f, 1.35f)).dp.roundToPx() }
     val minControlsReserve = with(density) { 144.dp.roundToPx() }
     var (left, right) = resolveDesktopCaptionHorizontalInsets(rects, widthPx, edgeTolerancePx) ?: (0 to 0)
     if (widthPx > 0) {
@@ -238,6 +312,7 @@ private fun captionInsetsSnapshotHash(view: View): Int {
         for (i in 0 until rects.size) {
             val r = rects[i]
             hash = 31 * hash + r.left
+            hash = 31 * hash + r.top
             hash = 31 * hash + r.right
             hash = 31 * hash + r.bottom
         }
@@ -304,13 +379,13 @@ fun rememberCaptionMetrics(): CaptionMetrics {
     return remember(capTop, statusTop, cutoutTop, widthPx, layoutDir, insetsSnapshot, density) {
         val edgeTolerancePx = with(density) { 24.dp.roundToPx() }
         val isRtl = layoutDir == LayoutDirection.Rtl
+        val captionRects = if (capTop > 0 && Build.VERSION.SDK_INT >= 35) {
+            view.rootWindowInsets?.getBoundingRects(android.view.WindowInsets.Type.captionBar()).orEmpty()
+        } else {
+            emptyList()
+        }
         val (startPx, endPx) = if (capTop > 0) {
-            val rects = if (Build.VERSION.SDK_INT >= 35) {
-                view.rootWindowInsets?.getBoundingRects(android.view.WindowInsets.Type.captionBar()).orEmpty()
-            } else {
-                emptyList()
-            }
-            resolveCaptionHorizontalInsets(rects, widthPx, isRtl, density)
+            resolveCaptionHorizontalInsets(captionRects, widthPx, isRtl, density)
         } else if (statusTop == 0 && widthPx > 0) {
             // When the system status bar is hidden in fullscreen mode, clear any corner camera cutout
             // horizontally so tabs on the top edge never overlap a left/right punch-hole.
@@ -322,7 +397,12 @@ fun rememberCaptionMetrics(): CaptionMetrics {
         } else {
             0 to 0
         }
-        computeCaptionMetrics(capTop, statusTop, cutoutTop, startPx, endPx, density)
+        val captionRectTopPx = if (capTop > 0) {
+            resolveDesktopCaptionTopInsetPx(captionRects, capTop, widthPx, density)
+        } else {
+            0
+        }
+        computeCaptionMetrics(capTop, statusTop, cutoutTop, startPx, endPx, density, captionRectTopPx)
     }
 }
 
@@ -423,6 +503,7 @@ fun TitleBar(
         }
     }
 
+    val tabStripHeight = captionMinTabStripHeight(density)
     Row(
         Modifier
             .fillMaxWidth()
@@ -441,13 +522,16 @@ fun TitleBar(
                 )
                 busTarget.windowScreenBounds = stripController.windowScreenBounds
             }
-            .padding(top = cap.topInset, start = maxOf(cap.start, 8.dp), end = cap.end),
+            .padding(top = cap.topInset, start = cap.start + 8.dp, end = cap.end),
         verticalAlignment = Alignment.Bottom,
     ) {
+        // Anchor the interactive tab strip to tabStripHeight at the bottom of the header so tabs
+        // stay aligned with the '+' button and never stretch upward into the status bar even if a
+        // desktop shell merges the status bar and caption bar into a single tall capTop inset.
         BoxWithConstraints(
             Modifier
                 .weight(1f)
-                .fillMaxHeight()
+                .height(tabStripHeight)
                 .onGloballyPositioned { coords ->
                     stripViewportOriginInRoot = coords.positionInRoot()
                     stripViewportWidthPx = coords.size.width.toFloat()
@@ -484,7 +568,7 @@ fun TitleBar(
                     .widthIn(max = stripMaxWidth)
                     .systemGestureExclusion()
                     .fillMaxHeight(),
-                verticalAlignment = Alignment.Bottom,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
                     Modifier
