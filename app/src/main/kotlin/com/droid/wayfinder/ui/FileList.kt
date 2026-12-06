@@ -360,20 +360,39 @@ internal fun PhoneQuickAccessBanner(
 }
 
 /**
- * Accepts files dragged in from other apps (system drag and drop) and copies them into [dest].
- * In-app drags use [DragController] instead, so they never reach this target.
+ * Accepts files and folders dragged in from other apps (desktop Home Screen, system Files, browsers,
+ * or another Wayfinder window) onto either [dest] or a specific subfolder row/tile inside this pane.
+ * Same-window drags use [DragController] instead, so they never reach this target.
  */
 @Composable
 private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier {
     val activity = LocalContext.current.findActivity()
     val windowDragId = LocalWindowDragId.current
+    val drag = LocalDrag.current
     val cs = MaterialTheme.colorScheme
     val hovering = remember { mutableStateOf(false) }
-    val target = remember(dest, activity, windowDragId) {
+    val target = remember(dest, activity, windowDragId, drag) {
         object : DragAndDropTarget {
+            private fun updateHover(event: DragAndDropEvent) {
+                val de = event.toAndroidDragEvent()
+                drag.startExternal()
+                val hit = drag.hitExternal(Offset(de.x, de.y))
+                    ?.takeIf {
+                        it != dest && com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(it)
+                    }
+                drag.updateExternalHover(hit)
+                hovering.value = hit == null
+            }
+
             override fun onDrop(event: DragAndDropEvent): Boolean {
                 hovering.value = false
                 val de = event.toAndroidDragEvent()
+                val copyHeld = drag.externalCopyMode
+                val hitTarget = drag.hitExternal(Offset(de.x, de.y))
+                    ?.takeIf { com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(it) }
+                drag.endExternal()
+                val targetDest = hitTarget ?: dest
+
                 val sameWinState = de.localState as? WayfinderDragLocalState
                 if (sameWinState != null && sameWinState.windowId == windowDragId) {
                     return false
@@ -381,9 +400,9 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
                 @Suppress("UNCHECKED_CAST")
                 val localPaths = sameWinState?.paths ?: (de.localState as? List<String>)
                 if (!localPaths.isNullOrEmpty()) {
-                    val copy = sameWinState?.initialCopyMode ?: false
-                    if (dest !in localPaths && (copy || localPaths.any { FsPath.parent(it) != dest })) {
-                        vm.dropOn(dest, localPaths, copy = copy)
+                    val copy = copyHeld || (sameWinState?.initialCopyMode ?: false)
+                    if (targetDest !in localPaths && (copy || localPaths.any { FsPath.parent(it) != targetDest })) {
+                        vm.dropOn(targetDest, localPaths, copy = copy)
                     }
                     return true
                 }
@@ -391,12 +410,24 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
                 val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
                 if (uris.isEmpty()) return false
                 val perms = activity?.requestDragAndDropPermissions(de)
-                vm.importUris(uris, dest) { perms?.release() }
+                vm.handleExternalDrop(
+                    uris = uris,
+                    dest = targetDest,
+                    clipDescription = clip.description,
+                    copy = copyHeld,
+                ) { perms?.release() }
                 return true
             }
-            override fun onEntered(event: DragAndDropEvent) { hovering.value = true }
-            override fun onExited(event: DragAndDropEvent) { hovering.value = false }
-            override fun onEnded(event: DragAndDropEvent) { hovering.value = false }
+            override fun onEntered(event: DragAndDropEvent) = updateHover(event)
+            override fun onMoved(event: DragAndDropEvent) = updateHover(event)
+            override fun onExited(event: DragAndDropEvent) {
+                hovering.value = false
+                drag.updateExternalHover(null)
+            }
+            override fun onEnded(event: DragAndDropEvent) {
+                hovering.value = false
+                drag.endExternal()
+            }
         }
     }
     return this
@@ -406,11 +437,14 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
                 if (com.droid.wayfinder.data.MIME_WAYFINDER_TAB in mimes) {
                     false
                 } else {
-                    val local = runCatching { e.toAndroidDragEvent().localState as? WayfinderDragLocalState }.getOrNull()
+                    val de = runCatching { e.toAndroidDragEvent() }.getOrNull()
+                    val local = de?.localState as? WayfinderDragLocalState
                     if (local != null && local.windowId == windowDragId) {
                         false
                     } else {
-                        (!FsPath.isReadOnly(dest) || dest == FsPath.PHONE_ROOT) && mimes.isNotEmpty()
+                        val desc = de?.clipDescription
+                        val hasPayload = mimes.isNotEmpty() || (desc != null && desc.mimeTypeCount > 0)
+                        com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(dest) && hasPayload
                     }
                 }
             },
@@ -1197,6 +1231,17 @@ private fun Modifier.entryInteractions(
                 val visibleSel = t.selectedEntries(st.showHidden).mapTo(HashSet()) { it.path }
                 canDragEntry(t, e.path) && (e.path in visibleSel || rb.isOnDragHandle(e.path, rootPos))
             },
+            safMounts = { vm.currentSafMounts() },
+            knownDirPaths = {
+                val st = vm.state.value
+                val t = st.tabById(tab.id) ?: st.active
+                buildSet {
+                    for (entry in t.entries) {
+                        if (entry.isDir) add(entry.path)
+                    }
+                    if (e.isDir) add(e.path)
+                }
+            },
         )
         .mouseGestures(
             e.path,
@@ -1252,7 +1297,7 @@ private fun EntryRow(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEn
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val drag = LocalDrag.current
-    val dropHover = drag.active && drag.hover == e.path
+    val dropHover = drag.isDropHover(e.path)
     val cut = s.clipboard?.cut == true && e.path in s.clipboard.paths
     val tracker = remember(rb, e.path) { RowHandleTracker(rb, e.path) }
     val sub = e.subtitle ?: if (tab.searchResults != null || (FsPath.isCollection(tab.path) && tab.path != FsPath.RECENTS_ROOT)) FsPath.parent(e.path) else null
@@ -1339,7 +1384,7 @@ private fun GridCell(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEn
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val drag = LocalDrag.current
-    val dropHover = drag.active && drag.hover == e.path
+    val dropHover = drag.isDropHover(e.path)
     val cut = s.clipboard?.cut == true && e.path in s.clipboard.paths
     val shape = RoundedCornerShape(16.dp)
     val keyboardMode = LocalFocusCoordinator.current.keyboardFocusVisible
@@ -1636,6 +1681,17 @@ private fun CurrentColumn(vm: BrowserViewModel, s: AppState, tab: TabState, entr
                                             val visibleSel = t.selectedEntries(st.showHidden).mapTo(HashSet()) { it.path }
                                             canDragEntry(t, e.path) && (e.path in visibleSel || rb.isOnDragHandle(e.path, rootPos))
                                         },
+                                        safMounts = { vm.currentSafMounts() },
+                                        knownDirPaths = {
+                                            val st = vm.state.value
+                                            val t = st.tabById(tab.id) ?: st.active
+                                            buildSet {
+                                                for (entry in t.entries) {
+                                                    if (entry.isDir) add(entry.path)
+                                                }
+                                                if (e.isDir) add(e.path)
+                                            }
+                                        },
                                     )
                                     .mouseGestures(
                                         e.path,
@@ -1690,7 +1746,7 @@ private fun MillerRow(
     val shape = RoundedCornerShape(10.dp)
     val keyboardMode = LocalFocusCoordinator.current.keyboardFocusVisible
     val bg = when {
-        drag.active && drag.hover == e.path -> cs.primaryContainer
+        drag.isDropHover(e.path) -> cs.primaryContainer
         selected -> cs.secondaryContainer
         highlighted -> cs.surfaceContainerHighest
         hovered -> cs.onSurface.copy(alpha = 0.06f)
