@@ -58,7 +58,7 @@
             android:resizeableActivity="true"
             android:launchMode="standard"
             android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|layoutDirection">
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|layoutDirection|colorMode|touchscreen">
             <layout
                 android:gravity="center"
                 android:defaultWidth="1360dp"
