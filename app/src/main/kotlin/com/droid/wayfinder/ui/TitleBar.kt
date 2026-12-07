@@ -156,21 +156,25 @@ internal fun computeCaptionMetrics(
 
     val minCaptionH = captionMinTabStripHeight(density)
     val minStackedCaptionPx = with(physicalDensity) { 24.dp.roundToPx() }
+    val minSingleCaptionPx = with(physicalDensity) { 38.dp.roundToPx() }
+    val unstackedCaptionMaxPx = with(physicalDensity) { 58.dp.roundToPx() }
+    val physicalCaptionBandPx = with(physicalDensity) { captionMinTabStripHeight(physicalDensity).roundToPx() }
+    val minMergedStatusPx = with(physicalDensity) { 16.dp.roundToPx() }
     // Reserve the top status bar / cutout band above the tab strip both:
     //  1) in non-desktop fullscreen (capTopPx == 0 && statusTopPx > 0), and
     //  2) in maximized / fullscreen desktop windowing where the desktop caption bar sits below the
-    //     system status bar so capTopPx spans statusBarHeight + captionBarHeight (while statusTopPx
-    //     and/or the caption bar bounding rects indicate where the status bar ends).
-    // When caption bounding rects explicitly sit flush at y = 0 (overlapping status + caption bars),
-    // when statusBars are hidden (statusTopPx == 0), or in a floating desktop window below the status
-    // bar, topInset collapses to 0.dp so the tab strip stays aligned with the caption controls.
+    //     system status bar so capTopPx spans statusBarHeight + captionBarHeight (including when
+    //     WM Shell merges status + caption into capTopPx or emits full-height [0..capTopPx] rects,
+    //     or shows a fullscreen AppHandle inside the status bar).
+    // Keeping topInsetPx anchored in physical status-bar pixels ensures UI zoom (> 1.0x) expands
+    // the tab strip strictly downwards rather than growing upward into the status bar.
     val topInsetPx = when {
         safeCapTopPx == 0 && safeStatusTopPx > 0 -> maxOf(safeStatusTopPx, safeCutoutTopPx)
         safeCapTopPx > 0 -> {
             val statusCandidate = if (
                 !hasAuthoritativeTopZeroCaptionRect &&
                 safeStatusTopPx > 0 &&
-                safeCapTopPx - safeStatusTopPx >= minStackedCaptionPx
+                (safeCapTopPx - safeStatusTopPx >= minStackedCaptionPx || safeCapTopPx < minSingleCaptionPx)
             ) {
                 safeStatusTopPx
             } else {
@@ -181,7 +185,18 @@ internal fun computeCaptionMetrics(
             } else {
                 0
             }
-            val stackedTop = maxOf(statusCandidate, rectCandidate)
+            val explicitStackedTop = maxOf(statusCandidate, rectCandidate)
+            val stackedTop = if (explicitStackedTop > 0) {
+                explicitStackedTop
+            } else if (
+                !hasAuthoritativeTopZeroCaptionRect &&
+                safeCapTopPx >= unstackedCaptionMaxPx &&
+                safeCapTopPx - physicalCaptionBandPx >= minMergedStatusPx
+            ) {
+                safeCapTopPx - physicalCaptionBandPx
+            } else {
+                0
+            }
             when {
                 stackedTop > 0 -> maxOf(stackedTop, safeCutoutTopPx)
                 !hasAuthoritativeTopZeroCaptionRect && safeStatusTopPx > 0 && safeCutoutTopPx > 0 -> safeCutoutTopPx
@@ -223,14 +238,22 @@ private fun validDesktopCaptionControlRects(
     widthPx: Int,
     bottomTolerancePx: Int,
     maxControlWidthPx: Int,
+    edgeTolerancePx: Int = 0,
 ): List<AndroidRect> {
     val maxWidth = maxCaptionControlRectWidthPx(widthPx, maxControlWidthPx)
-    return rects.filter {
-        !it.isEmpty &&
-            (widthPx <= 0 || it.width() <= maxWidth) &&
-            it.top in 0 until capTopPx &&
-            it.bottom > it.top &&
-            it.bottom <= capTopPx + bottomTolerancePx
+    val centerSpanTolerance = if (widthPx > 0) maxOf(edgeTolerancePx * 3, (widthPx * 0.15f).toInt()) else 0
+    return rects.filter { r ->
+        val isCenteredHandle = widthPx > 0 &&
+            edgeTolerancePx > 0 &&
+            r.left > edgeTolerancePx &&
+            widthPx - r.right > edgeTolerancePx &&
+            kotlin.math.abs((r.left + r.right) - widthPx) <= centerSpanTolerance
+        !r.isEmpty &&
+            !isCenteredHandle &&
+            (widthPx <= 0 || r.width() <= maxWidth) &&
+            r.top in 0 until capTopPx &&
+            r.bottom > r.top &&
+            r.bottom <= capTopPx + bottomTolerancePx
     }
 }
 
@@ -252,9 +275,17 @@ internal fun resolveDesktopCaptionTopInsetPx(
     val minTopOffsetPx = with(density) { 16.dp.roundToPx() }
     val minCaptionBandPx = with(density) { 24.dp.roundToPx() }
     val bottomTolerancePx = with(density) { 4.dp.roundToPx() }
+    val edgeTolerancePx = with(density) { 24.dp.roundToPx() }
     val maxSymmetricPaddingPx = with(density) { 12.dp.roundToPx() }
     val maxControlWidthPx = with(density) { (260f * density.fontScale.coerceIn(1f, 1.35f)).dp.roundToPx() }
-    val valid = validDesktopCaptionControlRects(rects, capTopPx, widthPx, bottomTolerancePx, maxControlWidthPx)
+    val valid = validDesktopCaptionControlRects(
+        rects = rects,
+        capTopPx = capTopPx,
+        widthPx = widthPx,
+        bottomTolerancePx = bottomTolerancePx,
+        maxControlWidthPx = maxControlWidthPx,
+        edgeTolerancePx = edgeTolerancePx,
+    )
     if (valid.isEmpty()) return 0
     val minTop = valid.minOf { it.top }
     val maxBottom = valid.maxOf { it.bottom }.coerceAtMost(capTopPx)
@@ -269,8 +300,10 @@ internal fun resolveDesktopCaptionTopInsetPx(
 }
 
 /**
- * True when [rects] contain explicit desktop caption control bounds anchored in the top band (`y ≈ 0`)
- * rather than stacked beneath a status bar.
+ * True when [rects] contain explicit desktop caption control bounds anchored in an unstacked top
+ * caption band (`y ≈ 0`, single caption height `38..58 physical dp`) rather than a stacked
+ * `statusBar + captionBar` band (`>= 58 physical dp`) where WM Shell emits full-height `[0..capTopPx]`
+ * or caption-local horizontal exclusion columns.
  */
 internal fun hasTopFlushDesktopCaptionRects(
     rects: List<AndroidRect>,
@@ -278,10 +311,20 @@ internal fun hasTopFlushDesktopCaptionRects(
     widthPx: Int,
     density: Density,
 ): Boolean {
-    if (capTopPx <= 0) return false
+    val minSingleCaptionPx = with(density) { 38.dp.roundToPx() }
+    val unstackedCaptionMaxPx = with(density) { 58.dp.roundToPx() }
+    if (capTopPx !in minSingleCaptionPx until unstackedCaptionMaxPx) return false
     val bottomTolerancePx = with(density) { 4.dp.roundToPx() }
+    val edgeTolerancePx = with(density) { 24.dp.roundToPx() }
     val maxControlWidthPx = with(density) { (260f * density.fontScale.coerceIn(1f, 1.35f)).dp.roundToPx() }
-    val valid = validDesktopCaptionControlRects(rects, capTopPx, widthPx, bottomTolerancePx, maxControlWidthPx)
+    val valid = validDesktopCaptionControlRects(
+        rects = rects,
+        capTopPx = capTopPx,
+        widthPx = widthPx,
+        bottomTolerancePx = bottomTolerancePx,
+        maxControlWidthPx = maxControlWidthPx,
+        edgeTolerancePx = edgeTolerancePx,
+    )
     return valid.isNotEmpty() && resolveDesktopCaptionTopInsetPx(rects, capTopPx, widthPx, density) == 0
 }
 
@@ -392,6 +435,9 @@ internal fun resolveCaptionHorizontalInsets(
 private fun captionInsetsSnapshotHash(view: View): Int {
     var hash = view.width
     val rootInsets = view.rootWindowInsets ?: return hash
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        hash = 31 * hash + rootInsets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars()).top
+    }
     if (Build.VERSION.SDK_INT >= 35) {
         val rects = rootInsets.getBoundingRects(android.view.WindowInsets.Type.captionBar())
         for (i in 0 until rects.size) {
@@ -499,9 +545,19 @@ fun rememberCaptionMetrics(): CaptionMetrics {
         } else {
             false
         }
+        val unstackedCaptionMaxPx = with(physicalDensity) { 58.dp.roundToPx() }
+        val effectiveStatusTop = if (statusTop > 0) {
+            statusTop
+        } else if (capTop >= unstackedCaptionMaxPx && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            view.rootWindowInsets
+                ?.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars())
+                ?.top ?: 0
+        } else {
+            0
+        }
         computeCaptionMetrics(
             capTopPx = capTop,
-            statusTopPx = statusTop,
+            statusTopPx = effectiveStatusTop,
             cutoutTopPx = cutoutTop,
             startPx = startPx,
             endPx = endPx,

@@ -322,6 +322,44 @@ class TitleBarTabInteractionTest {
             tabAt16x.top >= statusPx - 1f,
         )
 
+        // Verify zooming in from 1.0x -> 1.25x -> 1.6x on a merged fullscreen caption bar (statusTop = 0, capTop = 76dp)
+        // keeps tab top anchored below the 28dp top status band and expands tab bottom strictly downward.
+        val mergedCapPx = (76 * physDensity).toInt()
+        val expectedMergedStatusPx = mergedCapPx - (48 * physDensity).toInt()
+        zoomFactor.floatValue = 1.0f
+        rule.runOnIdle {
+            val mergedInsets = android.view.WindowInsets.Builder()
+                .setInsets(android.view.WindowInsets.Type.statusBars(), android.graphics.Insets.NONE)
+                .setInsets(android.view.WindowInsets.Type.captionBar(), android.graphics.Insets.of(0, mergedCapPx, 0, 0))
+                .build()
+            var cur: View? = view
+            while (cur != null) {
+                cur.dispatchApplyWindowInsets(mergedInsets)
+                cur = cur.parent as? View
+            }
+        }
+        rule.waitForIdle()
+        val mergedAt10x = rule.onAllNodes(tabMatcher, useUnmergedTree = true)[0].fetchSemanticsNode().boundsInRoot
+
+        zoomFactor.floatValue = 1.25f
+        rule.waitForIdle()
+        val mergedAt125x = rule.onAllNodes(tabMatcher, useUnmergedTree = true)[0].fetchSemanticsNode().boundsInRoot
+
+        zoomFactor.floatValue = 1.6f
+        rule.waitForIdle()
+        val mergedAt16x = rule.onAllNodes(tabMatcher, useUnmergedTree = true)[0].fetchSemanticsNode().boundsInRoot
+
+        assertTrue(
+            "Merged fullscreen tab top at 1.25x (${mergedAt125x.top}) and 1.6x (${mergedAt16x.top}) must never encroach onto status bar ($expectedMergedStatusPx)",
+            mergedAt10x.top >= expectedMergedStatusPx - 1f &&
+                mergedAt125x.top >= expectedMergedStatusPx - 1f &&
+                mergedAt16x.top >= expectedMergedStatusPx - 1f,
+        )
+        assertTrue(
+            "Zooming in while fullscreen must expand tab strip strictly downward (${mergedAt10x.bottom} -> ${mergedAt125x.bottom} -> ${mergedAt16x.bottom})",
+            mergedAt125x.bottom > mergedAt10x.bottom + 4f && mergedAt16x.bottom > mergedAt125x.bottom + 4f,
+        )
+
         zoomFactor.floatValue = 0.7f
         rule.waitForIdle()
         val addAt07x = rule.onNodeWithContentDescription("New tab").fetchSemanticsNode().boundsInRoot

@@ -536,5 +536,32 @@ class StatusBarVisibilityTest {
                 density = physicalDensity,
             ),
         )
+
+        // 6. Fullscreen stacked statusBar + captionBar (76dp = 152px) with WM Shell full-height [0..152]
+        // exclusion columns, merged statusTopPx == 0, or fullscreen AppHandle inside status bar must
+        // lock topInset in physical status-bar pixels and expand strictly downward under zoom.
+        val fullHeightStackedRects = listOf(AndroidRect(0, 0, 320, 152), AndroidRect(2560, 0, 2880, 152))
+        assertFalse(hasTopFlushDesktopCaptionRects(fullHeightStackedRects, capTopPx = 152, widthPx = 2880, density = physicalDensity))
+
+        val zoom125 = Density(density = 2.5f, fontScale = 1f)
+        val stacked10 = computeCaptionMetrics(152, 56, 0, 320, 288, physicalDensity, physicalDensity = physicalDensity)
+        val stacked125 = computeCaptionMetrics(152, 56, 0, 320, 288, zoom125, physicalDensity = physicalDensity)
+        val stacked16 = computeCaptionMetrics(152, 56, 0, 320, 288, zoom16, physicalDensity = physicalDensity)
+        assertEquals(56f, with(physicalDensity) { stacked10.topInset.toPx() }, 0.5f)
+        assertEquals(56f, with(zoom125) { stacked125.topInset.toPx() }, 0.5f)
+        assertEquals(56f, with(zoom16) { stacked16.topInset.toPx() }, 0.5f)
+        assertTrue(with(zoom125) { stacked125.height.toPx() } > with(physicalDensity) { stacked10.height.toPx() })
+        assertTrue(with(zoom16) { stacked16.height.toPx() } > with(zoom125) { stacked125.height.toPx() })
+
+        val merged10 = computeCaptionMetrics(152, 0, 0, 320, 288, physicalDensity, physicalDensity = physicalDensity)
+        val merged16 = computeCaptionMetrics(152, 0, 0, 320, 288, zoom16, physicalDensity = physicalDensity)
+        assertEquals(56f, with(physicalDensity) { merged10.topInset.toPx() }, 0.5f)
+        assertEquals(56f, with(zoom16) { merged16.topInset.toPx() }, 0.5f)
+        assertTrue(with(zoom16) { merged16.height.toPx() } > with(physicalDensity) { merged10.height.toPx() })
+
+        val appHandleRects = listOf(AndroidRect(1240, 0, 1640, 56))
+        assertFalse(hasTopFlushDesktopCaptionRects(appHandleRects, capTopPx = 56, widthPx = 2880, density = physicalDensity))
+        val appHandleZoomed = computeCaptionMetrics(56, 56, 0, 0, 288, zoom16, physicalDensity = physicalDensity)
+        assertEquals(56f, with(zoom16) { appHandleZoomed.topInset.toPx() }, 0.5f)
     }
 }
