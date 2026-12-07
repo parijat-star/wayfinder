@@ -118,9 +118,10 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
@@ -1022,9 +1023,14 @@ fun AppRoot(vm: BrowserViewModel) {
                     }
                 },
         ) {
-            val modalOnboarding = s.onboarding.phase == com.droid.wayfinder.data.OnboardingPhase.Welcome ||
-                s.onboarding.phase == com.droid.wayfinder.data.OnboardingPhase.OpenWith
-            val hideWorkspaceA11y = if (modalOnboarding) Modifier.clearAndSetSemantics {} else Modifier
+            val deprioritizeWorkspaceA11y = if (s.onboarding.isActive) {
+                Modifier.semantics {
+                    isTraversalGroup = true
+                    traversalIndex = 100f
+                }
+            } else {
+                Modifier
+            }
             // Leaf fallback focus target active only before a child zone mounts, never visited during Tab traversal.
             Box(
                 Modifier.size(0.dp)
@@ -1034,7 +1040,7 @@ fun AppRoot(vm: BrowserViewModel) {
             )
             Column(
                 Modifier.fillMaxSize()
-                    .then(hideWorkspaceA11y)
+                    .then(deprioritizeWorkspaceA11y)
                     .windowInsetsPadding(
                         WindowInsets.systemBars.union(WindowInsets.displayCutout)
                             .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
@@ -1089,7 +1095,7 @@ fun AppRoot(vm: BrowserViewModel) {
             if (isCompactViewport && s.compactSidebarOpen) {
                 Box(
                     Modifier
-                        .then(hideWorkspaceA11y)
+                        .then(deprioritizeWorkspaceA11y)
                         .onFocusChanged { drawerZoneFocused = it.hasFocus },
                 ) {
                     CompactSidebarDrawer(vm, s)
@@ -1099,7 +1105,7 @@ fun AppRoot(vm: BrowserViewModel) {
             }
             Box(
                 Modifier
-                    .then(hideWorkspaceA11y)
+                    .then(deprioritizeWorkspaceA11y)
                     .onFocusChanged { quickLookZoneFocused = it.hasFocus },
             ) {
                 QuickLook(vm, s)

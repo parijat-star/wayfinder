@@ -470,8 +470,13 @@ class OnboardingUiTest {
                     vm.startOnboardingReplay()
                 }
                 rule.waitForIdle()
-                // Modal Welcome phase hides underlying workspace from accessibility traversal.
-                assertEquals(0, rule.onAllNodes(androidx.compose.ui.test.hasText("Customize sidebar…")).fetchSemanticsNodes().size)
+                // Modal Welcome phase traps Tab focus strictly between Get started and Skip tour (never escaping to workspace).
+                rule.onNodeWithText("Get started").assertIsFocused()
+                rule.onNodeWithTag(ONBOARDING_WELCOME_TAG).performKeyInput { pressKey(Key.Tab) }
+                rule.waitForIdle()
+                rule.onNodeWithText("Skip tour").assertIsFocused()
+                rule.onNodeWithTag(ONBOARDING_WELCOME_TAG).performKeyInput { pressKey(Key.Tab) }
+                rule.waitForIdle()
                 rule.onNodeWithText("Get started").assertIsFocused().performClick()
                 rule.waitForIdle()
                 rule.onNodeWithText("Skip for now").performClick()
