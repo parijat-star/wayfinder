@@ -533,4 +533,57 @@ class ShortcutWidgetsIntegrationTest {
             workDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun noDisplayWidgetTrampolineActivitiesFinishSynchronouslyBeforeOnResumeAndDispatchFromActivityInstance() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val root = Environment.getExternalStorageDirectory().apply { mkdirs() }
+        val workDir = File(root, "TrampolineNoDisplayTest").apply { mkdirs() }
+        val shortcutFolder = File(workDir, "ShortcutDir").apply { mkdirs() }
+        val starredFolder = File(workDir, "StarredDir").apply { mkdirs() }
+
+        try {
+            ShortcutWidgetStore(app).save(77, ShortcutWidgetConfig(shortcutFolder.path, "ShortcutDir", isDir = true))
+            val shortcutIntent = ShortcutWidgetProvider.buildOpenShortcutIntent(app, 77, shortcutFolder.path)
+            val shortcutController = Robolectric.buildActivity(ShortcutWidgetOpenActivity::class.java, shortcutIntent).create()
+            assertTrue(
+                "Theme.NoDisplay ShortcutWidgetOpenActivity must call finish() synchronously in onCreate prior to onResume()",
+                shortcutController.get().isFinishing,
+            )
+            shortcutController.start().resume()
+            val launchedFromShortcut = shadowOf(shortcutController.get()).nextStartedActivity
+            assertNotNull("Expected startActivity from ShortcutWidgetOpenActivity instance", launchedFromShortcut)
+            assertEquals(MainActivity::class.java.name, launchedFromShortcut.component?.className)
+            assertEquals(ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET, launchedFromShortcut.action)
+
+            Settings(app).marks = com.droid.wayfinder.data.Marks(starred = setOf(starredFolder.path)).serialize()
+            val itemMac = com.droid.wayfinder.data.CollectionWidgets.computeItemMac(
+                com.droid.wayfinder.IntentGuard.token(app),
+                com.droid.wayfinder.data.WidgetCollection.Starred.id,
+                starredFolder.path,
+            )
+            val collectionItemIntent = Intent(app, com.droid.wayfinder.widget.CollectionWidgetOpenActivity::class.java).apply {
+                action = com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_ITEM
+                putExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_COLLECTION, com.droid.wayfinder.data.WidgetCollection.Starred.id)
+                putExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_ITEM_PATH, starredFolder.path)
+                putExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_ITEM_IS_DIR, true)
+                putExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_MAC, itemMac)
+            }
+            val collectionController = Robolectric.buildActivity(
+                com.droid.wayfinder.widget.CollectionWidgetOpenActivity::class.java,
+                collectionItemIntent,
+            ).create()
+            assertTrue(
+                "Theme.NoDisplay CollectionWidgetOpenActivity must call finish() synchronously in onCreate prior to onResume()",
+                collectionController.get().isFinishing,
+            )
+            collectionController.start().resume()
+            val launchedFromCollection = shadowOf(collectionController.get()).nextStartedActivity
+            assertNotNull("Expected startActivity from CollectionWidgetOpenActivity instance", launchedFromCollection)
+            assertEquals(MainActivity::class.java.name, launchedFromCollection.component?.className)
+            assertEquals(com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_ITEM, launchedFromCollection.action)
+        } finally {
+            workDir.deleteRecursively()
+        }
+    }
 }

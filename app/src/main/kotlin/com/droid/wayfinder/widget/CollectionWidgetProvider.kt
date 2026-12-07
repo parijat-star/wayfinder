@@ -475,6 +475,7 @@ class CollectionWidgetProvider : AppWidgetProvider() {
             val slotOffset = if (viewMode == WidgetViewMode.Grid) 4 else 5
             val intent = Intent(context, CollectionWidgetOpenActivity::class.java).apply {
                 action = CollectionWidgets.ACTION_OPEN_WIDGET_ITEM
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
                 data = "wayfinder-widget://item-template/$appWidgetId/${viewMode.name}".toUri()
             }

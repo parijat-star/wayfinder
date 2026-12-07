@@ -218,7 +218,7 @@
         <activity
             android:name=".widget.CollectionWidgetOpenActivity"
             android:exported="false"
-            android:launchMode="singleInstance"
+            android:taskAffinity=""
             android:noHistory="true"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.NoDisplay" />
@@ -250,7 +250,7 @@
         <activity
             android:name=".widget.ShortcutWidgetOpenActivity"
             android:exported="false"
-            android:launchMode="singleInstance"
+            android:taskAffinity=""
             android:noHistory="true"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.NoDisplay" />

@@ -21,16 +21,17 @@ import com.droid.wayfinder.data.WidgetItemAction
 import com.droid.wayfinder.ui.buildOpenWithSystemIntent
 import java.io.File
 import java.security.MessageDigest
-import java.util.concurrent.Executor
-import java.util.concurrent.Executors
 
 /**
  * Non-exported trampoline activity invoked by PendingIntent taps on files/folders inside
  * a collection widget.
  *
  * - Authenticates the HMAC and verifies the item belongs to the widget's collection.
- * - Opens regular local files directly via Android's system viewer (`ACTION_VIEW`) without
- *   flashing Wayfinder's main UI, falling back to Wayfinder if no viewer handles the MIME type.
+ * - Dispatches `startActivity` synchronously on this [Activity] instance inside [onCreate] and calls
+ *   [finish] synchronously before `onResume()` completes (required by `Theme.NoDisplay` and required
+ *   to preserve Android 14+ foreground/BAL launch tokens when Wayfinder is closed).
+ * - Opens regular local files directly via Android's system viewer (`ACTION_VIEW`) without blocking
+ *   `MediaStore` queries on the UI thread, falling back to Wayfinder if no viewer handles the MIME type.
  * - Routes folders, browsable archives, APKs, and remote/cloud/archive-inner files into
  *   [MainActivity] cleanly.
  */
@@ -38,22 +39,26 @@ class CollectionWidgetOpenActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val appCtx = applicationContext ?: this
-        val capturedIntent = intent
-        dispatchExecutor.execute {
-            try {
-                handleIncomingIntent(appCtx, capturedIntent)
-            } finally {
-                runOnUiThread { finish() }
-            }
+        dispatchAndFinish(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        dispatchAndFinish(intent)
+    }
+
+    private fun dispatchAndFinish(incoming: Intent?) {
+        try {
+            handleIncomingIntent(this, incoming)
+        } finally {
+            finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
         }
     }
 
     companion object {
-        private val dispatchExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "wayfinder-widget-open").apply { isDaemon = true }
-        }
-
         private fun runOnMain(block: () -> Unit) {
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 block()
@@ -102,10 +107,11 @@ class CollectionWidgetOpenActivity : Activity() {
                     !MainActivity.isPrivateAppPath(context, itemPath) &&
                     !File(itemPath).exists()
                 ) {
+                    val appCtx = context.applicationContext ?: context
                     runOnMain {
-                        Toast.makeText(context, context.getString(R.string.widget_item_missing_toast), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(appCtx, appCtx.getString(R.string.widget_item_missing_toast), Toast.LENGTH_SHORT).show()
                     }
-                    CollectionWidgetProvider.refreshAll(context)
+                    CollectionWidgetProvider.refreshAll(appCtx)
                 }
                 return false
             }
@@ -136,12 +142,11 @@ class CollectionWidgetOpenActivity : Activity() {
         }
 
         private fun openLocalFileOrFallback(context: Context, collectionId: String, path: String): Boolean {
-            val onMain = Looper.myLooper() == Looper.getMainLooper()
             val viewIntent = runCatching {
                 buildOpenWithSystemIntent(
                     ctx = context,
                     path = path,
-                    allowSyncLookup = !onMain,
+                    allowSyncLookup = false,
                 )?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }.getOrNull()
             if (viewIntent != null) {

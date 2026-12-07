@@ -72,8 +72,20 @@ object CollectionWidgetItemsLoader {
     fun trashRoot(primaryRoot: String = primaryStorageRoot()): String =
         File(primaryRoot, ".Wayfinder-Trash").path
 
-    /** Loads persisted [Marks] from shared settings (fast SharedPreferences read). */
-    fun loadMarks(context: Context): Marks = Marks.parse(Settings(context).marks)
+    @Volatile
+    private var cachedMarksSnapshot: Pair<String?, Marks>? = null
+
+    /** Loads persisted [Marks] from shared settings, serving an in-memory parsed cache when unchanged. */
+    fun loadMarks(context: Context): Marks {
+        val raw = Settings(context).marks
+        val cached = cachedMarksSnapshot
+        if (cached != null && cached.first == raw) {
+            return cached.second
+        }
+        return Marks.parse(raw).also { parsed ->
+            cachedMarksSnapshot = raw to parsed
+        }
+    }
 
     /** True when [rawPath] is a safe local path inside mounted shared storage without symlink traversal or private app dirs. */
     fun isSafeLocalPath(
