@@ -7,6 +7,8 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.core.net.toUri
 import com.droid.wayfinder.IntentGuard
@@ -14,9 +16,13 @@ import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.CollectionWidgets
 import com.droid.wayfinder.data.FsPath
+import com.droid.wayfinder.data.WidgetCollection
 import com.droid.wayfinder.data.WidgetItemAction
 import com.droid.wayfinder.ui.buildOpenWithSystemIntent
 import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
 /**
  * Non-exported trampoline activity invoked by PendingIntent taps on files/folders inside
@@ -32,11 +38,30 @@ class CollectionWidgetOpenActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleIncomingIntent(this, intent)
-        finish()
+        val appCtx = applicationContext ?: this
+        val capturedIntent = intent
+        dispatchExecutor.execute {
+            try {
+                handleIncomingIntent(appCtx, capturedIntent)
+            } finally {
+                runOnUiThread { finish() }
+            }
+        }
     }
 
     companion object {
+        private val dispatchExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "wayfinder-widget-open").apply { isDaemon = true }
+        }
+
+        private fun runOnMain(block: () -> Unit) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                block()
+            } else {
+                Handler(Looper.getMainLooper()).post(block)
+            }
+        }
+
         internal fun handleIncomingIntent(context: Context, intent: Intent?): Boolean {
             if (intent == null || intent.action != CollectionWidgets.ACTION_OPEN_WIDGET_ITEM) return false
             val collectionId = runCatching { intent.getStringExtra(CollectionWidgets.EXTRA_WIDGET_COLLECTION) }.getOrNull()
@@ -45,6 +70,19 @@ class CollectionWidgetOpenActivity : Activity() {
             val mac = runCatching { intent.getStringExtra(CollectionWidgets.EXTRA_WIDGET_MAC) }.getOrNull()
 
             val secret = IntentGuard.token(context)
+            val col = WidgetCollection.fromId(collectionId)
+            val macValid = col != null && !itemPath.isNullOrBlank() && mac != null && mac.length == 64 &&
+                MessageDigest.isEqual(
+                    mac.toByteArray(Charsets.UTF_8),
+                    CollectionWidgets.computeItemMac(secret, col.id, itemPath).toByteArray(Charsets.UTF_8),
+                )
+
+            // When storage permission was revoked, route authenticated local item taps to MainActivity's
+            // storage permission grant flow instead of showing "item is no longer available".
+            if (macValid && !itemPath.isNullOrEmpty() && FsPath.isLocal(itemPath) && !CollectionWidgetItemsLoader.hasStorageAccess()) {
+                return launchPermissionFlowInWayfinder(context)
+            }
+
             val marks = CollectionWidgetItemsLoader.loadMarks(context)
             val trash = CollectionWidgetItemsLoader.trashRoot()
             val action = CollectionWidgets.resolveItemTarget(
@@ -59,18 +97,14 @@ class CollectionWidgetOpenActivity : Activity() {
                 isLocalDirectory = { path -> runCatching { File(path).isDirectory }.getOrDefault(false) },
             )
             if (action == null) {
-                val col = com.droid.wayfinder.data.WidgetCollection.fromId(collectionId)
-                val macValid = col != null && !itemPath.isNullOrBlank() && mac != null &&
-                    java.security.MessageDigest.isEqual(
-                        mac.toByteArray(Charsets.UTF_8),
-                        CollectionWidgets.computeItemMac(secret, col.id, itemPath).toByteArray(Charsets.UTF_8),
-                    )
-                if (macValid && FsPath.isLocalFile(itemPath) &&
+                if (macValid && !itemPath.isNullOrEmpty() && FsPath.isLocalFile(itemPath) &&
                     CollectionWidgets.isEligibleWidgetPath(itemPath, trash) &&
                     !MainActivity.isPrivateAppPath(context, itemPath) &&
                     !File(itemPath).exists()
                 ) {
-                    Toast.makeText(context, context.getString(R.string.widget_item_missing_toast), Toast.LENGTH_SHORT).show()
+                    runOnMain {
+                        Toast.makeText(context, context.getString(R.string.widget_item_missing_toast), Toast.LENGTH_SHORT).show()
+                    }
                     CollectionWidgetProvider.refreshAll(context)
                 }
                 return false
@@ -87,9 +121,28 @@ class CollectionWidgetOpenActivity : Activity() {
             }
         }
 
+        private fun launchPermissionFlowInWayfinder(context: Context): Boolean {
+            val out = Intent(context, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                )
+            }
+            return runCatching {
+                context.startActivity(out)
+                true
+            }.getOrDefault(false)
+        }
+
         private fun openLocalFileOrFallback(context: Context, collectionId: String, path: String): Boolean {
+            val onMain = Looper.myLooper() == Looper.getMainLooper()
             val viewIntent = runCatching {
-                buildOpenWithSystemIntent(context, path)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                buildOpenWithSystemIntent(
+                    ctx = context,
+                    path = path,
+                    allowSyncLookup = !onMain,
+                )?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }.getOrNull()
             if (viewIntent != null) {
                 val opened = runCatching {

@@ -8,6 +8,8 @@ import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.core.net.toUri
 import com.droid.wayfinder.IntentGuard
@@ -19,6 +21,8 @@ import com.droid.wayfinder.data.ShortcutWidgetAction
 import com.droid.wayfinder.data.ShortcutWidgets
 import com.droid.wayfinder.ui.buildOpenWithSystemIntent
 import java.io.File
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
 /**
  * Non-exported trampoline activity invoked by PendingIntent taps on a 1×1 file/folder shortcut widget.
@@ -32,11 +36,30 @@ class ShortcutWidgetOpenActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleIncomingIntent(this, intent)
-        finish()
+        val appCtx = applicationContext ?: this
+        val capturedIntent = intent
+        dispatchExecutor.execute {
+            try {
+                handleIncomingIntent(appCtx, capturedIntent)
+            } finally {
+                runOnUiThread { finish() }
+            }
+        }
     }
 
     companion object {
+        private val dispatchExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "wayfinder-shortcut-widget-open").apply { isDaemon = true }
+        }
+
+        private fun runOnMain(block: () -> Unit) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                block()
+            } else {
+                Handler(Looper.getMainLooper()).post(block)
+            }
+        }
+
         internal fun handleIncomingIntent(context: Context, intent: Intent?): Boolean {
             if (intent == null || intent.action != ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET) return false
             val appWidgetId = runCatching {
@@ -52,6 +75,17 @@ class ShortcutWidgetOpenActivity : Activity() {
             val secret = IntentGuard.token(context)
             val storedConfig = ShortcutWidgetStore(context).load(appWidgetId)
             val trash = CollectionWidgetItemsLoader.trashRoot()
+            val macValid = ShortcutWidgets.verifyWidgetMac(secret, appWidgetId, targetPath, presentedMac)
+
+            // When storage permission was revoked, route authenticated local shortcut taps to Wayfinder's
+            // storage permission grant screen instead of showing "item is no longer available".
+            if (macValid && storedConfig != null && !targetPath.isNullOrBlank() &&
+                FsPath.normalize(storedConfig.path) == FsPath.normalize(targetPath) &&
+                FsPath.isLocal(targetPath) &&
+                !CollectionWidgetItemsLoader.hasStorageAccess()
+            ) {
+                return launchPermissionFlowInWayfinder(context)
+            }
 
             val action = ShortcutWidgets.resolveTarget(
                 secretKey = secret,
@@ -64,7 +98,6 @@ class ShortcutWidgetOpenActivity : Activity() {
                 isLocalDirectory = { path -> runCatching { File(path).isDirectory }.getOrDefault(false) },
             )
             if (action == null) {
-                val macValid = ShortcutWidgets.verifyWidgetMac(secret, appWidgetId, targetPath, presentedMac)
                 if (macValid && storedConfig != null && !targetPath.isNullOrBlank() &&
                     FsPath.normalize(storedConfig.path) == FsPath.normalize(targetPath) &&
                     FsPath.isLocalFile(targetPath) &&
@@ -72,7 +105,9 @@ class ShortcutWidgetOpenActivity : Activity() {
                     !MainActivity.isPrivateAppPath(context, targetPath) &&
                     !File(targetPath).exists()
                 ) {
-                    Toast.makeText(context, context.getString(R.string.widget_item_missing_toast), Toast.LENGTH_SHORT).show()
+                    runOnMain {
+                        Toast.makeText(context, context.getString(R.string.widget_item_missing_toast), Toast.LENGTH_SHORT).show()
+                    }
                     ShortcutWidgetProvider.refreshAll(context)
                 }
                 return false
@@ -89,9 +124,28 @@ class ShortcutWidgetOpenActivity : Activity() {
             }
         }
 
+        private fun launchPermissionFlowInWayfinder(context: Context): Boolean {
+            val out = Intent(context, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                )
+            }
+            return runCatching {
+                context.startActivity(out)
+                true
+            }.getOrDefault(false)
+        }
+
         private fun openLocalFileOrFallback(context: Context, appWidgetId: Int, path: String): Boolean {
+            val onMain = Looper.myLooper() == Looper.getMainLooper()
             val viewIntent = runCatching {
-                buildOpenWithSystemIntent(context, path)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                buildOpenWithSystemIntent(
+                    ctx = context,
+                    path = path,
+                    allowSyncLookup = !onMain,
+                )?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }.getOrNull()
             if (viewIntent != null) {
                 val opened = runCatching {

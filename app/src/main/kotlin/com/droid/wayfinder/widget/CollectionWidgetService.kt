@@ -32,6 +32,7 @@ internal object CollectionWidgetItemViews {
         item: WidgetFileItem,
         viewMode: WidgetViewMode,
         remainingBitmapBudgetBytes: IntArray? = null,
+        allowBitmaps: Boolean = true,
     ): RemoteViews {
         val layoutRes = when (viewMode) {
             WidgetViewMode.Grid -> R.layout.widget_item_grid
@@ -56,7 +57,7 @@ internal object CollectionWidgetItemViews {
         }
         val cornerPx = 10f * density
         val estimatedBytes = thumbW * thumbH * 4
-        val withinBudget = remainingBitmapBudgetBytes == null || remainingBitmapBudgetBytes[0] >= estimatedBytes
+        val withinBudget = allowBitmaps && (remainingBitmapBudgetBytes == null || remainingBitmapBudgetBytes[0] >= estimatedBytes)
 
         val bitmap = if (item.canThumbnail && withinBudget) {
             CollectionWidgetItemsLoader.decodeThumbnail(context, item, thumbW, thumbH, cornerPx)?.also { bmp ->
@@ -96,7 +97,14 @@ internal object CollectionWidgetItemViews {
             putExtra(CollectionWidgets.EXTRA_WIDGET_MAC, mac)
         }
         rv.setOnClickFillInIntent(R.id.widget_item_root, fillIn)
-        rv.setContentDescription(R.id.widget_item_root, item.name)
+        val detail = item.subtitle.takeIf { it.isNotBlank() }
+            ?: CollectionWidgetItemsLoader.localizedLabel(context, item.kind)
+        val a11yDescription = if (detail.isNotBlank() && !detail.equals(item.name, ignoreCase = true)) {
+            "${item.name}, $detail"
+        } else {
+            item.name
+        }
+        rv.setContentDescription(R.id.widget_item_root, a11yDescription)
         return rv
     }
 
@@ -106,11 +114,12 @@ internal object CollectionWidgetItemViews {
         collection: WidgetCollection,
         items: List<WidgetFileItem>,
         viewMode: WidgetViewMode,
+        allowBitmaps: Boolean = true,
     ): RemoteViews.RemoteCollectionItems {
         val builder = RemoteViews.RemoteCollectionItems.Builder()
             .setHasStableIds(true)
             .setViewTypeCount(1)
-        val remainingBitmapBudget = intArrayOf(CollectionWidgets.MAX_COLLECTION_BITMAP_BYTES)
+        val remainingBitmapBudget = intArrayOf(if (allowBitmaps) CollectionWidgets.MAX_COLLECTION_BITMAP_BYTES else 0)
         for (item in items) {
             val itemRv = buildItemRemoteView(
                 context = context,
@@ -118,6 +127,7 @@ internal object CollectionWidgetItemViews {
                 item = item,
                 viewMode = viewMode,
                 remainingBitmapBudgetBytes = remainingBitmapBudget,
+                allowBitmaps = allowBitmaps,
             )
             builder.addItem(CollectionWidgets.stableItemId(item.path), itemRv)
         }

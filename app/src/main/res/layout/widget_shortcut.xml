@@ -7,18 +7,18 @@
     android:clickable="true"
     android:focusable="true"
     android:gravity="center"
-    android:minWidth="48dp"
-    android:minHeight="48dp"
+    android:minWidth="40dp"
+    android:minHeight="40dp"
     android:orientation="vertical"
-    android:padding="4dp">
+    android:padding="2dp">
 
     <FrameLayout
-        android:layout_width="40dp"
-        android:layout_height="40dp">
+        android:layout_width="32dp"
+        android:layout_height="32dp">
 
         <FrameLayout
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
             android:layout_gravity="center"
             android:background="@drawable/widget_thumb_bg">
 
@@ -32,8 +32,8 @@
 
             <ImageView
                 android:id="@+id/widget_shortcut_icon"
-                android:layout_width="22dp"
-                android:layout_height="22dp"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
                 android:layout_gravity="center"
                 android:importantForAccessibility="no"
                 android:scaleType="fitCenter"
@@ -41,8 +41,8 @@
 
             <ImageView
                 android:id="@+id/widget_shortcut_video_badge"
-                android:layout_width="14dp"
-                android:layout_height="14dp"
+                android:layout_width="12dp"
+                android:layout_height="12dp"
                 android:layout_gravity="center"
                 android:importantForAccessibility="no"
                 android:scaleType="fitCenter"
@@ -52,8 +52,8 @@
 
         <ImageView
             android:id="@+id/widget_shortcut_app_badge"
-            android:layout_width="14dp"
-            android:layout_height="14dp"
+            android:layout_width="12dp"
+            android:layout_height="12dp"
             android:layout_gravity="bottom|end"
             android:background="@drawable/widget_shortcut_badge_bg"
             android:importantForAccessibility="no"
@@ -66,15 +66,15 @@
         android:id="@+id/widget_shortcut_label"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="3dp"
+        android:layout_marginTop="2dp"
         android:ellipsize="end"
         android:fontFamily="sans-serif-medium"
         android:gravity="center_horizontal"
         android:includeFontPadding="false"
         android:maxLines="1"
-        android:paddingStart="2dp"
-        android:paddingEnd="2dp"
+        android:paddingStart="1dp"
+        android:paddingEnd="1dp"
         android:text="@string/widget_shortcut_label"
         android:textColor="@color/widget_on_surface"
-        android:textSize="11sp" />
+        android:textSize="10sp" />
 </LinearLayout>

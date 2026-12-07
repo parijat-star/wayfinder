@@ -109,6 +109,7 @@ import com.droid.wayfinder.data.WidgetViewMode
 import com.droid.wayfinder.ui.ActionTooltip
 import com.droid.wayfinder.ui.SharedUi
 import com.droid.wayfinder.ui.VerticalScrollbar
+import com.droid.wayfinder.ui.formatLocalizedNumber
 import com.droid.wayfinder.ui.icuStringResource
 import com.droid.wayfinder.ui.theme.LocalIsDarkTheme
 import com.droid.wayfinder.ui.theme.WayfinderTheme
@@ -148,10 +149,6 @@ class CollectionWidgetConfigureActivity : ComponentActivity() {
         val existing = store.load(appWidgetId)
         val initialConfig = existing ?: WidgetConfig()
         val isReconfiguring = existing != null
-        val quickCounts = CollectionWidgets.itemCountsByCollection(
-            CollectionWidgetItemsLoader.loadMarks(this),
-            trashRoot = CollectionWidgetItemsLoader.trashRoot(),
-        )
 
         setContent {
             val mode by SharedUi.theme.collectAsState()
@@ -168,9 +165,15 @@ class CollectionWidgetConfigureActivity : ComponentActivity() {
                 )
             }
             WayfinderTheme(dark) {
-                var itemCounts by remember { mutableStateOf(quickCounts) }
+                var itemCounts by remember { mutableStateOf<Map<WidgetCollection, Int>>(emptyMap()) }
                 val ctx = LocalContext.current
                 LaunchedEffect(Unit) {
+                    itemCounts = withContext(Dispatchers.IO) {
+                        CollectionWidgets.itemCountsByCollection(
+                            CollectionWidgetItemsLoader.loadMarks(ctx),
+                            trashRoot = CollectionWidgetItemsLoader.trashRoot(),
+                        )
+                    }
                     itemCounts = withContext(Dispatchers.IO) {
                         CollectionWidgetItemsLoader.loadVerifiedCounts(ctx)
                     }
@@ -503,10 +506,12 @@ private fun CollectionOptionCard(
         selected -> cs.primary.copy(alpha = 0.45f)
         else -> Color.Transparent
     }
-    val label = if (collection == WidgetCollection.Starred) {
+    val ctx = LocalContext.current
+    val tag = collection.colorTag
+    val label = if (tag == null) {
         stringResource(R.string.nav_starred)
     } else {
-        collection.defaultLabel
+        CollectionWidgetItemsLoader.localizedLabel(ctx, tag)
     }
     val countLabel = if (count <= 0) {
         stringResource(R.string.widget_configure_empty_count)
@@ -534,7 +539,6 @@ private fun CollectionOptionCard(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val tag = collection.colorTag
         if (tag == null) {
             Icon(
                 imageVector = Icons.Filled.Star,
@@ -641,10 +645,12 @@ private fun WidgetLivePreviewCard(
 ) {
     val cs = MaterialTheme.colorScheme
     val dark = LocalIsDarkTheme.current
-    val title = if (collection == WidgetCollection.Starred) {
+    val ctx = LocalContext.current
+    val tag = collection.colorTag
+    val title = if (tag == null) {
         stringResource(R.string.nav_starred)
     } else {
-        collection.defaultLabel
+        CollectionWidgetItemsLoader.localizedLabel(ctx, tag)
     }
     val toggleTooltip = stringResource(
         if (viewMode == WidgetViewMode.Grid) R.string.widget_switch_to_list else R.string.widget_switch_to_grid,
@@ -680,7 +686,6 @@ private fun WidgetLivePreviewCard(
                     modifier = Modifier.size(24.dp),
                 )
                 Spacer(Modifier.width(8.dp))
-                val tag = collection.colorTag
                 if (tag == null) {
                     Icon(
                         imageVector = Icons.Filled.Star,
@@ -712,7 +717,7 @@ private fun WidgetLivePreviewCard(
                             .padding(horizontal = 8.dp, vertical = 2.dp),
                     ) {
                         Text(
-                            text = itemCount.toString(),
+                            text = formatLocalizedNumber(itemCount.toLong()),
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             color = cs.onSurfaceVariant,
                             maxLines = 1,

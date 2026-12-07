@@ -24,7 +24,7 @@ import androidx.exifinterface.media.ExifInterface
 import com.droid.wayfinder.AppShortcutSync
 import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.R
-import com.droid.wayfinder.data.AppShortcuts
+import com.droid.wayfinder.data.ColorTag
 import com.droid.wayfinder.data.CollectionWidgets
 import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FileKind
@@ -36,7 +36,8 @@ import com.droid.wayfinder.data.WidgetCollection
 import com.droid.wayfinder.data.WidgetFileItem
 import com.droid.wayfinder.ui.BrowserViewModel
 import java.io.File
-import java.security.MessageDigest
+import java.util.Locale
+import java.util.zip.ZipFile
 import kotlin.math.max
 import kotlin.math.min
 
@@ -90,6 +91,7 @@ object CollectionWidgetItemsLoader {
         if (AppShortcutSync.hasSymlinkSegment(matchedRoot, norm)) return false
         val file = File(norm)
         if (!runCatching { file.exists() }.getOrDefault(false)) return false
+        if (!FileInfo.isRegularFileNoFollow(norm) && !FileInfo.isDirectoryNoFollow(norm)) return false
         val canonicalTarget = runCatching { file.canonicalPath }.getOrNull() ?: return false
         val canonicalRoot = runCatching { File(matchedRoot).canonicalPath }.getOrNull() ?: return false
         if (!FsPath.isWithin(canonicalRoot, canonicalTarget)) return false
@@ -97,6 +99,32 @@ object CollectionWidgetItemsLoader {
         val canonicalTrash = runCatching { File(trash).canonicalPath }.getOrDefault(trash)
         if (FsPath.isWithin(canonicalTrash, canonicalTarget)) return false
         return true
+    }
+
+    fun localizedLabel(context: Context, kind: FileKind): String = when (kind) {
+        FileKind.Folder -> context.getString(R.string.kind_folder)
+        FileKind.Image -> context.getString(R.string.kind_image)
+        FileKind.Video -> context.getString(R.string.kind_video)
+        FileKind.Audio -> context.getString(R.string.kind_audio)
+        FileKind.Pdf -> context.getString(R.string.kind_pdf)
+        FileKind.Document -> context.getString(R.string.kind_document)
+        FileKind.Sheet -> context.getString(R.string.kind_sheet)
+        FileKind.Slides -> context.getString(R.string.kind_slides)
+        FileKind.Archive -> context.getString(R.string.kind_archive)
+        FileKind.Code -> context.getString(R.string.kind_code)
+        FileKind.Apk -> context.getString(R.string.kind_apk)
+        FileKind.Text -> context.getString(R.string.kind_text)
+        FileKind.Other -> context.getString(R.string.kind_other)
+    }
+
+    fun localizedLabel(context: Context, tag: ColorTag): String = when (tag) {
+        ColorTag.Urgent -> context.getString(R.string.color_tag_urgent)
+        ColorTag.Review -> context.getString(R.string.color_tag_review)
+        ColorTag.WIP -> context.getString(R.string.color_tag_wip)
+        ColorTag.Approved -> context.getString(R.string.color_tag_approved)
+        ColorTag.Spec -> context.getString(R.string.color_tag_spec)
+        ColorTag.Build -> context.getString(R.string.color_tag_build)
+        ColorTag.Archive -> context.getString(R.string.color_tag_archive)
     }
 
     /**
@@ -115,7 +143,9 @@ object CollectionWidgetItemsLoader {
         if (rawPaths.isEmpty()) return emptyList()
         val hasAccess = hasStorageAccess()
         val internalStorageLabel = context.getString(R.string.nav_internal_storage)
+        val folderLabel = localizedLabel(context, FileKind.Folder)
         val rootLabels = mapOf(FsPath.normalize(primaryRoot) to internalStorageLabel)
+        val dirHints = CollectionWidgetStore(context).loadEntryIsDirHints()
 
         val items = ArrayList<WidgetFileItem>(rawPaths.size.coerceAtMost(CollectionWidgets.MAX_WIDGET_ITEMS))
         for (rawPath in rawPaths) {
@@ -155,33 +185,66 @@ object CollectionWidgetItemsLoader {
                     isApk = !isDir && CollectionWidgets.isApkFileName(cleanName),
                     canThumbnail = !isDir && CollectionWidgets.isDecodableThumbnailName(cleanName, isDir = false),
                 )
-                items += item.copy(subtitle = CollectionWidgets.formatSubtitle(item, parentLabel, sizeLabel))
+                items += item.copy(
+                    subtitle = CollectionWidgets.formatSubtitle(
+                        item = item,
+                        parentLabel = parentLabel,
+                        sizeLabel = sizeLabel,
+                        folderLabel = folderLabel,
+                        kindLabel = localizedLabel(context, kind),
+                    ),
+                )
             } else if (FsPath.isZip(norm)) {
                 val archiveOuter = FsPath.zipSplit(norm)?.first ?: continue
                 if (!hasAccess || !isSafeLocalPath(context, archiveOuter, primaryRoot, allowedRoots)) continue
                 val cleanName = CollectionWidgets.sanitizeDisplayName(FsPath.name(norm)).ifEmpty { FsPath.name(norm) }
                 val inner = FsPath.zipSplit(norm)?.second.orEmpty()
-                val isDir = inner.isEmpty() || !AppShortcuts.looksLikeRegularFileName(cleanName)
+                val zipStat = if (inner.isNotEmpty() && archiveOuter.lowercase(Locale.ROOT).endsWith(".zip")) {
+                    inspectZipInnerEntry(archiveOuter, inner)
+                } else {
+                    null
+                }
+                val isDir = when {
+                    inner.isEmpty() -> true
+                    zipStat != null -> zipStat.first
+                    norm in dirHints -> dirHints.getValue(norm)
+                    else -> CollectionWidgets.inferNonLocalIsDir(cleanName)
+                }
+                val size = if (isDir) 0L else (zipStat?.second ?: 0L).coerceAtLeast(0L)
+                val modified = (zipStat?.third ?: 0L).coerceAtLeast(0L)
                 val kind = if (isDir) FileKind.Folder else FileKind.fromName(cleanName)
                 val parentLabel = FsPath.name(archiveOuter)
+                val sizeLabel = if (isDir || size <= 0L) "" else Formatter.formatShortFileSize(context, size)
                 val item = WidgetFileItem(
                     path = norm,
                     name = cleanName,
                     isDir = isDir,
                     kind = kind,
-                    size = 0L,
-                    modified = 0L,
+                    size = size,
+                    modified = modified,
                     subtitle = "",
                     isRemote = false,
                     isArchive = false,
                     isApk = false,
                     canThumbnail = false,
                 )
-                items += item.copy(subtitle = CollectionWidgets.formatSubtitle(item, parentLabel, ""))
+                items += item.copy(
+                    subtitle = CollectionWidgets.formatSubtitle(
+                        item = item,
+                        parentLabel = parentLabel,
+                        sizeLabel = sizeLabel,
+                        folderLabel = folderLabel,
+                        kindLabel = localizedLabel(context, kind),
+                    ),
+                )
             } else if (FsPath.isRemote(norm)) {
                 val cleanName = CollectionWidgets.sanitizeDisplayName(FsPath.name(norm)).ifEmpty { FsPath.name(norm) }
                 val rel = RemoteUri.relOf(norm)
-                val isDir = rel.isEmpty() || !AppShortcuts.looksLikeRegularFileName(cleanName)
+                val isDir = when {
+                    rel.isEmpty() -> true
+                    norm in dirHints -> dirHints.getValue(norm)
+                    else -> CollectionWidgets.inferNonLocalIsDir(cleanName)
+                }
                 val kind = if (isDir) FileKind.Folder else FileKind.fromName(cleanName)
                 val providerLabel = remoteProviderLabel(context, norm, rootLabels)
                 val cachedThumb = if (!isDir && CollectionWidgets.isDecodableThumbnailName(cleanName, isDir = false)) {
@@ -202,11 +265,43 @@ object CollectionWidgetItemsLoader {
                     isApk = !isDir && CollectionWidgets.isApkFileName(cleanName),
                     canThumbnail = cachedThumb != null,
                 )
-                items += item.copy(subtitle = CollectionWidgets.formatSubtitle(item, providerLabel, ""))
+                items += item.copy(
+                    subtitle = CollectionWidgets.formatSubtitle(
+                        item = item,
+                        parentLabel = providerLabel,
+                        sizeLabel = "",
+                        folderLabel = folderLabel,
+                        kindLabel = localizedLabel(context, kind),
+                    ),
+                )
             }
         }
         return CollectionWidgets.sortItems(items).take(CollectionWidgets.MAX_WIDGET_ITEMS)
     }
+
+    /** Reads `(isDir, size, modifiedMs)` from a local `.zip` central directory without extracting entries. */
+    private fun inspectZipInnerEntry(archivePath: String, innerPath: String): Triple<Boolean, Long, Long>? =
+        runCatching {
+            ZipFile(archivePath).use { zf ->
+                val clean = innerPath.trim('/')
+                val direct = zf.getEntry(clean)
+                if (direct != null) {
+                    return@use Triple(direct.isDirectory, direct.size.coerceAtLeast(0L), direct.time.coerceAtLeast(0L))
+                }
+                val slashEntry = zf.getEntry("$clean/")
+                if (slashEntry != null) {
+                    return@use Triple(true, 0L, slashEntry.time.coerceAtLeast(0L))
+                }
+                val prefix = "$clean/"
+                val entries = zf.entries()
+                while (entries.hasMoreElements()) {
+                    if (entries.nextElement().name.startsWith(prefix)) {
+                        return@use Triple(true, 0L, 0L)
+                    }
+                }
+                null
+            }
+        }.getOrNull()
 
     /** Counts verified items for every collection off the main thread (used by widget config UI). */
     fun loadVerifiedCounts(
@@ -255,33 +350,36 @@ object CollectionWidgetItemsLoader {
             return File(item.path).takeIf { runCatching { it.isFile && it.length() > 0L }.getOrDefault(false) }
         }
         if (item.isRemote) {
-            return findCachedRemoteThumbFile(context, item.path)
+            return findCachedRemoteThumbFile(context, item.path, item.size, item.modified)
         }
         return null
     }
 
-    /** Looks up a thumbnail already cached on disk by Wayfinder's [BrowserViewModel] (never performs network I/O). */
-    private fun findCachedRemoteThumbFile(context: Context, remotePath: String): File? {
+    /**
+     * Looks up a thumbnail already cached on disk by Wayfinder's [BrowserViewModel] (never performs network I/O).
+     * Uses the shared 32-hex-char SHA-256 key (`BrowserViewModel.thumbCacheKey`), checking both the exact
+     * `"$remotePath|$size|$modified"` key and the path-level alias `"$remotePath"`.
+     */
+    internal fun findCachedRemoteThumbFile(
+        context: Context,
+        remotePath: String,
+        size: Long = 0L,
+        modified: Long = 0L,
+    ): File? {
         val thumbsDir = File(context.cacheDir, BrowserViewModel.THUMBS_DIR)
         if (!thumbsDir.isDirectory) return null
-        val zeroKey = sha256Hex("$remotePath|0|0")
-        val ext = FsPath.name(remotePath).substringAfterLast('.', "").lowercase().filter { it.isLetterOrDigit() }.take(8)
-        if (ext.isNotEmpty()) {
-            val direct = File(thumbsDir, "$zeroKey.$ext")
-            if (direct.isFile && direct.length() > 0L) return direct
+        val ext = FsPath.name(remotePath).substringAfterLast('.', "").lowercase(Locale.ROOT)
+            .filter { it.isLetterOrDigit() }.take(8).ifEmpty { "bin" }
+        val candidates = listOf(
+            BrowserViewModel.thumbCacheKey("$remotePath|$size|$modified"),
+            BrowserViewModel.thumbCacheKey("$remotePath|0|0"),
+            BrowserViewModel.thumbCacheKey(remotePath),
+        ).distinct()
+        for (key in candidates) {
+            val candidate = File(thumbsDir, "$key.$ext")
+            if (candidate.isFile && candidate.length() > 0L) return candidate
         }
         return null
-    }
-
-    private fun sha256Hex(s: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8))
-        return buildString(digest.size * 2) {
-            for (b in digest) {
-                val v = b.toInt() and 0xFF
-                append("0123456789abcdef"[v ushr 4])
-                append("0123456789abcdef"[v and 0x0F])
-            }
-        }
     }
 
     private fun decodeImageBitmap(file: File, reqWidth: Int, reqHeight: Int): Bitmap? = runCatching {

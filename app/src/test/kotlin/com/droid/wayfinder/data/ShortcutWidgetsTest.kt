@@ -114,5 +114,14 @@ class ShortcutWidgetsTest {
         )
         assertNull(resolve(path = "$trash/1/deleted.pdf", isDir = false))
         assertNull(resolve(path = "/data/data/com.droid.wayfinder/shared_prefs/secret.xml", isDir = false))
+
+        // Archive-inner paths validate outer local archive safety via isSafeLocalPath.
+        val unsafeZipInner = "/data/data/com.droid.wayfinder/files/secret.zip!/doc.pdf"
+        val safeZipInner = "/storage/emulated/0/Download/archive.zip!/doc.pdf"
+        assertNull(resolve(path = unsafeZipInner, isDir = false))
+        assertEquals(
+            ShortcutWidgetAction.OpenInWayfinder(safeZipInner, openFile = true),
+            resolve(path = safeZipInner, isDir = false),
+        )
     }
 }

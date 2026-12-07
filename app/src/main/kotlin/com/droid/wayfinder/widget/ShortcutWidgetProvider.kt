@@ -11,8 +11,10 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.os.TransactionTooLargeException
 import android.view.View
 import android.widget.RemoteViews
+import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import com.droid.wayfinder.IntentGuard
 import com.droid.wayfinder.R
@@ -25,6 +27,7 @@ import com.droid.wayfinder.data.WidgetFileItem
 import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Home-screen 1×1 AppWidgetProvider that pins a direct shortcut to any user-chosen file or folder.
@@ -90,14 +93,22 @@ class ShortcutWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
-        private val defaultExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
+        private val defaultBroadcastExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "wayfinder-shortcut-widget-updater").apply { isDaemon = true }
         }
+
+        private val defaultRefreshExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "wayfinder-shortcut-widget-refresher").apply { isDaemon = true }
+        }
+
+        private val refreshPending = AtomicBoolean(false)
 
         @Volatile
         internal var updateExecutorOverride: Executor? = null
 
-        private fun activeExecutor(): Executor = updateExecutorOverride ?: defaultExecutor
+        private fun activeExecutor(): Executor = updateExecutorOverride ?: defaultBroadcastExecutor
+
+        private fun activeRefreshExecutor(): Executor = updateExecutorOverride ?: defaultRefreshExecutor
 
         /** Enqueues a single 1×1 shortcut widget update on the serialized off-main-thread updater. */
         fun enqueueUpdate(context: Context, appWidgetId: Int, options: Bundle? = null) {
@@ -125,67 +136,104 @@ class ShortcutWidgetProvider : AppWidgetProvider() {
             val opts = options ?: runCatching { appWidgetManager.getAppWidgetOptions(appWidgetId) }.getOrNull()
             val heightDp = opts?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 64)?.takeIf { it > 0 } ?: 64
 
-            val views = if (config == null) {
-                buildUnconfiguredRemoteViews(appCtx, appWidgetId)
-            } else {
-                val hasAccess = CollectionWidgetItemsLoader.hasStorageAccess()
-                val normPath = FsPath.normalize(config.path)
-                val isLocal = FsPath.isLocalFile(normPath)
-                val safeExists = isLocal && hasAccess && CollectionWidgetItemsLoader.isSafeLocalPath(appCtx, normPath)
-                val actualIsDir = if (safeExists) {
-                    runCatching { File(normPath).isDirectory }.getOrDefault(config.isDir)
-                } else {
-                    config.isDir
+            if (config == null) {
+                runCatching {
+                    appWidgetManager.updateAppWidget(appWidgetId, buildUnconfiguredRemoteViews(appCtx, appWidgetId))
                 }
-                val fileName = FsPath.name(normPath)
-                val fileKind = if (actualIsDir) FileKind.Folder else FileKind.fromName(fileName)
-                val thumbnail = if (safeExists && !actualIsDir && CollectionWidgets.isDecodableThumbnailName(fileName, isDir = false)) {
-                    val density = appCtx.resources.displayMetrics.density.coerceAtLeast(1f)
-                    val thumbPx = (48f * density).toInt().coerceIn(64, 128)
-                    val cornerPx = 8f * density
-                    val item = WidgetFileItem(
-                        path = normPath,
-                        name = fileName,
-                        isDir = false,
-                        kind = fileKind,
-                        size = 0L,
-                        modified = 0L,
-                        subtitle = "",
-                        isRemote = false,
-                        isArchive = false,
-                        isApk = false,
-                        canThumbnail = true,
-                    )
-                    CollectionWidgetItemsLoader.decodeThumbnail(appCtx, item, thumbPx, thumbPx, cornerPx)
-                } else {
-                    null
-                }
-                buildRemoteViews(
-                    context = appCtx,
-                    appWidgetId = appWidgetId,
-                    config = config.copy(isDir = actualIsDir),
-                    thumbnail = thumbnail,
-                    fileKind = fileKind,
-                    heightDp = heightDp,
-                )
+                return
             }
 
-            runCatching {
+            val hasAccess = CollectionWidgetItemsLoader.hasStorageAccess()
+            val normPath = FsPath.normalize(config.path)
+            val isLocal = FsPath.isLocalFile(normPath)
+            val archiveOuter = FsPath.zipSplit(normPath)?.first
+            val safeExists = when {
+                isLocal -> hasAccess && CollectionWidgetItemsLoader.isSafeLocalPath(appCtx, normPath)
+                archiveOuter != null -> hasAccess && CollectionWidgetItemsLoader.isSafeLocalPath(appCtx, archiveOuter)
+                else -> true
+            }
+            val isAvailable = when {
+                !hasAccess && (isLocal || archiveOuter != null) -> true
+                else -> safeExists
+            }
+            val actualIsDir = if (isLocal && safeExists) {
+                runCatching { File(normPath).isDirectory }.getOrDefault(config.isDir)
+            } else {
+                config.isDir
+            }
+            val fileName = FsPath.name(normPath)
+            val fileKind = if (actualIsDir) FileKind.Folder else FileKind.fromName(fileName)
+            val thumbnail = if (isLocal && safeExists && !actualIsDir && CollectionWidgets.isDecodableThumbnailName(fileName, isDir = false)) {
+                val density = appCtx.resources.displayMetrics.density.coerceAtLeast(1f)
+                val thumbPx = (48f * density).toInt().coerceIn(64, 128)
+                val cornerPx = 8f * density
+                val item = WidgetFileItem(
+                    path = normPath,
+                    name = fileName,
+                    isDir = false,
+                    kind = fileKind,
+                    size = 0L,
+                    modified = 0L,
+                    subtitle = "",
+                    isRemote = false,
+                    isArchive = false,
+                    isApk = false,
+                    canThumbnail = true,
+                )
+                CollectionWidgetItemsLoader.decodeThumbnail(appCtx, item, thumbPx, thumbPx, cornerPx)
+            } else {
+                null
+            }
+            val resolvedConfig = config.copy(isDir = actualIsDir)
+            val views = buildRemoteViews(
+                context = appCtx,
+                appWidgetId = appWidgetId,
+                config = resolvedConfig,
+                thumbnail = thumbnail,
+                fileKind = fileKind,
+                heightDp = heightDp,
+                isAvailable = isAvailable,
+            )
+
+            try {
                 appWidgetManager.updateAppWidget(appWidgetId, views)
+            } catch (t: Throwable) {
+                if (generateSequence(t) { it.cause }.any { it is TransactionTooLargeException } && thumbnail != null) {
+                    val fallbackViews = buildRemoteViews(
+                        context = appCtx,
+                        appWidgetId = appWidgetId,
+                        config = resolvedConfig,
+                        thumbnail = null,
+                        fileKind = fileKind,
+                        heightDp = heightDp,
+                        isAvailable = isAvailable,
+                    )
+                    runCatching { appWidgetManager.updateAppWidget(appWidgetId, fallbackViews) }
+                }
             }
         }
 
-        /** Refreshes all placed Wayfinder 1×1 file/folder shortcut widgets off the main thread. */
+        /**
+         * Refreshes all placed Wayfinder 1×1 file/folder shortcut widgets off the main thread,
+         * coalescing duplicate refresh bursts onto a dedicated worker.
+         */
         fun refreshAll(context: Context) {
             val appCtx = context.applicationContext ?: context
-            activeExecutor().execute {
-                runCatching {
-                    val mgr = AppWidgetManager.getInstance(appCtx) ?: return@runCatching
-                    val ids = mgr.getAppWidgetIds(ComponentName(appCtx, ShortcutWidgetProvider::class.java))
-                    if (ids.isEmpty()) return@runCatching
-                    for (id in ids) {
-                        updateWidget(appCtx, mgr, id)
-                    }
+            if (!refreshPending.compareAndSet(false, true)) return
+            activeRefreshExecutor().execute {
+                try {
+                    do {
+                        refreshPending.set(false)
+                        runCatching {
+                            val mgr = AppWidgetManager.getInstance(appCtx) ?: return@runCatching
+                            val ids = mgr.getAppWidgetIds(ComponentName(appCtx, ShortcutWidgetProvider::class.java))
+                            for (id in ids) {
+                                updateWidget(appCtx, mgr, id)
+                            }
+                        }
+                    } while (refreshPending.compareAndSet(true, false))
+                } finally {
+                    refreshPending.set(false)
                 }
             }
         }
@@ -198,13 +246,21 @@ class ShortcutWidgetProvider : AppWidgetProvider() {
             thumbnail: Bitmap? = null,
             fileKind: FileKind = if (config.isDir) FileKind.Folder else FileKind.fromName(FsPath.name(config.path)),
             heightDp: Int = 64,
+            isAvailable: Boolean = true,
         ): RemoteViews {
             val rv = RemoteViews(context.packageName, R.layout.widget_shortcut)
             val displayLabel = config.resolvedLabel()
             rv.setTextViewText(R.id.widget_shortcut_label, displayLabel)
             rv.setInt(R.id.widget_shortcut_label, "setMaxLines", if (heightDp >= 96) 2 else 1)
+            rv.setTextColor(
+                R.id.widget_shortcut_label,
+                ContextCompat.getColor(
+                    context,
+                    if (isAvailable) R.color.widget_on_surface else R.color.widget_on_surface_variant,
+                ),
+            )
 
-            if (thumbnail != null) {
+            if (thumbnail != null && isAvailable) {
                 rv.setImageViewBitmap(R.id.widget_shortcut_thumb, thumbnail)
                 rv.setViewVisibility(R.id.widget_shortcut_thumb, View.VISIBLE)
                 rv.setViewVisibility(R.id.widget_shortcut_icon, View.GONE)
@@ -222,12 +278,13 @@ class ShortcutWidgetProvider : AppWidgetProvider() {
                     "setColorFilter",
                     CollectionWidgetItemsLoader.tintColorFor(context, fileKind),
                 )
+                rv.setInt(R.id.widget_shortcut_icon, "setImageAlpha", if (isAvailable) 255 else 110)
             }
 
-            val contentDesc = if (config.isDir) {
-                context.getString(R.string.widget_shortcut_open_folder_desc, displayLabel)
-            } else {
-                context.getString(R.string.widget_shortcut_open_file_desc, displayLabel)
+            val contentDesc = when {
+                !isAvailable -> context.getString(R.string.widget_shortcut_unavailable_desc, displayLabel)
+                config.isDir -> context.getString(R.string.widget_shortcut_open_folder_desc, displayLabel)
+                else -> context.getString(R.string.widget_shortcut_open_file_desc, displayLabel)
             }
             rv.setContentDescription(R.id.widget_shortcut_root, contentDesc)
             rv.setOnClickPendingIntent(

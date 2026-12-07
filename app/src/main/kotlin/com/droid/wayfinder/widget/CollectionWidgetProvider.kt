@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.TransactionTooLargeException
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
@@ -23,8 +24,10 @@ import com.droid.wayfinder.data.WidgetCollection
 import com.droid.wayfinder.data.WidgetConfig
 import com.droid.wayfinder.data.WidgetFileItem
 import com.droid.wayfinder.data.WidgetViewMode
+import com.droid.wayfinder.ui.formatLocalizedNumber
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Home-screen AppWidgetProvider for Wayfinder's configurable Starred & Color-Tag collections.
@@ -135,21 +138,34 @@ class CollectionWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
-        private val defaultExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
+        private val defaultBroadcastExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "wayfinder-widget-updater").apply { isDaemon = true }
         }
+
+        private val defaultRefreshExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "wayfinder-widget-refresher").apply { isDaemon = true }
+        }
+
+        private val refreshPending = AtomicBoolean(false)
 
         @Volatile
         internal var updateExecutorOverride: Executor? = null
 
-        private fun activeExecutor(): Executor = updateExecutorOverride ?: defaultExecutor
+        private fun activeExecutor(): Executor = updateExecutorOverride ?: defaultBroadcastExecutor
 
-        fun collectionDisplayName(context: Context, collection: WidgetCollection): String =
-            if (collection == WidgetCollection.Starred) {
+        private fun activeRefreshExecutor(): Executor = updateExecutorOverride ?: defaultRefreshExecutor
+
+        internal fun isTransactionTooLarge(t: Throwable): Boolean =
+            generateSequence(t) { it.cause }.any { it is TransactionTooLargeException }
+
+        fun collectionDisplayName(context: Context, collection: WidgetCollection): String {
+            val tag = collection.colorTag
+            return if (tag == null) {
                 context.getString(R.string.nav_starred)
             } else {
-                collection.defaultLabel
+                CollectionWidgetItemsLoader.localizedLabel(context, tag)
             }
+        }
 
         /** Enqueues a single widget update onto the serialized off-main-thread widget updater. */
         fun enqueueUpdate(context: Context, appWidgetId: Int, options: Bundle? = null) {
@@ -191,33 +207,65 @@ class CollectionWidgetProvider : AppWidgetProvider() {
                 itemCount = items.size,
                 widthDp = widthDp,
                 hasStorageAccess = hasAccess,
+                allowBitmaps = true,
             )
-            runCatching {
+            val updated = try {
                 appWidgetManager.updateAppWidget(appWidgetId, views)
-                // Android 12+ (API 31+) binds inline RemoteCollectionItems atomically inside updateAppWidget;
-                // only API 30 relies on the legacy RemoteViewsService notify callback.
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                    val activeCollectionViewId = when (config.viewMode) {
-                        WidgetViewMode.Grid -> R.id.widget_grid_view
-                        WidgetViewMode.List -> R.id.widget_list_view
-                    }
+                true
+            } catch (t: Throwable) {
+                if (isTransactionTooLarge(t)) {
+                    val fallbackViews = buildRemoteViews(
+                        context = appCtx,
+                        appWidgetId = appWidgetId,
+                        config = config,
+                        items = items,
+                        itemCount = items.size,
+                        widthDp = widthDp,
+                        hasStorageAccess = hasAccess,
+                        allowBitmaps = false,
+                    )
+                    runCatching {
+                        appWidgetManager.updateAppWidget(appWidgetId, fallbackViews)
+                        true
+                    }.getOrDefault(false)
+                } else {
+                    false
+                }
+            }
+            if (updated && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                val activeCollectionViewId = when (config.viewMode) {
+                    WidgetViewMode.Grid -> R.id.widget_grid_view
+                    WidgetViewMode.List -> R.id.widget_list_view
+                }
+                runCatching {
                     @Suppress("DEPRECATION")
                     appWidgetManager.notifyAppWidgetViewDataChanged(appWidgetId, activeCollectionViewId)
                 }
             }
         }
 
-        /** Refreshes all placed Wayfinder collection widgets on the serialized background updater. */
+        /**
+         * Refreshes all placed Wayfinder collection widgets on a dedicated background worker,
+         * coalescing back-to-back refresh bursts so app mutations never queue behind or starve
+         * `BroadcastReceiver.goAsync()` callbacks.
+         */
         fun refreshAll(context: Context) {
             val appCtx = context.applicationContext ?: context
-            activeExecutor().execute {
-                runCatching {
-                    val mgr = AppWidgetManager.getInstance(appCtx) ?: return@runCatching
-                    val ids = mgr.getAppWidgetIds(ComponentName(appCtx, CollectionWidgetProvider::class.java))
-                    if (ids.isEmpty()) return@runCatching
-                    for (id in ids) {
-                        updateWidget(appCtx, mgr, id)
-                    }
+            if (!refreshPending.compareAndSet(false, true)) return
+            activeRefreshExecutor().execute {
+                try {
+                    do {
+                        refreshPending.set(false)
+                        runCatching {
+                            val mgr = AppWidgetManager.getInstance(appCtx) ?: return@runCatching
+                            val ids = mgr.getAppWidgetIds(ComponentName(appCtx, CollectionWidgetProvider::class.java))
+                            for (id in ids) {
+                                updateWidget(appCtx, mgr, id)
+                            }
+                        }
+                    } while (refreshPending.compareAndSet(true, false))
+                } finally {
+                    refreshPending.set(false)
                 }
             }
         }
@@ -231,6 +279,7 @@ class CollectionWidgetProvider : AppWidgetProvider() {
             itemCount: Int = items.size,
             widthDp: Int = 320,
             hasStorageAccess: Boolean = true,
+            allowBitmaps: Boolean = true,
         ): RemoteViews {
             val rv = RemoteViews(context.packageName, R.layout.widget_collection)
             val title = collectionDisplayName(context, config.collection)
@@ -258,7 +307,7 @@ class CollectionWidgetProvider : AppWidgetProvider() {
 
             val effectiveCount = maxOf(itemCount, items.size)
             if (effectiveCount > 0 && widthDp >= 200) {
-                rv.setTextViewText(R.id.widget_collection_count, effectiveCount.toString())
+                rv.setTextViewText(R.id.widget_collection_count, formatLocalizedNumber(effectiveCount.toLong()))
                 rv.setViewVisibility(R.id.widget_collection_count, View.VISIBLE)
             } else {
                 rv.setViewVisibility(R.id.widget_collection_count, View.GONE)
@@ -312,6 +361,7 @@ class CollectionWidgetProvider : AppWidgetProvider() {
                         collection = config.collection,
                         items = items,
                         viewMode = WidgetViewMode.Grid,
+                        allowBitmaps = allowBitmaps,
                     )
                     rv.setRemoteAdapter(R.id.widget_grid_view, gridItems)
                     rv.setRemoteAdapter(R.id.widget_list_view, emptyItems)
@@ -321,6 +371,7 @@ class CollectionWidgetProvider : AppWidgetProvider() {
                         collection = config.collection,
                         items = items,
                         viewMode = WidgetViewMode.List,
+                        allowBitmaps = allowBitmaps,
                     )
                     rv.setRemoteAdapter(R.id.widget_list_view, listItems)
                     rv.setRemoteAdapter(R.id.widget_grid_view, emptyItems)

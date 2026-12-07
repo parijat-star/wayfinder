@@ -247,4 +247,47 @@ class CollectionWidgetsTest {
         assertFalse(CollectionWidgets.isEligibleWidgetPath("starred://", null))
         assertTrue(CollectionWidgets.isEligibleWidgetPath("/storage/emulated/0/Documents/a.pdf", "/storage/emulated/0/.Wayfinder-Trash"))
     }
+
+    @Test
+    fun resolveItemTargetChecksOuterZipLocalSafetyAndBitmapBudgetAndExtensionlessNames() {
+        assertEquals(512 * 1024, CollectionWidgets.MAX_COLLECTION_BITMAP_BYTES)
+        assertFalse(CollectionWidgets.inferNonLocalIsDir("README"))
+        assertFalse(CollectionWidgets.inferNonLocalIsDir("Makefile"))
+        assertFalse(CollectionWidgets.inferNonLocalIsDir("Dockerfile"))
+        assertTrue(CollectionWidgets.inferNonLocalIsDir("Projects"))
+
+        val secret = "test-secret-key-0123456789abcdef"
+        val unsafeZipInner = "/data/data/com.droid.wayfinder/files/secret.zip!/notes.txt"
+        val safeZipInner = "/storage/emulated/0/Download/bundle.zip!/notes.txt"
+        val marks = Marks(starred = setOf(unsafeZipInner, safeZipInner))
+        val trash = "/storage/emulated/0/.Wayfinder-Trash"
+
+        assertNull(
+            CollectionWidgets.resolveItemTarget(
+                secretKey = secret,
+                collectionId = WidgetCollection.Starred.id,
+                itemPath = unsafeZipInner,
+                presentedMac = CollectionWidgets.computeItemMac(secret, WidgetCollection.Starred.id, unsafeZipInner),
+                marks = marks,
+                trashRoot = trash,
+                isDirHint = false,
+                isSafeLocalPath = { !it.contains("/data/data/") },
+                isLocalDirectory = { false },
+            ),
+        )
+        assertEquals(
+            WidgetItemAction.OpenInWayfinder(safeZipInner, openFile = true),
+            CollectionWidgets.resolveItemTarget(
+                secretKey = secret,
+                collectionId = WidgetCollection.Starred.id,
+                itemPath = safeZipInner,
+                presentedMac = CollectionWidgets.computeItemMac(secret, WidgetCollection.Starred.id, safeZipInner),
+                marks = marks,
+                trashRoot = trash,
+                isDirHint = false,
+                isSafeLocalPath = { !it.contains("/data/data/") },
+                isLocalDirectory = { false },
+            ),
+        )
+    }
 }

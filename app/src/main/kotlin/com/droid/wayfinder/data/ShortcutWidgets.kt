@@ -165,6 +165,10 @@ object ShortcutWidgets {
             }
             return ShortcutWidgetAction.OpenLocalFile(norm)
         }
+        if (FsPath.isZip(norm)) {
+            val archiveOuter = FsPath.zipSplit(norm)?.first ?: return null
+            if (!isSafeLocalPath(archiveOuter)) return null
+        }
 
         val treatAsDir = storedConfig.isDir ||
             (FsPath.isRemote(norm) && RemoteUri.relOf(norm).isEmpty()) ||

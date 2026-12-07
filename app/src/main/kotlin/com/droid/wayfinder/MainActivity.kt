@@ -740,6 +740,13 @@ class MainActivity : ComponentActivity() {
                         launchShortcutInSeparateWindow(this, item.path, openWidgetFile = item.openFile)
                     }
                 }
+                com.droid.wayfinder.data.ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET -> {
+                    val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                    val item = clean?.let { runCatching { resolveIncomingShortcutWidget(this, it) }.getOrNull() }
+                    if (item != null) {
+                        launchShortcutInSeparateWindow(this, item.path, openWidgetFile = item.openFile)
+                    }
+                }
             }
             return
         }

@@ -143,6 +143,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         internal const val REMOTE_THUMB_VIDEO_PREFIX_BYTES = 16L * 1024 * 1024
         internal const val EPHEMERAL_TOAST_DURATION_MS = 1_500L
         private val ADDRESS_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
+
+        internal fun thumbCacheKey(raw: String): String {
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+            return digest.take(16).joinToString("") { "%02x".format(it) }
+        }
     }
 
     private val settings = Settings(app)
@@ -236,6 +241,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private var oneDriveAuthJob: Job? = null
     private var dropboxAuthJob: Job? = null
     private var shortcutSyncJob: Job? = null
+    private val shortcutSyncMutex = kotlinx.coroutines.sync.Mutex()
+    private val shortcutSyncGen = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var lastPublishedShortcuts: Pair<java.util.Locale, List<com.droid.wayfinder.data.AppShortcutSpec>>? = null
     private var directoryIndexJob: Job? = null
     private val directoryIndexGen = java.util.concurrent.atomic.AtomicLong(0L)
@@ -316,7 +323,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 }
             }
         } else null
-        val start = startFile?.first ?: startNorm?.let { p -> archiveTarget(p) ?: p }
+        val start = when {
+            startFile != null -> startFile.first
+            claimedTransfer == null && openStartAsWidgetFile && startNorm != null && !FsPath.isVirtual(startNorm) ->
+                archiveTarget(startNorm)
+            else -> startNorm?.let { p -> archiveTarget(p) ?: p }
+        }
         val startShowsHidden = if (claimedTransfer != null) {
             hasHiddenSegment(claimedTransfer.path) || claimedTransfer.selection.any { hasHiddenSegment(it) }
         } else {
@@ -342,7 +354,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val initialActiveIdx = when {
             claimedTransfer != null || secondaryWindow || picker != null -> 0
             start != null && openStartInNewTab -> tabs.lastIndex
-            startPath != null -> 0
+            start != null -> 0
             else -> settings.activeTab
         }.coerceIn(0, tabs.lastIndex)
         val initialDrive = GoogleDriveManager.discoverAccounts(app, safMounts)
@@ -2395,10 +2407,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
     }
 
-    private fun cacheKeyFor(path: String): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(path.toByteArray(Charsets.UTF_8))
-        return digest.take(16).joinToString("") { "%02x".format(it) }
-    }
+    private fun cacheKeyFor(path: String): String = thumbCacheKey(path)
 
     // ---------------------------------------------------------------- thumbnails for network / cloud files
 
@@ -2433,10 +2442,17 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             val ext = e.extension.lowercase().filter { it.isLetterOrDigit() }.take(8).ifEmpty { "bin" }
             val dir = File(app.cacheDir, THUMBS_DIR)
             val target = File(dir, "${cacheKeyFor("${e.path}|${e.size}|${e.modified}")}.$ext")
-            if (target.length() > 0) return@withContext target
+            val pathAlias = File(dir, "${cacheKeyFor(e.path)}.$ext")
+            fun ensureWidgetAlias(src: File): File {
+                if (src.length() > 0 && (!pathAlias.isFile || pathAlias.lastModified() < src.lastModified() || pathAlias.length() == 0L)) {
+                    runCatching { src.copyTo(pathAlias, overwrite = true) }
+                }
+                return src
+            }
+            if (target.length() > 0) return@withContext ensureWidgetAlias(target)
             val lock = thumbLocks.getOrPut(target.name) { kotlinx.coroutines.sync.Mutex() }
             lock.withLock {
-                if (target.length() > 0) return@withLock target
+                if (target.length() > 0) return@withLock ensureWidgetAlias(target)
                 thumbSlots.withPermit {
                     runCatching {
                         dir.mkdirs()
@@ -2464,7 +2480,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                                     }
                                 }
                             }
-                            if (tmp.length() > 0 && tmp.renameTo(target)) target else null
+                            if (tmp.length() > 0 && tmp.renameTo(target)) ensureWidgetAlias(target) else null
                         } finally {
                             tmp.delete()
                         }
@@ -3042,22 +3058,52 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         listOf(tab.path).filter { !FsPath.isVirtual(it) && !trash.isInTrash(it) }
     }
 
+    private fun recordWidgetEntryDirHints(paths: List<String>) {
+        if (paths.isEmpty()) return
+        val snapshot = _state.value
+        val known = HashMap<String, Boolean>()
+        (snapshot.tabs + listOfNotNull(snapshot.secondary)).forEach { t ->
+            t.entries.forEach { e -> known[FsPath.normalize(e.path)] = e.isDir }
+            t.searchResults?.forEach { e -> known[FsPath.normalize(e.path)] = e.isDir }
+        }
+        snapshot.tree.children.values.flatten().forEach { e -> known[FsPath.normalize(e.path)] = e.isDir }
+        val hints = HashMap<String, Boolean>()
+        for (raw in paths) {
+            val norm = FsPath.normalize(raw)
+            val isDir = known[norm] ?: when {
+                norm == FsPath.normalize(snapshot.active.path) && !FsPath.isVirtual(norm) -> true
+                FsPath.isLocalFile(norm) -> File(norm).let { if (it.exists()) it.isDirectory else null }
+                else -> null
+            }
+            if (isDir != null) hints[norm] = isDir
+        }
+        if (hints.isNotEmpty()) {
+            com.droid.wayfinder.widget.CollectionWidgetStore(app).recordEntryIsDirHints(hints)
+        }
+    }
+
     /** Stars (or unstars, if all are starred) the selection — the current folder when nothing is selected. */
     fun toggleStar(paths: List<String> = markTargets()) {
         val valid = paths.filter { !FsPath.isVirtual(it) && !trash.isInTrash(it) }
         if (valid.isEmpty()) return
         val starring = !valid.all { _state.value.marks.isStarred(it) }
+        recordWidgetEntryDirHints(valid)
         SharedUi.updateMarks { it.toggleStar(valid) }
         toast(if (starring) str(com.droid.wayfinder.R.string.toast_added_to_starred) else str(com.droid.wayfinder.R.string.toast_removed_from_starred))
     }
 
     fun toggleTag(tag: ColorTag, paths: List<String> = markTargets()) {
         val valid = paths.filter { !FsPath.isVirtual(it) && !trash.isInTrash(it) }
-        if (valid.isNotEmpty()) SharedUi.updateMarks { it.toggleTag(valid, tag) }
+        if (valid.isNotEmpty()) {
+            recordWidgetEntryDirHints(valid)
+            SharedUi.updateMarks { it.toggleTag(valid, tag) }
+        }
     }
 
     private fun remapMarks(pairs: List<Pair<String, String>>) {
         if (pairs.isEmpty()) return
+        com.droid.wayfinder.widget.CollectionWidgetStore(app).remapEntryIsDirHints(pairs)
+        val remappedShortcuts = com.droid.wayfinder.widget.ShortcutWidgetStore(app).remapPaths(pairs)
         SharedUi.updateMarks { m -> pairs.fold(m) { acc, (a, b) -> acc.renamed(a, b) } }
         _state.update { s ->
             val rootsNow = allKnownRootPaths(s)
@@ -3078,9 +3124,15 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             if (updatedPins != curPins) setPins(updatedPins)
         }
         val oldPaths = pairs.filter { it.first != it.second }.map { it.first }
-        if (oldPaths.isNotEmpty()) {
+        if (oldPaths.isNotEmpty() || remappedShortcuts) {
             viewModelScope.launch(Dispatchers.IO) {
-                com.droid.wayfinder.AppShortcutSync.disablePinnedShortcutsForPaths(app, oldPaths)
+                if (oldPaths.isNotEmpty()) {
+                    shortcutSyncMutex.withLock {
+                        com.droid.wayfinder.AppShortcutSync.disablePinnedShortcutsForPaths(app, oldPaths)
+                    }
+                }
+                com.droid.wayfinder.widget.CollectionWidgetProvider.refreshAll(app)
+                com.droid.wayfinder.widget.ShortcutWidgetProvider.refreshAll(app)
             }
         }
     }
@@ -3417,7 +3469,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             setPins(remaining)
         }
         viewModelScope.launch(Dispatchers.IO) {
-            com.droid.wayfinder.AppShortcutSync.disablePinnedShortcutsForPaths(app, normalizedDeleted)
+            shortcutSyncMutex.withLock {
+                com.droid.wayfinder.AppShortcutSync.disablePinnedShortcutsForPaths(app, normalizedDeleted)
+            }
             com.droid.wayfinder.widget.CollectionWidgetProvider.refreshAll(app)
             com.droid.wayfinder.widget.ShortcutWidgetProvider.refreshAll(app)
         }
@@ -3440,45 +3494,50 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val rootLabels = knownDriveTitles + snapshot.rootLabels
         val primaryRoot = primary
         val trashRoot = File(primaryRoot, ".Wayfinder-Trash").path
+        val gen = shortcutSyncGen.incrementAndGet()
         shortcutSyncJob?.cancel()
         shortcutSyncJob = viewModelScope.launch(Dispatchers.IO) {
-            val maxCount = com.droid.wayfinder.AppShortcutSync.maxShortcutCount(app)
-            val labels = com.droid.wayfinder.AppShortcutSync.standardLabels(app)
-            val secretKey = com.droid.wayfinder.IntentGuard.token(app)
-            val allowedRoots = com.droid.wayfinder.AppShortcutSync.allowedLocalStorageRoots(app, primaryRoot)
-            val specs = com.droid.wayfinder.data.AppShortcuts.planShortcuts(
-                pins = pins,
-                maxCount = maxCount,
-                primaryStorageRoot = primaryRoot,
-                rootLabels = rootLabels,
-                standardLabels = labels,
-                trashRoot = trashRoot,
-                secretKey = secretKey,
-                isPinEligible = { path ->
-                    when {
-                        FsPath.isLocalFile(path) ->
-                            com.droid.wayfinder.AppShortcutSync.isSafeLocalDirectory(app, path, trashRoot, allowedRoots)
-                        FsPath.isRemote(path) -> {
-                            val known = knownEntries[path]
-                            if (known != null && !known.isDir) {
-                                false
-                            } else if (!com.droid.wayfinder.AppShortcutSync.isValidRemotePin(app, path)) {
-                                false
-                            } else if (known == null && (FsPath.isSaf(path) || FsPath.isDoc(path))) {
-                                runCatching { repo.fs(path).stat(path)?.isDir == true }.getOrDefault(false)
-                            } else {
-                                true
+            shortcutSyncMutex.withLock {
+                if (shortcutSyncGen.get() != gen) return@withLock
+                val maxCount = com.droid.wayfinder.AppShortcutSync.maxShortcutCount(app)
+                val labels = com.droid.wayfinder.AppShortcutSync.standardLabels(app)
+                val secretKey = com.droid.wayfinder.IntentGuard.token(app)
+                val allowedRoots = com.droid.wayfinder.AppShortcutSync.allowedLocalStorageRoots(app, primaryRoot)
+                val specs = com.droid.wayfinder.data.AppShortcuts.planShortcuts(
+                    pins = pins,
+                    maxCount = maxCount,
+                    primaryStorageRoot = primaryRoot,
+                    rootLabels = rootLabels,
+                    standardLabels = labels,
+                    trashRoot = trashRoot,
+                    secretKey = secretKey,
+                    isPinEligible = { path ->
+                        when {
+                            FsPath.isLocalFile(path) ->
+                                com.droid.wayfinder.AppShortcutSync.isSafeLocalDirectory(app, path, trashRoot, allowedRoots)
+                            FsPath.isRemote(path) -> {
+                                val known = knownEntries[path]
+                                if (known != null && !known.isDir) {
+                                    false
+                                } else if (!com.droid.wayfinder.AppShortcutSync.isValidRemotePin(app, path)) {
+                                    false
+                                } else if (known == null && (FsPath.isSaf(path) || FsPath.isDoc(path))) {
+                                    runCatching { repo.fs(path).stat(path)?.isDir == true }.getOrDefault(false)
+                                } else {
+                                    true
+                                }
                             }
+                            else -> false
                         }
-                        else -> false
-                    }
-                },
-            )
-            currentCoroutineContext().ensureActive()
-            val key = java.util.Locale.getDefault() to specs
-            val changed = lastPublishedShortcuts != key
-            if (com.droid.wayfinder.AppShortcutSync.publish(app, specs, updateDynamic = changed)) {
-                lastPublishedShortcuts = key
+                    },
+                )
+                currentCoroutineContext().ensureActive()
+                if (shortcutSyncGen.get() != gen) return@withLock
+                val key = java.util.Locale.getDefault() to specs
+                val changed = lastPublishedShortcuts != key
+                if (com.droid.wayfinder.AppShortcutSync.publish(app, specs, updateDynamic = changed)) {
+                    lastPublishedShortcuts = key
+                }
             }
         }
     }

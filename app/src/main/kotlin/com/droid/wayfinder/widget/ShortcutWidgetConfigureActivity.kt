@@ -19,7 +19,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
@@ -51,6 +50,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -1173,7 +1173,8 @@ private fun ShortcutBrowserPane(
                         state = listState,
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(end = 10.dp),
+                            .padding(end = 10.dp)
+                            .selectableGroup(),
                         contentPadding = PaddingValues(8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -1283,9 +1284,11 @@ private fun ShortcutPickerEntryRow(
             .border(width = if (focused) 2.dp else 1.dp, color = borderColor, shape = RoundedCornerShape(12.dp))
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(
+            .selectable(
+                selected = selected,
                 interactionSource = interaction,
                 indication = null,
+                role = Role.RadioButton,
                 onClick = onRowClick,
             )
             .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -1306,6 +1309,7 @@ private fun ShortcutPickerEntryRow(
             )
         }
         Spacer(Modifier.width(12.dp))
+        val ctx = LocalContext.current
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = entry.name,
@@ -1315,9 +1319,9 @@ private fun ShortcutPickerEntryRow(
                 overflow = TextOverflow.Ellipsis,
             )
             val meta = if (entry.isDir) {
-                FileKind.Folder.label
+                CollectionWidgetItemsLoader.localizedLabel(ctx, FileKind.Folder)
             } else {
-                entry.sizeLabel.ifEmpty { entry.kind.label }
+                entry.sizeLabel.ifEmpty { CollectionWidgetItemsLoader.localizedLabel(ctx, entry.kind) }
             }
             Text(
                 text = meta,
@@ -1511,7 +1515,7 @@ private fun ShortcutTilePreviewBox(
         config.isDir -> FileKind.Folder
         else -> FileKind.fromName(FsPath.name(config.path))
     }
-    val tileLabel = config?.resolvedLabel() ?: stringResource(R.string.widget_shortcut_label)
+    val tileLabel = config?.resolvedLabel() ?: stringResource(R.string.widget_shortcut_tile_placeholder)
 
     Surface(
         modifier = Modifier

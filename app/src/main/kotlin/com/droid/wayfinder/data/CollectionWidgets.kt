@@ -134,8 +134,20 @@ object CollectionWidgets {
     /** Maximum number of items rendered per scrollable widget to keep RemoteViews snappy and bounded. */
     const val MAX_WIDGET_ITEMS = 100
 
-    /** Total thumbnail bitmap memory cap per widget update so RemoteCollectionItems stays safely within Binder/host budgets. */
-    const val MAX_COLLECTION_BITMAP_BYTES = 2 * 1024 * 1024
+    /**
+     * Total thumbnail bitmap memory cap per widget update (~512 KB, well below Android's 1 MB
+     * one-way Binder Parcel limit even after RemoteViews metadata overhead).
+     */
+    const val MAX_COLLECTION_BITMAP_BYTES = 512 * 1024
+
+    private val EXTENSIONLESS_FILE_NAMES = setOf(
+        "readme", "license", "licence", "copying", "notice", "authors", "contributors",
+        "contributing", "changelog", "changes", "history", "news", "todo", "install",
+        "thanks", "patents", "version", "codeowners", "maintainers", "makefile", "gnumakefile",
+        "dockerfile", "containerfile", "procfile", "gemfile", "rakefile", "vagrantfile",
+        "jenkinsfile", "brewfile", "podfile", "fastfile", "cartfile", "justfile", "caddyfile",
+        "doxyfile", "sconstruct", "kbuild", "kconfig", "build", "workspace", "cmakelists",
+    )
 
     private const val MAC_HEX_LEN = 64
     private const val MAX_PATH_LEN = 4096
@@ -245,6 +257,10 @@ object CollectionWidgets {
             }
             return WidgetItemAction.OpenLocalFile(norm)
         }
+        if (FsPath.isZip(norm)) {
+            val archiveOuter = FsPath.zipSplit(norm)?.first ?: return null
+            if (!isSafeLocalPath(archiveOuter)) return null
+        }
 
         // Archive-inner or remote/SAF/cloud item: folders navigate directly, files open through Wayfinder's staging pipeline.
         val treatAsDir = isDirHint ||
@@ -296,18 +312,36 @@ object CollectionWidgets {
         )
 
     /** Formats a concise single-line metadata subtitle for list-view widget rows. */
-    fun formatSubtitle(item: WidgetFileItem, parentLabel: String, sizeLabel: String): String {
+    fun formatSubtitle(
+        item: WidgetFileItem,
+        parentLabel: String,
+        sizeLabel: String,
+        folderLabel: String = FileKind.Folder.label,
+        kindLabel: String = item.kind.label,
+    ): String {
         val cleanParent = sanitizeDisplayName(parentLabel)
         val primary = when {
-            item.isDir -> FileKind.Folder.label
+            item.isDir -> folderLabel
             sizeLabel.isNotBlank() -> sizeLabel
-            else -> item.kind.label
+            else -> kindLabel
         }
         return if (cleanParent.isNotEmpty() && !cleanParent.equals(item.name, ignoreCase = true)) {
             "$primary · $cleanParent"
         } else {
             primary
         }
+    }
+
+    /**
+     * Heuristic fallback for archive/remote entries when no explicit `isDir` metadata is cached:
+     * treats well-known extensionless files (`README`, `Makefile`, `Dockerfile`, `LICENSE`, etc.)
+     * and standard dotted filenames as files rather than folders.
+     */
+    fun inferNonLocalIsDir(name: String): Boolean {
+        val clean = name.trim()
+        if (clean.isEmpty()) return true
+        if (clean.lowercase(Locale.ROOT) in EXTENSIONLESS_FILE_NAMES) return false
+        return !AppShortcuts.looksLikeRegularFileName(clean)
     }
 
     /** Strips control characters, BiDi overrides, and dangling surrogates from widget text labels. */

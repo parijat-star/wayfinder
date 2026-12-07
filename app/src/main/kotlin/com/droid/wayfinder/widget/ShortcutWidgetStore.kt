@@ -5,6 +5,7 @@ package com.droid.wayfinder.widget
 
 import android.content.Context
 import androidx.core.content.edit
+import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.ShortcutWidgetConfig
 
 /**
@@ -22,12 +23,12 @@ class ShortcutWidgetStore(context: Context) {
 
     fun save(appWidgetId: Int, config: ShortcutWidgetConfig) {
         if (appWidgetId <= 0) return
-        prefs.edit(commit = true) { putString(keyFor(appWidgetId), config.serialize()) }
+        prefs.edit { putString(keyFor(appWidgetId), config.serialize()) }
     }
 
     fun delete(appWidgetIds: IntArray) {
         if (appWidgetIds.isEmpty()) return
-        prefs.edit(commit = true) {
+        prefs.edit {
             for (id in appWidgetIds) {
                 remove(keyFor(id))
             }
@@ -37,7 +38,7 @@ class ShortcutWidgetStore(context: Context) {
     fun migrate(oldWidgetIds: IntArray, newWidgetIds: IntArray) {
         val count = minOf(oldWidgetIds.size, newWidgetIds.size)
         if (count <= 0) return
-        prefs.edit(commit = true) {
+        prefs.edit {
             for (i in 0 until count) {
                 val oldId = oldWidgetIds[i]
                 val newId = newWidgetIds[i]
@@ -51,12 +52,56 @@ class ShortcutWidgetStore(context: Context) {
         }
     }
 
+    /**
+     * Remaps stored shortcut widget paths when files or folders are renamed or moved inside Wayfinder.
+     * Preserves custom labels, while automatically updating labels that matched the previous filename.
+     */
+    fun remapPaths(pairs: List<Pair<String, String>>): Boolean {
+        if (pairs.isEmpty()) return false
+        val allEntries = prefs.all
+        if (allEntries.isEmpty()) return false
+        var changed = false
+        prefs.edit {
+            for ((key, rawVal) in allEntries) {
+                if (!key.startsWith(KEY_PREFIX)) continue
+                val parsed = ShortcutWidgetConfig.parse(rawVal as? String) ?: continue
+                val updated = pairs.fold(parsed) { cfg, (rawFrom, rawTo) ->
+                    val from = FsPath.normalize(rawFrom)
+                    val to = FsPath.normalize(rawTo)
+                    val curPath = FsPath.normalize(cfg.path)
+                    when {
+                        from == to -> cfg
+                        curPath == from -> {
+                            val defaultOldName = ShortcutWidgetConfig.sanitizeLabel(FsPath.name(from))
+                            val newLabel = if (cfg.label == defaultOldName) {
+                                ShortcutWidgetConfig.sanitizeLabel(FsPath.name(to)).ifEmpty { cfg.label }
+                            } else {
+                                cfg.label
+                            }
+                            cfg.copy(path = to, label = newLabel)
+                        }
+                        FsPath.isWithin(from, curPath) -> {
+                            cfg.copy(path = to + curPath.substring(from.length))
+                        }
+                        else -> cfg
+                    }
+                }
+                if (updated != parsed) {
+                    putString(key, updated.serialize())
+                    changed = true
+                }
+            }
+        }
+        return changed
+    }
+
     fun clearAllForTests() {
         prefs.edit(commit = true) { clear() }
     }
 
     companion object {
         const val PREFS_NAME = "shortcut_widgets"
-        private fun keyFor(appWidgetId: Int) = "shortcut_widget_$appWidgetId"
+        private const val KEY_PREFIX = "shortcut_widget_"
+        private fun keyFor(appWidgetId: Int) = "$KEY_PREFIX$appWidgetId"
     }
 }

@@ -777,7 +777,9 @@
     <string name="widget_shortcut_pin_current_folder" description="Button label in the 1x1 shortcut widget picker that selects the currently open folder as the shortcut target. %1$s is the folder name. [CHAR_LIMIT=50]">Pin this folder: %1$s</string>
     <string name="widget_shortcut_select_folder_tooltip" description="Accessibility label and hover tooltip on the button that selects a folder row without opening it. [CHAR_LIMIT=25]">Select folder</string>
     <string name="widget_shortcut_up_folder_tooltip" description="Accessibility label and hover tooltip on the button that navigates up to the parent folder in the shortcut picker. [CHAR_LIMIT=30]">Up to parent folder</string>
-    <string name="widget_shortcut_filter_placeholder" description="Placeholder text in the search filter input inside the 1x1 shortcut widget file browser. [CHAR_LIMIT=35]">Filter files and folders</string>
+    <string name="widget_shortcut_filter_placeholder" description="Placeholder text in the search filter input inside the 1x1 shortcut widget file browser. [CHAR_LIMIT=25]">Filter items</string>
+    <string name="widget_shortcut_tile_placeholder" description="Short placeholder label shown under the 1x1 widget tile preview before a file or folder is selected. [CHAR_LIMIT=16]">Shortcut</string>
+    <string name="widget_shortcut_unavailable_desc" description="Accessibility label on a 1x1 home-screen shortcut widget whose target file or folder was deleted or moved. %1$s is the shortcut label. [CHAR_LIMIT=55]">%1$s (unavailable)</string>
     <string name="widget_shortcut_clear_filter" description="Accessibility label and tooltip for clearing the search filter in the 1x1 shortcut widget file browser. [CHAR_LIMIT=20]">Clear filter</string>
     <string name="widget_shortcut_label_field" description="Text field label for customizing the name displayed beneath the 1x1 home-screen shortcut widget. [CHAR_LIMIT=25]">Shortcut label</string>
     <string name="widget_shortcut_label_hint" description="Placeholder text inside the custom label input for the 1x1 home-screen shortcut widget. [CHAR_LIMIT=40]">Name shown on home screen</string>
@@ -788,4 +790,26 @@
     <string name="widget_shortcut_no_matches" description="Empty-state text shown inside the 1x1 shortcut widget browser when the filter matches no entries. [CHAR_LIMIT=40]">No matching files or folders</string>
     <string name="widget_shortcut_allow_access_button" description="Button label in the 1x1 shortcut widget configuration screen opening Android storage permission settings. [CHAR_LIMIT=30]">Open storage settings</string>
     <string name="widget_shortcut_allow_access_body" description="Explanation shown in the 1x1 shortcut widget configuration screen when All files access is required to browse local folders. [CHAR_LIMIT=120]">Allow file access so Wayfinder can browse your folders and files to pin.</string>
+
+    <!-- Localized file kinds and color-tag names -->
+    <string name="kind_folder" description="Display label for a directory or folder item. [CHAR_LIMIT=20]">Folder</string>
+    <string name="kind_image" description="Display label for an image file item. [CHAR_LIMIT=20]">Image</string>
+    <string name="kind_video" description="Display label for a video file item. [CHAR_LIMIT=20]">Video</string>
+    <string name="kind_audio" description="Display label for an audio file item. [CHAR_LIMIT=20]">Audio</string>
+    <string name="kind_pdf" description="Display label for a PDF document file item. [CHAR_LIMIT=25]">PDF document</string>
+    <string name="kind_document" description="Display label for a text/word document file item. [CHAR_LIMIT=25]">Document</string>
+    <string name="kind_sheet" description="Display label for a spreadsheet file item. [CHAR_LIMIT=25]">Spreadsheet</string>
+    <string name="kind_slides" description="Display label for a presentation file item. [CHAR_LIMIT=25]">Presentation</string>
+    <string name="kind_archive" description="Display label for a compressed archive file item. [CHAR_LIMIT=20]">Archive</string>
+    <string name="kind_code" description="Display label for a source code file item. [CHAR_LIMIT=25]">Source code</string>
+    <string name="kind_apk" description="Display label for an Android application package file item. [CHAR_LIMIT=25]">Android app</string>
+    <string name="kind_text" description="Display label for a plain text file item. [CHAR_LIMIT=25]">Text file</string>
+    <string name="kind_other" description="Display label for a generic file item. [CHAR_LIMIT=20]">File</string>
+    <string name="color_tag_urgent" description="Name of the red Urgent color tag collection. [CHAR_LIMIT=20]">Urgent</string>
+    <string name="color_tag_review" description="Name of the orange Review color tag collection. [CHAR_LIMIT=20]">Review</string>
+    <string name="color_tag_wip" description="Name of the yellow WIP (work in progress) color tag collection. [CHAR_LIMIT=20]">WIP</string>
+    <string name="color_tag_approved" description="Name of the green Approved color tag collection. [CHAR_LIMIT=20]">Approved</string>
+    <string name="color_tag_spec" description="Name of the blue Spec color tag collection. [CHAR_LIMIT=20]">Spec</string>
+    <string name="color_tag_build" description="Name of the purple Build color tag collection. [CHAR_LIMIT=20]">Build</string>
+    <string name="color_tag_archive" description="Name of the gray Archive color tag collection. [CHAR_LIMIT=20]">Archive</string>
 </resources>

@@ -470,4 +470,67 @@ class ShortcutWidgetsIntegrationTest {
             .performClick()
         assertTrue(requestedAccess)
     }
+
+    @Test
+    fun onNewIntentInPickerWindowRoutesShortcutWidgetToSeparateWindowAndRenameRemapsStore() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val root = Environment.getExternalStorageDirectory().apply { mkdirs() }
+        val workDir = File(root, "ShortcutAuditTest").apply { mkdirs() }
+        val originalFile = File(workDir, "draft.txt").apply { writeText("draft") }
+        val targetFolder = File(workDir, "SharedFolder").apply { mkdirs() }
+
+        try {
+            val store = ShortcutWidgetStore(app)
+            val mgr = AppWidgetManager.getInstance(app)
+            val shadowMgr = shadowOf(mgr)
+            val fileWidgetId = shadowMgr.createWidget(ShortcutWidgetProvider::class.java, R.layout.widget_shortcut)
+            val folderWidgetId = shadowMgr.createWidget(ShortcutWidgetProvider::class.java, R.layout.widget_shortcut)
+
+            store.save(fileWidgetId, ShortcutWidgetConfig(originalFile.path, "draft.txt", isDir = false))
+            store.save(folderWidgetId, ShortcutWidgetConfig(targetFolder.path, "SharedFolder", isDir = true))
+
+            // 1. Active MainActivity in GET_CONTENT picker mode receiving onNewIntent(ACTION_OPEN_SHORTCUT_WIDGET)
+            // opens a separate window instead of dropping the shortcut tap or hijacking the picker.
+            val pickerLaunch = Intent(Intent.ACTION_GET_CONTENT).apply { type = "*/*" }
+            val activityController = Robolectric.buildActivity(MainActivity::class.java, pickerLaunch).setup()
+            while (shadowOf(app).nextStartedActivity != null) { /* clear initial intents */ }
+
+            val incomingShortcut = ShortcutWidgetProvider.buildOpenShortcutIntent(app, folderWidgetId, targetFolder.path)
+            activityController.newIntent(incomingShortcut)
+            val separateWindow = shadowOf(app).nextStartedActivity
+            assertNotNull("Picker window onNewIntent should launch shortcut widget in separate window", separateWindow)
+            assertTrue(separateWindow.getBooleanExtra(BrowserViewModel.EXTRA_NEW_WINDOW, false))
+            assertEquals(targetFolder.path, separateWindow.getStringExtra(BrowserViewModel.EXTRA_PATH))
+            activityController.destroy()
+
+            // 2. Renaming a file via BrowserViewModel automatically remaps ShortcutWidgetStore!
+            val harness = VmHarness().also { h = it }
+            harness.navigate(workDir.path)
+            harness.vm.rename(originalFile.path, "final.txt")
+            harness.settle()
+            val renamedFile = File(workDir, "final.txt")
+            assertEquals(renamedFile.path, store.load(fileWidgetId)?.path)
+            assertEquals("final.txt", store.load(fileWidgetId)?.label)
+
+            // 3. Deleting the file marks the 1x1 widget unavailable in contentDescription; revoking permission routes tap to MainActivity.
+            renamedFile.delete()
+            ShortcutWidgetProvider.updateWidget(app, mgr, fileWidgetId)
+            val unavailableTile = shadowMgr.getViewFor(fileWidgetId)
+            assertEquals(
+                app.getString(R.string.widget_shortcut_unavailable_desc, "final.txt"),
+                unavailableTile.findViewById<View>(R.id.widget_shortcut_root).contentDescription.toString(),
+            )
+
+            val restoredFile = File(workDir, "final.txt").apply { writeText("restored") }
+            CollectionWidgetItemsLoader.hasStorageAccessOverride = { false }
+            val revokedTap = ShortcutWidgetProvider.buildOpenShortcutIntent(app, fileWidgetId, restoredFile.path)
+            assertTrue(ShortcutWidgetOpenActivity.handleIncomingIntent(app, revokedTap))
+            val permActivity = shadowOf(app).nextStartedActivity
+            assertNotNull(permActivity)
+            assertEquals(MainActivity::class.java.name, permActivity.component?.className)
+        } finally {
+            CollectionWidgetItemsLoader.hasStorageAccessOverride = { true }
+            workDir.deleteRecursively()
+        }
+    }
 }

@@ -787,4 +787,98 @@ class CollectionWidgetsIntegrationTest {
         rule.onNodeWithText("Add widget").assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
         assertEquals(WidgetConfig(WidgetCollection.Spec, WidgetViewMode.Grid), confirmed)
     }
+
+    @Test
+    fun auditFixesHandleRemoteThumbHashZipInspectionOpaqueDocColdStartAndPermissionFallback() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val root = Environment.getExternalStorageDirectory().apply { mkdirs() }
+        val workDir = File(root, "WidgetAuditTest").apply { mkdirs() }
+        val zipFile = File(workDir, "release.zip")
+
+        try {
+            // 1. Create a real .zip with an extensionless file ("README") and a dotted directory ("v1.0/").
+            java.util.zip.ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+                zos.putNextEntry(java.util.zip.ZipEntry("README"))
+                zos.write("hello readme".toByteArray())
+                zos.closeEntry()
+                zos.putNextEntry(java.util.zip.ZipEntry("v1.0/"))
+                zos.closeEntry()
+            }
+            val zipReadme = "${zipFile.path}!/README"
+            val zipDottedDir = "${zipFile.path}!/v1.0"
+
+            // 2. Stage a remote thumbnail using BrowserViewModel.thumbCacheKey (32 hex chars).
+            val remoteImg = "onedrive://acc1/Photos/sunset.png"
+            val remoteDottedDir = "onedrive://acc1/Releases/v2.4"
+            val thumbsDir = File(app.cacheDir, "thumbs").apply { mkdirs() }
+            val cachedThumb = File(thumbsDir, "${BrowserViewModel.thumbCacheKey(remoteImg)}.png")
+            writeValidPng(cachedThumb, width = 120, height = 90)
+
+            CollectionWidgetStore(app).recordEntryIsDirHints(mapOf(remoteDottedDir to true))
+            Settings(app).marks = Marks(
+                starred = setOf(zipReadme, zipDottedDir, remoteImg, remoteDottedDir),
+            ).serialize()
+
+            val loaded = CollectionWidgetItemsLoader.loadItems(app, WidgetCollection.Starred)
+            val byName = loaded.associateBy { it.name }
+            assertEquals(false, byName.getValue("README").isDir)
+            assertEquals(true, byName.getValue("v1.0").isDir)
+            assertEquals(true, byName.getValue("v2.4").isDir)
+            assertNotNull(
+                "32-hex-char BrowserViewModel thumb cache file should be found by widget loader",
+                CollectionWidgetItemsLoader.decodeThumbnail(app, byName.getValue("sunset.png"), 96, 96, 8f),
+            )
+
+            // 3. TransactionTooLargeException check recognizes direct and wrapped exceptions.
+            assertTrue(CollectionWidgetProvider.isTransactionTooLarge(android.os.TransactionTooLargeException()))
+            assertTrue(
+                CollectionWidgetProvider.isTransactionTooLarge(
+                    RuntimeException("wrapped", android.os.TransactionTooLargeException()),
+                ),
+            )
+            assertFalse(CollectionWidgetProvider.isTransactionTooLarge(IllegalStateException("other")))
+
+            // 4. Cold-starting Wayfinder from an opaque doc:// widget file tap preserves saved folder tabs.
+            val savedFolder = workDir.path
+            Settings(app).tabs = listOf(savedFolder)
+            Settings(app).activeTab = 0
+            val opaqueDocFile = "doc://com.google.android.apps.docs.storage/acc=1;doc=999"
+            val vm = BrowserViewModel(
+                app,
+                SavedStateHandle(
+                    mapOf(
+                        BrowserViewModel.EXTRA_PATH to opaqueDocFile,
+                        BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB to true,
+                        BrowserViewModel.EXTRA_WIDGET_OPEN_FILE to true,
+                    ),
+                ),
+            )
+            assertEquals(
+                "Opaque doc:// widget file should not open as a broken folder tab on cold start",
+                listOf(savedFolder),
+                vm.state.value.tabs.map { it.path },
+            )
+
+            // 5. Tapping a local widget item when storage access was revoked routes to MainActivity instead of failing.
+            val localNote = File(workDir, "note.txt").apply { writeText("note") }
+            Settings(app).marks = Marks(starred = setOf(localNote.path)).serialize()
+            CollectionWidgetItemsLoader.hasStorageAccessOverride = { false }
+            val secret = IntentGuard.token(app)
+            val revokedTap = Intent(app, CollectionWidgetOpenActivity::class.java).apply {
+                action = CollectionWidgets.ACTION_OPEN_WIDGET_ITEM
+                putExtra(CollectionWidgets.EXTRA_WIDGET_COLLECTION, WidgetCollection.Starred.id)
+                putExtra(CollectionWidgets.EXTRA_WIDGET_ITEM_PATH, localNote.path)
+                putExtra(CollectionWidgets.EXTRA_WIDGET_ITEM_IS_DIR, false)
+                putExtra(CollectionWidgets.EXTRA_WIDGET_MAC, CollectionWidgets.computeItemMac(secret, WidgetCollection.Starred.id, localNote.path))
+            }
+            assertTrue(CollectionWidgetOpenActivity.handleIncomingIntent(app, revokedTap))
+            val permIntent = shadowOf(app).nextStartedActivity
+            assertNotNull(permIntent)
+            assertEquals(MainActivity::class.java.name, permIntent.component?.className)
+        } finally {
+            CollectionWidgetItemsLoader.hasStorageAccessOverride = { true }
+            File(app.cacheDir, "thumbs").deleteRecursively()
+            workDir.deleteRecursively()
+        }
+    }
 }
