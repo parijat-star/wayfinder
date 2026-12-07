@@ -654,4 +654,57 @@ class GoogleDriveDiscoveryTest {
         assertEquals("Drive · Secret", accounts[1].title)
         assertEquals("saf://m2", accounts[1].mountPath)
     }
+
+    @Test
+    fun discoverAccounts_doesNotSubstringMatchSuffixEmailsAcrossAccounts() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val am = android.accounts.AccountManager.get(app)
+        org.robolectric.Shadows.shadowOf(am).addAccount(android.accounts.Account("ben@example.com", "com.google"))
+        org.robolectric.Shadows.shadowOf(am).addAccount(android.accounts.Account("ruben@example.com", "com.google"))
+
+        val mounts = listOf(
+            SafMount(
+                id = "m_ruben",
+                label = "Drive (ruben@example.com) · Work",
+                uri = "content://com.google.android.apps.docs.storage/tree/acc%3D1%3B1Work",
+            ),
+        )
+        val accounts = GoogleDriveManager.discoverAccounts(context = app, mounts = mounts)
+        assertEquals(2, accounts.size)
+
+        val ben = accounts.single { it.email == "ben@example.com" }
+        org.junit.Assert.assertFalse("Suffix email ben@example.com must not match ruben@example.com's mount", ben.isMounted)
+        assertNull(ben.mountPath)
+
+        val ruben = accounts.single { it.email == "ruben@example.com" }
+        assertTrue(ruben.isMounted)
+        assertEquals("Drive · Work", ruben.title)
+        assertEquals("saf://m_ruben", ruben.mountPath)
+
+        // buildInitialDriveRootUri for ben@example.com must pick root/2 rather than colliding with ruben's acc=1 root.
+        val benInitialUri = GoogleDriveManager.buildInitialDriveRootUri(
+            context = app,
+            accountEmail = "ben@example.com",
+            mounts = mounts,
+        )
+        assertEquals(listOf("root", "2"), benInitialUri.pathSegments)
+    }
+
+    @Test
+    fun settingsDriveAccountRoots_stripsControlDelimitersAndExtractsValidEmails() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val prefs = app.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        try {
+            val settings = com.droid.wayfinder.data.Settings(app)
+            settings.driveAccountRoots = mapOf(
+                "1\n2\tinjected@evil.com" to "alice@example.com\n3\tother@evil.com",
+                "  " to "nobody@example.com",
+                "4" to "not-an-email",
+            )
+            assertEquals(mapOf("12injected@evil.com" to "alice@example.com"), settings.driveAccountRoots)
+        } finally {
+            prefs.edit().clear().commit()
+        }
+    }
 }

@@ -427,7 +427,7 @@ private fun IntegrationsSettingsContent(vm: BrowserViewModel, s: AppState) {
 
     // 1. Google Drive
     SettingsCard {
-        val linkedDriveEmails = s.driveAccounts.filter { it.isAccountLinked }.map { it.email }.distinct()
+        val linkedDriveEmails = s.driveAccounts.filter { it.isAccountLinked }.map { it.email }.distinctBy { it.lowercase() }
         val unlinkedDriveRows = s.driveAccounts.filter { !it.isAccountLinked }
         val driveSub = if (linkedDriveEmails.isEmpty()) {
             "Connect Google Account or mount a Drive folder"
@@ -442,38 +442,44 @@ private fun IntegrationsSettingsContent(vm: BrowserViewModel, s: AppState) {
             onCheckedChange = { vm.setSidebarModuleVisible(SidebarModule.GoogleDrive, it) },
         )
         linkedDriveEmails.forEach { email ->
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(start = 36.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     email,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.padding(end = 8.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 TextButton(
                     onClick = { vm.requestMountSaf(email) },
                     modifier = btnMod,
                 ) {
-                    Text(stringResource(R.string.action_mount_drive_saf))
+                    Text(stringResource(R.string.action_mount_drive_saf), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
         unlinkedDriveRows.forEach { acc ->
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth().padding(start = 36.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(acc.title, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
-                    Text(acc.email, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                Column(Modifier.padding(end = 8.dp)) {
+                    Text(acc.title, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(acc.email, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 TextButton(
                     onClick = { vm.requestLinkDriveAccount(acc) },
                     modifier = btnMod,
                 ) {
-                    Text(stringResource(R.string.google_drive_link_account))
+                    Text(stringResource(R.string.google_drive_link_account), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -927,7 +933,7 @@ private fun SystemAndAboutSettingsContent(vm: BrowserViewModel, s: AppState) {
             color = cs.onSurfaceVariant,
         )
         Text(
-            text = "Google Drive is a trademark of Google LLC. Use of this trademark is subject to Google Permissions.",
+            text = stringResource(R.string.google_drive_trademark_notice),
             style = MaterialTheme.typography.bodySmall,
             color = cs.onSurfaceVariant,
         )

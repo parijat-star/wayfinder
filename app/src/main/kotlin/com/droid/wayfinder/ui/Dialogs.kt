@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.style.TextAlign
@@ -58,6 +59,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -148,7 +150,7 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
         Dialog.Shortcuts -> ShortcutsDialog(vm::dismissDialog)
         is Dialog.SafMountTip -> SafMountTipDialog(
             accountEmail = d.accountEmail,
-            availableAccounts = s.driveAccounts.filter { it.isAccountLinked }.map { it.email }.distinct(),
+            availableAccounts = s.driveAccounts.filter { it.isAccountLinked }.map { it.email }.distinctBy { it.lowercase() },
             onSelectAccount = vm::selectSafMountTipAccount,
             onAddGoogleAccount = { vm.requestAddGoogleAccount(reopenMountTip = true) },
             onDismiss = vm::dismissDialog,
@@ -1251,10 +1253,10 @@ private fun SafMountTipDialog(
     onProceed: (dontShowAgain: Boolean) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
-    var dontShowAgain by remember { mutableStateOf(false) }
+    var dontShowAgain by rememberSaveable { mutableStateOf(false) }
     val isDrive = accountEmail != null
     val selectableAccounts = remember(accountEmail, availableAccounts) {
-        if (accountEmail == null) emptyList() else (listOf(accountEmail) + availableAccounts).distinct()
+        if (accountEmail == null) emptyList() else (listOf(accountEmail) + availableAccounts).distinctBy { it.lowercase() }
     }
 
     AlertDialog(
@@ -1286,7 +1288,10 @@ private fun SafMountTipDialog(
                                     label = { Text(email, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 )
                             }
-                            OutlinedButton(onClick = onAddGoogleAccount) {
+                            OutlinedButton(
+                                onClick = onAddGoogleAccount,
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                            ) {
                                 Text(stringResource(R.string.saf_tip_drive_switch_account))
                             }
                         }
@@ -1396,7 +1401,7 @@ private fun AboutDialog(onDismiss: () -> Unit) {
                         color = cs.onSurfaceVariant,
                     )
                     Text(
-                        "Google Drive is a trademark of Google LLC. Use of this trademark is subject to Google Permissions.",
+                        stringResource(R.string.google_drive_trademark_notice),
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                     )

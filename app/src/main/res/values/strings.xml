@@ -748,4 +748,5 @@
     <string name="toast_drive_account_linked" description="Toast confirmation after linking a mounted Google Drive folder to its owning Google Account. %1$s is the account email address. [CHAR_LIMIT=50]">Linked folder to %1$s</string>
     <string name="saf_tip_drive_account_label" description="Section label above Google Account selector chips in the Connect Google Drive dialog. [CHAR_LIMIT=30]">Google Account</string>
     <string name="saf_tip_drive_switch_account" description="Chip button in the Connect Google Drive dialog to add or choose a different Google Account from the system account picker. [CHAR_LIMIT=40]">Add or switch Google account…</string>
+    <string name="google_drive_trademark_notice" translatable="false" description="Required Google Brand Permissions trademark attribution notice for Google Drive displayed in About views. [CHAR_LIMIT=NONE]">Google Drive is a trademark of Google LLC. Use of this trademark is subject to Google Permissions.</string>
 </resources>

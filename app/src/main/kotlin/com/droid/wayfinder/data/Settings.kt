@@ -178,15 +178,23 @@ class Settings(context: Context) {
             .split('\n')
             .mapNotNull { line ->
                 val idx = line.indexOf('\t')
-                if (idx <= 0 || idx >= line.lastIndex) null
-                else line.substring(0, idx).trim() to line.substring(idx + 1).trim()
+                if (idx <= 0 || idx >= line.lastIndex) {
+                    null
+                } else {
+                    val cleanKey = line.substring(0, idx).replace(Regex("[\\r\\n\\t]"), "").trim()
+                    val cleanEmail = GoogleDriveManager.extractEmail(line.substring(idx + 1))
+                    if (cleanKey.isNotEmpty() && cleanEmail != null) cleanKey to cleanEmail else null
+                }
             }
-            .filter { (k, v) -> k.isNotEmpty() && v.contains('@') }
             .toMap(LinkedHashMap())
         set(v) {
             val serialized = v.entries
-                .filter { (k, email) -> k.isNotBlank() && email.contains('@') }
-                .joinToString("\n") { (k, email) -> "${k.trim()}\t${email.trim()}" }
+                .mapNotNull { (k, email) ->
+                    val cleanKey = k.replace(Regex("[\\r\\n\\t]"), "").trim()
+                    val cleanEmail = GoogleDriveManager.extractEmail(email)
+                    if (cleanKey.isNotEmpty() && cleanEmail != null) "$cleanKey\t$cleanEmail" else null
+                }
+                .joinToString("\n")
             p.edit().putString("driveAccountRoots", serialized).apply()
         }
 

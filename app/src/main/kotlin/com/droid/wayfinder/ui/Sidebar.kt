@@ -600,7 +600,7 @@ private fun TreeItem(vm: BrowserViewModel, s: AppState, r: TreeRowData, activePa
     val selected = when {
         driveAcc != null && !r.expanded ->
             (driveAcc.mountPath != null && (driveAcc.mountPath == activePath || FsPath.isWithin(driveAcc.mountPath, activePath))) ||
-                (driveAcc.isAccountLinked && activePath.startsWith("gdrive://${driveAcc.email}"))
+                (driveAcc.isAccountLinked && FsPath.isWithin("gdrive://${driveAcc.email}", activePath))
         oneDriveAcc != null && !r.expanded ->
             activePath == oneDriveAcc.rootPath || FsPath.isWithin(oneDriveAcc.rootPath, activePath)
         dropboxAcc != null && !r.expanded ->

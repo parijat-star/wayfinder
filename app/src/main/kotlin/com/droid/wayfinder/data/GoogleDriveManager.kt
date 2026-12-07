@@ -175,8 +175,10 @@ object GoogleDriveManager {
 
         if (accountEmail != null) {
             docRoots.firstOrNull { r ->
-                r.summary?.contains(accountEmail, ignoreCase = true) == true ||
-                    r.title.contains(accountEmail, ignoreCase = true)
+                val summaryEmail = extractEmail(r.summary) ?: r.summary?.trim()
+                val titleEmail = extractEmail(r.title) ?: r.title.trim()
+                summaryEmail?.equals(accountEmail, ignoreCase = true) == true ||
+                    titleEmail.equals(accountEmail, ignoreCase = true)
             }?.let { match ->
                 return DocumentsContract.buildRootUri(DOCS_AUTHORITY, match.rootId)
             }
@@ -378,10 +380,12 @@ object GoogleDriveManager {
         for (email in emails) {
             val e = email.lowercase()
             val list = driveMounts.filter { m ->
-                val u = m.uri.lowercase()
-                val l = m.label.lowercase()
                 val mappedEmail = uriToEmail[m.uri]?.lowercase()
-                mappedEmail == e || u.contains(e) || l.contains(e)
+                val labelEmail = extractEmail(m.label)
+                val uriEmail = extractEmail(m.uri)
+                mappedEmail == e ||
+                    labelEmail?.equals(email, ignoreCase = true) == true ||
+                    uriEmail?.equals(email, ignoreCase = true) == true
             }.toMutableList()
             explicitMatchesByEmail[email] = list
             list.forEach { m ->
@@ -416,10 +420,10 @@ object GoogleDriveManager {
 
         for (email in emails) {
             val docMatch = docRoots.firstOrNull { r ->
-                val s = (r.summary ?: "").lowercase()
-                val t = r.title.lowercase()
-                val e = email.lowercase()
-                s.contains(e) || t.contains(e)
+                val summaryEmail = extractEmail(r.summary) ?: r.summary?.trim()
+                val titleEmail = extractEmail(r.title) ?: r.title.trim()
+                summaryEmail?.equals(email, ignoreCase = true) == true ||
+                    titleEmail.equals(email, ignoreCase = true)
             }
             val docPath = docMatch?.let { "doc://${it.authority}/${it.documentId}" }
             val matchedMounts = explicitMatchesByEmail[email].orEmpty()
