@@ -122,6 +122,9 @@ import kotlinx.coroutines.launch
 
 internal val DESKTOP_CAPTION_DRAG_RESERVE = 48.dp
 
+/** Unzoomed display [Density] captured before [AppRoot] applies interface zoom scaling to [LocalDensity]. */
+internal val LocalPhysicalDensity = androidx.compose.runtime.staticCompositionLocalOf<Density?> { null }
+
 data class CaptionMetrics(
     val height: Dp,
     val start: Dp,
@@ -141,60 +144,88 @@ internal fun computeCaptionMetrics(
     endPx: Int,
     density: Density,
     captionRectTopPx: Int = 0,
-): CaptionMetrics = with(density) {
+    physicalDensity: Density = density,
+    hasAuthoritativeTopZeroCaptionRect: Boolean = false,
+): CaptionMetrics {
+    val safeCapTopPx = capTopPx.coerceAtLeast(0)
+    val safeStatusTopPx = statusTopPx.coerceAtLeast(0)
+    val safeCutoutTopPx = cutoutTopPx.coerceAtLeast(0)
+    val safeStartPx = startPx.coerceAtLeast(0)
+    val safeEndPx = endPx.coerceAtLeast(0)
+    val safeRectTopPx = captionRectTopPx.coerceAtLeast(0)
+
     val minCaptionH = captionMinTabStripHeight(density)
-    val minStackedCaptionPx = 24.dp.roundToPx()
+    val minStackedCaptionPx = with(physicalDensity) { 24.dp.roundToPx() }
     // Reserve the top status bar / cutout band above the tab strip both:
     //  1) in non-desktop fullscreen (capTopPx == 0 && statusTopPx > 0), and
     //  2) in maximized / fullscreen desktop windowing where the desktop caption bar sits below the
     //     system status bar so capTopPx spans statusBarHeight + captionBarHeight (while statusTopPx
     //     and/or the caption bar bounding rects indicate where the status bar ends).
-    // When statusBars are hidden (statusTopPx == 0) or in a floating desktop window below the status
-    // bar, topInset collapses to 0.dp so the tab strip stays flush with the top edge.
+    // When caption bounding rects explicitly sit flush at y = 0 (overlapping status + caption bars),
+    // when statusBars are hidden (statusTopPx == 0), or in a floating desktop window below the status
+    // bar, topInset collapses to 0.dp so the tab strip stays aligned with the caption controls.
     val topInsetPx = when {
-        capTopPx == 0 && statusTopPx > 0 -> maxOf(statusTopPx, cutoutTopPx)
-        capTopPx > 0 -> {
-            val statusCandidate = if (statusTopPx > 0 && capTopPx - statusTopPx >= minStackedCaptionPx) {
-                statusTopPx
+        safeCapTopPx == 0 && safeStatusTopPx > 0 -> maxOf(safeStatusTopPx, safeCutoutTopPx)
+        safeCapTopPx > 0 -> {
+            val statusCandidate = if (
+                !hasAuthoritativeTopZeroCaptionRect &&
+                safeStatusTopPx > 0 &&
+                safeCapTopPx - safeStatusTopPx >= minStackedCaptionPx
+            ) {
+                safeStatusTopPx
             } else {
                 0
             }
-            val rectCandidate = if (captionRectTopPx > 0 && capTopPx - captionRectTopPx >= minStackedCaptionPx) {
-                captionRectTopPx
+            val rectCandidate = if (safeRectTopPx > 0 && safeCapTopPx - safeRectTopPx >= minStackedCaptionPx) {
+                safeRectTopPx
             } else {
                 0
             }
             val stackedTop = maxOf(statusCandidate, rectCandidate)
-            if (stackedTop > 0) {
-                if (cutoutTopPx > stackedTop && capTopPx - cutoutTopPx >= minStackedCaptionPx) cutoutTopPx else stackedTop
-            } else {
-                0
+            when {
+                stackedTop > 0 -> maxOf(stackedTop, safeCutoutTopPx)
+                !hasAuthoritativeTopZeroCaptionRect && safeStatusTopPx > 0 && safeCutoutTopPx > 0 -> safeCutoutTopPx
+                else -> 0
             }
         }
         else -> 0
     }
-    val topInset = topInsetPx.toDp()
+    val topInset = with(density) { topInsetPx.toDp() }
+    val capTopDp = with(density) { safeCapTopPx.toDp() }
     val height = if (topInsetPx > 0) {
-        max(topInset + minCaptionH, capTopPx.toDp())
+        max(topInset + minCaptionH, capTopDp)
     } else {
-        max(minCaptionH, capTopPx.toDp())
+        max(minCaptionH, capTopDp)
     }
-    CaptionMetrics(
+    return CaptionMetrics(
         height = height,
-        start = startPx.toDp(),
-        end = endPx.toDp(),
+        start = with(density) { safeStartPx.toDp() },
+        end = with(density) { safeEndPx.toDp() },
         topInset = topInset,
-        hasDesktopCaption = capTopPx > 0,
+        hasDesktopCaption = safeCapTopPx > 0,
     )
+}
+
+private fun validDesktopCaptionControlRects(
+    rects: List<AndroidRect>,
+    capTopPx: Int,
+    widthPx: Int,
+    bottomTolerancePx: Int,
+): List<AndroidRect> = rects.filter {
+    !it.isEmpty &&
+        (widthPx <= 0 || it.width() < widthPx * 0.85f) &&
+        it.top in 0 until capTopPx &&
+        it.bottom > it.top &&
+        it.bottom <= capTopPx + bottomTolerancePx
 }
 
 /**
  * Infers the vertical offset above the desktop caption controls (e.g. a system status bar stacked above
  * a maximized desktop caption bar) from [WindowInsets.Type.captionBar] bounding rects.
  *
- * Subtracts symmetric bottom margin (`capTopPx - maxBottom`) so vertically centered window buttons inside
- * a floating caption bar (e.g. `[8dp..40dp]` inside `[0..48dp]`) resolve to `0`, whereas controls stacked
- * beneath a status bar (e.g. `[36dp..76dp]` inside `[0..76dp]`) resolve to `36dp`.
+ * Subtracts modest symmetric bottom margin (`<= 12.dp`) so vertically centered window buttons inside
+ * a floating caption bar (e.g. `[8dp..40dp]` inside `[0..48dp]`) resolve to `0`, without under-reserving
+ * status bar clearance when controls are top-aligned inside a tall caption band.
  */
 internal fun resolveDesktopCaptionTopInsetPx(
     rects: List<AndroidRect>,
@@ -206,17 +237,13 @@ internal fun resolveDesktopCaptionTopInsetPx(
     val minTopOffsetPx = with(density) { 16.dp.roundToPx() }
     val minCaptionBandPx = with(density) { 24.dp.roundToPx() }
     val bottomTolerancePx = with(density) { 4.dp.roundToPx() }
-    val valid = rects.filter {
-        !it.isEmpty &&
-            (widthPx <= 0 || it.width() <= widthPx * 0.45f) &&
-            it.top in 0 until capTopPx &&
-            it.bottom > it.top &&
-            it.bottom <= capTopPx + bottomTolerancePx
-    }
+    val maxSymmetricPaddingPx = with(density) { 12.dp.roundToPx() }
+    val valid = validDesktopCaptionControlRects(rects, capTopPx, widthPx, bottomTolerancePx)
     if (valid.isEmpty()) return 0
     val minTop = valid.minOf { it.top }
     val maxBottom = valid.maxOf { it.bottom }.coerceAtMost(capTopPx)
-    val bottomMargin = (capTopPx - maxBottom).coerceAtLeast(0)
+    val rawBottomMargin = (capTopPx - maxBottom).coerceAtLeast(0)
+    val bottomMargin = if (rawBottomMargin <= maxSymmetricPaddingPx) rawBottomMargin else 0
     val inferredTop = (minTop - bottomMargin).coerceAtLeast(0)
     return if (inferredTop >= minTopOffsetPx && capTopPx - inferredTop >= minCaptionBandPx) {
         inferredTop
@@ -226,11 +253,27 @@ internal fun resolveDesktopCaptionTopInsetPx(
 }
 
 /**
+ * True when [rects] contain explicit desktop caption control bounds anchored in the top band (`y ≈ 0`)
+ * rather than stacked beneath a status bar.
+ */
+internal fun hasTopFlushDesktopCaptionRects(
+    rects: List<AndroidRect>,
+    capTopPx: Int,
+    widthPx: Int,
+    density: Density,
+): Boolean {
+    if (capTopPx <= 0) return false
+    val bottomTolerancePx = with(density) { 4.dp.roundToPx() }
+    val valid = validDesktopCaptionControlRects(rects, capTopPx, widthPx, bottomTolerancePx)
+    return valid.isNotEmpty() && resolveDesktopCaptionTopInsetPx(rects, capTopPx, widthPx, density) == 0
+}
+
+/**
  * Resolves physical `(leftPx, rightPx)` horizontal clearance for desktop caption window controls (`- □ ×`)
  * across live freeform window resizing even when [rects] lag [widthPx] by a frame:
- *  - Only rects anchored within [edgeTolerancePx] of `x = 0` are treated as left-edge caption controls, so
- *    expanding from a narrow window (`Rect(680, 0, 1000, 65)`) to a wide window (`2880px`) never misclassifies
- *    a stale right-hand control rect as a left inset that pushes tabs toward the center.
+ *  - Only rects anchored within [edgeTolerancePx] of `x = 0` are treated as left-edge caption controls.
+ *  - Center-top windowing handles/pills and interior rects detached from the trailing control cluster are
+ *    excluded so they never inflate the right-edge reserve.
  *  - Right-side control width uses `refRight = widthPx` when `widthPx` matches `maxRectRight` within
  *    [edgeTolerancePx], and falls back to `maxRectRight` when `widthPx` has resized ahead of [rects].
  */
@@ -238,17 +281,34 @@ internal fun resolveDesktopCaptionHorizontalInsets(
     rects: List<AndroidRect>,
     widthPx: Int,
     edgeTolerancePx: Int,
+    requireEdgeAnchored: Boolean = false,
 ): Pair<Int, Int>? {
-    val valid = rects.filter { !it.isEmpty && (widthPx <= 0 || it.width() <= widthPx * 0.45f) }
+    val valid = rects.filter { !it.isEmpty && (widthPx <= 0 || it.width() < widthPx * 0.85f) }
     if (valid.isEmpty()) return null
 
     var left = 0
-    val rightRects = ArrayList<AndroidRect>(valid.size)
+    val nonLeftRects = ArrayList<AndroidRect>(valid.size)
     for (r in valid) {
         if (r.left <= edgeTolerancePx) {
             left = maxOf(left, r.right)
         } else {
-            rightRects += r
+            nonLeftRects += r
+        }
+    }
+
+    val rightRects = if (nonLeftRects.isEmpty()) {
+        emptyList()
+    } else if (requireEdgeAnchored && widthPx > 0) {
+        nonLeftRects.filter { widthPx - it.right <= edgeTolerancePx }
+    } else {
+        val maxRectRight = nonLeftRects.maxOf { it.right }
+        val centerSpanTolerance = if (widthPx > 0) maxOf(edgeTolerancePx * 3, (widthPx * 0.15f).toInt()) else 0
+        nonLeftRects.filter { r ->
+            val anchoredToClusterRight = maxRectRight - r.right <= edgeTolerancePx
+            val isCenteredHandle = widthPx > 0 &&
+                widthPx - r.right > edgeTolerancePx &&
+                kotlin.math.abs((r.left + r.right) - widthPx) <= centerSpanTolerance
+            anchoredToClusterRight && !isCenteredHandle
         }
     }
 
@@ -272,7 +332,7 @@ internal fun resolveDesktopCaptionHorizontalInsets(
             left = left.coerceAtMost((maxCombined - right).coerceAtLeast(0))
         }
     }
-    return left to right
+    return left.coerceAtLeast(0) to right.coerceAtLeast(0)
 }
 
 internal fun resolveCaptionHorizontalInsets(
@@ -336,12 +396,14 @@ private fun captionInsetsSnapshotHash(view: View): Int {
  */
 @Composable
 fun rememberCaptionMetrics(): CaptionMetrics {
-    val density = LocalDensity.current
+    val layoutDensity = LocalDensity.current
     val view = LocalView.current
+    val rawDisplayDensity = view.resources.displayMetrics.density.takeIf { it > 0f } ?: layoutDensity.density
+    val physicalDensity = LocalPhysicalDensity.current ?: Density(rawDisplayDensity, layoutDensity.fontScale)
     val layoutDir = LocalLayoutDirection.current
-    val capTop = WindowInsets.captionBar.getTop(density)
-    val statusTop = WindowInsets.statusBars.getTop(density)
-    val cutoutTop = WindowInsets.displayCutout.getTop(density)
+    val capTop = WindowInsets.captionBar.getTop(physicalDensity)
+    val statusTop = WindowInsets.statusBars.getTop(physicalDensity)
+    val cutoutTop = WindowInsets.displayCutout.getTop(physicalDensity)
     val containerWidthPx = LocalWindowInfo.current.containerSize.width
     var insetsSnapshot by remember(view) { mutableIntStateOf(captionInsetsSnapshotHash(view)) }
 
@@ -376,8 +438,8 @@ fun rememberCaptionMetrics(): CaptionMetrics {
     }
 
     val widthPx = if (view.width > 0) view.width else containerWidthPx
-    return remember(capTop, statusTop, cutoutTop, widthPx, layoutDir, insetsSnapshot, density) {
-        val edgeTolerancePx = with(density) { 24.dp.roundToPx() }
+    return remember(capTop, statusTop, cutoutTop, widthPx, layoutDir, insetsSnapshot, layoutDensity, physicalDensity) {
+        val edgeTolerancePx = with(physicalDensity) { 24.dp.roundToPx() }
         val isRtl = layoutDir == LayoutDirection.Rtl
         val captionRects = if (capTop > 0 && Build.VERSION.SDK_INT >= 35) {
             view.rootWindowInsets?.getBoundingRects(android.view.WindowInsets.Type.captionBar()).orEmpty()
@@ -385,24 +447,44 @@ fun rememberCaptionMetrics(): CaptionMetrics {
             emptyList()
         }
         val (startPx, endPx) = if (capTop > 0) {
-            resolveCaptionHorizontalInsets(captionRects, widthPx, isRtl, density)
+            resolveCaptionHorizontalInsets(captionRects, widthPx, isRtl, physicalDensity)
         } else if (statusTop == 0 && widthPx > 0) {
             // When the system status bar is hidden in fullscreen mode, clear any corner camera cutout
             // horizontally so tabs on the top edge never overlap a left/right punch-hole.
-            val topBandPx = with(density) { 48.dp.roundToPx() }
+            val topBandPx = with(physicalDensity) { 48.dp.roundToPx() }
             val cutoutRects = view.rootWindowInsets?.displayCutout?.boundingRects.orEmpty()
                 .filter { !it.isEmpty && it.top < topBandPx }
-            val (left, right) = resolveDesktopCaptionHorizontalInsets(cutoutRects, widthPx, edgeTolerancePx) ?: (0 to 0)
+            val (left, right) = resolveDesktopCaptionHorizontalInsets(
+                rects = cutoutRects,
+                widthPx = widthPx,
+                edgeTolerancePx = edgeTolerancePx,
+                requireEdgeAnchored = true,
+            ) ?: (0 to 0)
             (if (isRtl) right else left) to (if (isRtl) left else right)
         } else {
             0 to 0
         }
         val captionRectTopPx = if (capTop > 0) {
-            resolveDesktopCaptionTopInsetPx(captionRects, capTop, widthPx, density)
+            resolveDesktopCaptionTopInsetPx(captionRects, capTop, widthPx, physicalDensity)
         } else {
             0
         }
-        computeCaptionMetrics(capTop, statusTop, cutoutTop, startPx, endPx, density, captionRectTopPx)
+        val topFlushCaptionRects = if (capTop > 0 && captionRects.isNotEmpty()) {
+            hasTopFlushDesktopCaptionRects(captionRects, capTop, widthPx, physicalDensity)
+        } else {
+            false
+        }
+        computeCaptionMetrics(
+            capTopPx = capTop,
+            statusTopPx = statusTop,
+            cutoutTopPx = cutoutTop,
+            startPx = startPx,
+            endPx = endPx,
+            density = layoutDensity,
+            captionRectTopPx = captionRectTopPx,
+            physicalDensity = physicalDensity,
+            hasAuthoritativeTopZeroCaptionRect = topFlushCaptionRects,
+        )
     }
 }
 

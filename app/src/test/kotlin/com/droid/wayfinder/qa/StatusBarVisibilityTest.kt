@@ -24,8 +24,10 @@ import com.droid.wayfinder.ui.AppRoot
 import com.droid.wayfinder.ui.SharedUi
 import com.droid.wayfinder.ui.Toolbar
 import com.droid.wayfinder.ui.computeCaptionMetrics
+import com.droid.wayfinder.ui.hasTopFlushDesktopCaptionRects
 import com.droid.wayfinder.ui.paletteCommands
 import com.droid.wayfinder.ui.resolveCaptionHorizontalInsets
+import com.droid.wayfinder.ui.resolveDesktopCaptionHorizontalInsets
 import com.droid.wayfinder.ui.resolveDesktopCaptionTopInsetPx
 import com.droid.wayfinder.ui.theme.WayfinderTheme
 import org.junit.After
@@ -410,5 +412,129 @@ class StatusBarVisibilityTest {
 
         rule.onNodeWithText("Status bar").performScrollTo().assertIsDisplayed()
         rule.onAllNodesWithText("Hide system status bar").assertCountEquals(0)
+    }
+
+    @Test
+    fun zoomedDensityCenterHandlesOverlappingCaptionNarrowWindowAndDeepCutoutsResolveCleanly() {
+        val physicalDensity = Density(density = 2f, fontScale = 1f)
+
+        // 1. At 1.6x UI zoom (layoutDensity = 3.2f) on a 2x display, 36dp status bar (72px) + 36dp caption bar (72px)
+        // must still recognize stacked caption controls and reserve exact 72 physical pixels above the tab strip.
+        val zoom16 = Density(density = 3.2f, fontScale = 1f)
+        val mZoom16 = computeCaptionMetrics(
+            capTopPx = 144,
+            statusTopPx = 72,
+            cutoutTopPx = 0,
+            startPx = 312,
+            endPx = 288,
+            density = zoom16,
+            physicalDensity = physicalDensity,
+        )
+        assertEquals(72f, with(zoom16) { mZoom16.topInset.toPx() }, 0.5f)
+        assertEquals(312f, with(zoom16) { mZoom16.start.toPx() }, 0.5f)
+        assertEquals(288f, with(zoom16) { mZoom16.end.toPx() }, 0.5f)
+
+        // At 0.7x UI zoom (layoutDensity = 1.4f), physical 144dp right-hand window controls (288px) stay 288 physical px.
+        val zoom07 = Density(density = 1.4f, fontScale = 1f)
+        val (_, endPxPhysical) = resolveCaptionHorizontalInsets(
+            rects = emptyList(),
+            widthPx = 2880,
+            isRtl = false,
+            density = physicalDensity,
+        )
+        assertEquals(288, endPxPhysical)
+        val mZoom07 = computeCaptionMetrics(
+            capTopPx = 96,
+            statusTopPx = 0,
+            startPx = 0,
+            endPx = endPxPhysical,
+            density = zoom07,
+            physicalDensity = physicalDensity,
+        )
+        assertEquals(288f, with(zoom07) { mZoom07.end.toPx() }, 0.5f)
+
+        // 2. Center-top windowing pill/handle or centered camera cutout never inflates right-edge clearance.
+        val tol = 48
+        assertEquals(
+            0 to 0,
+            resolveDesktopCaptionHorizontalInsets(
+                rects = listOf(AndroidRect(1200, 72, 1680, 148)),
+                widthPx = 2880,
+                edgeTolerancePx = tol,
+            ),
+        )
+        assertEquals(
+            0 to 320,
+            resolveDesktopCaptionHorizontalInsets(
+                rects = listOf(AndroidRect(1200, 72, 1680, 148), AndroidRect(2560, 72, 2880, 152)),
+                widthPx = 2880,
+                edgeTolerancePx = tol,
+            ),
+        )
+        assertEquals(
+            0 to 0,
+            resolveDesktopCaptionHorizontalInsets(
+                rects = listOf(AndroidRect(640, 0, 720, 60)),
+                widthPx = 1360,
+                edgeTolerancePx = tol,
+                requireEdgeAnchored = true,
+            ),
+        )
+        assertEquals(
+            96 to 0,
+            resolveDesktopCaptionHorizontalInsets(
+                rects = listOf(AndroidRect(0, 0, 96, 60)),
+                widthPx = 1360,
+                edgeTolerancePx = tol,
+                requireEdgeAnchored = true,
+            ),
+        )
+
+        // 3. Overlapping (non-stacked) status bar + caption bar starting at y = 0 keeps topInset = 0.dp.
+        val topFlushRects = listOf(AndroidRect(0, 0, 280, 96), AndroidRect(2592, 0, 2880, 96))
+        assertTrue(hasTopFlushDesktopCaptionRects(topFlushRects, capTopPx = 96, widthPx = 2880, density = physicalDensity))
+        val overlapping = computeCaptionMetrics(
+            capTopPx = 96,
+            statusTopPx = 48,
+            startPx = 280,
+            endPx = 288,
+            density = physicalDensity,
+            captionRectTopPx = 0,
+            physicalDensity = physicalDensity,
+            hasAuthoritativeTopZeroCaptionRect = true,
+        )
+        assertEquals(0.dp, overlapping.topInset)
+
+        // 4. Narrow 400dp (800px at 2x) split-screen window with ~190dp (380px = 47.5%) app header clamps start to 35% (280px) instead of dropping to 0.
+        val (narrowStart, narrowEnd) = resolveCaptionHorizontalInsets(
+            rects = listOf(AndroidRect(0, 0, 380, 80), AndroidRect(512, 0, 800, 80)),
+            widthPx = 800,
+            isRtl = false,
+            density = physicalDensity,
+        )
+        assertEquals(280, narrowStart)
+        assertEquals(288, narrowEnd)
+
+        // 5. Deep cutout (112px = 56.dp inside 152px capTop) and top-aligned buttons in a tall caption band ([72..120] in 184px) reserve full clearance.
+        val deepCutout = computeCaptionMetrics(
+            capTopPx = 152,
+            statusTopPx = 72,
+            cutoutTopPx = 112,
+            startPx = 280,
+            endPx = 288,
+            density = physicalDensity,
+        )
+        assertEquals(56.dp, deepCutout.topInset)
+        assertEquals(104.dp, deepCutout.height)
+
+        assertEquals(
+            72,
+            resolveDesktopCaptionTopInsetPx(
+                rects = listOf(AndroidRect(0, 72, 280, 120), AndroidRect(2560, 72, 2880, 120)),
+                capTopPx = 184,
+                widthPx = 2880,
+                density = physicalDensity,
+            ),
+        )
     }
 }

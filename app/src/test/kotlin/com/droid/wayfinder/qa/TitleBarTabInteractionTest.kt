@@ -265,4 +265,70 @@ class TitleBarTabInteractionTest {
             rectsMerged.first().top >= expectedMergedTopPx - 1f,
         )
     }
+
+    @Test
+    fun rememberCaptionMetricsUnderZoomedAppRootKeepsTabsBelowPhysicalStatusBar() {
+        val harness = VmHarness().also { h = it }
+        val folder = harness.dir("ZoomFolder")
+        harness.navigate(folder.path)
+        harness.settle()
+
+        var rootView: View? = null
+        val zoomFactor = androidx.compose.runtime.mutableFloatStateOf(1.6f)
+        rule.setContent {
+            rootView = LocalView.current
+            val base = LocalDensity.current
+            val z = zoomFactor.floatValue
+            val zoomed = Density(base.density * z, base.fontScale)
+            val s by harness.vm.state.collectAsState()
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.droid.wayfinder.ui.LocalPhysicalDensity provides base,
+                LocalDensity provides zoomed,
+            ) {
+                WayfinderTheme(false) {
+                    TitleBar(
+                        vm = harness.vm,
+                        s = s,
+                        onShowMenu = { _, _ -> },
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        val view = rootView!!
+        val physDensity = view.resources.displayMetrics.density
+        val statusPx = (36 * physDensity).toInt()
+        val capPx = (72 * physDensity).toInt() // 36dp status + 36dp caption (exact case that failed at 1.6x zoom)
+        rule.runOnIdle {
+            val sysInsets = android.view.WindowInsets.Builder()
+                .setInsets(android.view.WindowInsets.Type.statusBars(), android.graphics.Insets.of(0, statusPx, 0, 0))
+                .setInsets(android.view.WindowInsets.Type.captionBar(), android.graphics.Insets.of(0, capPx, 0, 0))
+                .build()
+            var cur: View? = view
+            while (cur != null) {
+                cur.dispatchApplyWindowInsets(sysInsets)
+                cur = cur.parent as? View
+            }
+        }
+        rule.waitForIdle()
+
+        val tabMatcher = SemanticsMatcher("selectZoomFolderTab") { node ->
+            node.config.getOrNull(SemanticsActions.OnClick)?.label == "Select tab ZoomFolder"
+        }
+        val tabAt16x = rule.onAllNodes(tabMatcher, useUnmergedTree = true)[0].fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "At 1.6x zoom, tab top (${tabAt16x.top}) must remain at or below physical 36dp status bar ($statusPx)",
+            tabAt16x.top >= statusPx - 1f,
+        )
+
+        zoomFactor.floatValue = 0.7f
+        rule.waitForIdle()
+        val addAt07x = rule.onNodeWithContentDescription("New tab").fetchSemanticsNode().boundsInRoot
+        val minControlsPx = (144 * physDensity).toInt()
+        assertTrue(
+            "At 0.7x zoom, '+' button right (${addAt07x.right}) must still clear physical 144dp right controls (${view.width - minControlsPx})",
+            addAt07x.right <= view.width - minControlsPx + 2f,
+        )
+    }
 }

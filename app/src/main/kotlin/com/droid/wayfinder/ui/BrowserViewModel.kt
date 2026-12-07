@@ -234,6 +234,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private var oneDriveAuthJob: Job? = null
     private var dropboxAuthJob: Job? = null
     private var shortcutSyncJob: Job? = null
+    private val shortcutSyncMutex = kotlinx.coroutines.sync.Mutex()
+    private val shortcutSyncGen = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var lastPublishedShortcuts: Pair<java.util.Locale, List<com.droid.wayfinder.data.AppShortcutSpec>>? = null
     private var directoryIndexJob: Job? = null
     private val directoryIndexGen = java.util.concurrent.atomic.AtomicLong(0L)
@@ -3033,7 +3035,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val oldPaths = pairs.filter { it.first != it.second }.map { it.first }
         if (oldPaths.isNotEmpty()) {
             viewModelScope.launch(Dispatchers.IO) {
-                com.droid.wayfinder.AppShortcutSync.disablePinnedShortcutsForPaths(app, oldPaths)
+                shortcutSyncMutex.withLock {
+                    com.droid.wayfinder.AppShortcutSync.disablePinnedShortcutsForPaths(app, oldPaths)
+                }
             }
         }
     }
@@ -3370,7 +3374,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             setPins(remaining)
         }
         viewModelScope.launch(Dispatchers.IO) {
-            com.droid.wayfinder.AppShortcutSync.disablePinnedShortcutsForPaths(app, normalizedDeleted)
+            shortcutSyncMutex.withLock {
+                com.droid.wayfinder.AppShortcutSync.disablePinnedShortcutsForPaths(app, normalizedDeleted)
+            }
         }
     }
 
@@ -3391,45 +3397,50 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val rootLabels = knownDriveTitles + snapshot.rootLabels
         val primaryRoot = primary
         val trashRoot = File(primaryRoot, ".Wayfinder-Trash").path
+        val gen = shortcutSyncGen.incrementAndGet()
         shortcutSyncJob?.cancel()
         shortcutSyncJob = viewModelScope.launch(Dispatchers.IO) {
-            val maxCount = com.droid.wayfinder.AppShortcutSync.maxShortcutCount(app)
-            val labels = com.droid.wayfinder.AppShortcutSync.standardLabels(app)
-            val secretKey = com.droid.wayfinder.IntentGuard.token(app)
-            val allowedRoots = com.droid.wayfinder.AppShortcutSync.allowedLocalStorageRoots(app, primaryRoot)
-            val specs = com.droid.wayfinder.data.AppShortcuts.planShortcuts(
-                pins = pins,
-                maxCount = maxCount,
-                primaryStorageRoot = primaryRoot,
-                rootLabels = rootLabels,
-                standardLabels = labels,
-                trashRoot = trashRoot,
-                secretKey = secretKey,
-                isPinEligible = { path ->
-                    when {
-                        FsPath.isLocalFile(path) ->
-                            com.droid.wayfinder.AppShortcutSync.isSafeLocalDirectory(app, path, trashRoot, allowedRoots)
-                        FsPath.isRemote(path) -> {
-                            val known = knownEntries[path]
-                            if (known != null && !known.isDir) {
-                                false
-                            } else if (!com.droid.wayfinder.AppShortcutSync.isValidRemotePin(app, path)) {
-                                false
-                            } else if (known == null && (FsPath.isSaf(path) || FsPath.isDoc(path))) {
-                                runCatching { repo.fs(path).stat(path)?.isDir == true }.getOrDefault(false)
-                            } else {
-                                true
+            shortcutSyncMutex.withLock {
+                if (shortcutSyncGen.get() != gen) return@withLock
+                val maxCount = com.droid.wayfinder.AppShortcutSync.maxShortcutCount(app)
+                val labels = com.droid.wayfinder.AppShortcutSync.standardLabels(app)
+                val secretKey = com.droid.wayfinder.IntentGuard.token(app)
+                val allowedRoots = com.droid.wayfinder.AppShortcutSync.allowedLocalStorageRoots(app, primaryRoot)
+                val specs = com.droid.wayfinder.data.AppShortcuts.planShortcuts(
+                    pins = pins,
+                    maxCount = maxCount,
+                    primaryStorageRoot = primaryRoot,
+                    rootLabels = rootLabels,
+                    standardLabels = labels,
+                    trashRoot = trashRoot,
+                    secretKey = secretKey,
+                    isPinEligible = { path ->
+                        when {
+                            FsPath.isLocalFile(path) ->
+                                com.droid.wayfinder.AppShortcutSync.isSafeLocalDirectory(app, path, trashRoot, allowedRoots)
+                            FsPath.isRemote(path) -> {
+                                val known = knownEntries[path]
+                                if (known != null && !known.isDir) {
+                                    false
+                                } else if (!com.droid.wayfinder.AppShortcutSync.isValidRemotePin(app, path)) {
+                                    false
+                                } else if (known == null && (FsPath.isSaf(path) || FsPath.isDoc(path))) {
+                                    runCatching { repo.fs(path).stat(path)?.isDir == true }.getOrDefault(false)
+                                } else {
+                                    true
+                                }
                             }
+                            else -> false
                         }
-                        else -> false
-                    }
-                },
-            )
-            currentCoroutineContext().ensureActive()
-            val key = java.util.Locale.getDefault() to specs
-            val changed = lastPublishedShortcuts != key
-            if (com.droid.wayfinder.AppShortcutSync.publish(app, specs, updateDynamic = changed)) {
-                lastPublishedShortcuts = key
+                    },
+                )
+                currentCoroutineContext().ensureActive()
+                if (shortcutSyncGen.get() != gen) return@withLock
+                val key = java.util.Locale.getDefault() to specs
+                val changed = lastPublishedShortcuts != key
+                if (com.droid.wayfinder.AppShortcutSync.publish(app, specs, updateDynamic = changed)) {
+                    lastPublishedShortcuts = key
+                }
             }
         }
     }
