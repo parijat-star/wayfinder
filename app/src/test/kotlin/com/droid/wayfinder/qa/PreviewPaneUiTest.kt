@@ -31,6 +31,9 @@ import androidx.compose.ui.unit.dp
 import androidx.exifinterface.media.ExifInterface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.data.ColorTag
+import com.droid.wayfinder.data.FileEntry
+import com.droid.wayfinder.data.FileKind
+import com.droid.wayfinder.data.ImageInspector
 import com.droid.wayfinder.ui.Dialog
 import com.droid.wayfinder.ui.PreviewPane
 import com.droid.wayfinder.ui.TOOLTIP_TEST_TAG
@@ -47,9 +50,18 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -204,6 +216,18 @@ class PreviewPaneUiTest {
         rule.mainClock.advanceTimeBy(100L)
         rule.waitForIdle()
 
+        starNode.performMouseInput {
+            enter(center)
+            moveTo(center)
+        }
+        rule.mainClock.advanceTimeBy(250L)
+        rule.waitForIdle()
+        rule.onNode(hasText("Add to Starred (Ctrl+S)") and hasAnyAncestor(hasTestTag(TOOLTIP_TEST_TAG)), useUnmergedTree = true)
+            .assertIsDisplayed()
+        starNode.performMouseInput { exit() }
+        rule.mainClock.advanceTimeBy(100L)
+        rule.waitForIdle()
+
         // Interactive clicks on Open, Pin, Star, Rename, and Properties icon buttons work end-to-end.
         openNode.performClick(); idle(harness)
         assertTrue(
@@ -266,6 +290,28 @@ class PreviewPaneUiTest {
         // Detailed EXIF fields belong in Properties dialog, not PreviewPane.
         assertEquals(0, rule.onAllNodesWithText("Google Pixel 9").fetchSemanticsNodes().size)
         assertEquals(0, rule.onAllNodesWithText("ISO 100").fetchSemanticsNodes().size)
+
+        // Switching to a non-media file immediately clears Dimensions and GPS without flashing stale rows.
+        val plainTxt = harness.file("exif_preview/readme.txt", "plain notes")
+        harness.vm.refresh()
+        idle(harness)
+        assertTrue(plainTxt.exists())
+
+        harness.select("exif_preview/with_gps.jpg")
+        idle(harness)
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText("37.42200° N, 122.08400° W").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.mainClock.autoAdvance = false
+        try {
+            harness.select("exif_preview/readme.txt")
+            rule.mainClock.advanceTimeByFrame()
+            rule.mainClock.advanceTimeByFrame()
+            assertEquals(0, rule.onAllNodesWithText("Dimensions").fetchSemanticsNodes().size)
+            assertEquals(0, rule.onAllNodesWithText("GPS").fetchSemanticsNodes().size)
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
 
         // Switching to an image without EXIF GPS shows Dimensions only (no GPS row).
         harness.select("exif_preview/no_gps.jpg")
@@ -351,6 +397,138 @@ class PreviewPaneUiTest {
         assertFalse(harness.vm.isSafeLocalRegularFile(harness.s.active.entries.single { it.name == "secret_link.jpg" }))
         assertEquals(0, rule.onAllNodesWithText("Dimensions").fetchSemanticsNodes().size)
         assertEquals(0, rule.onAllNodesWithText("GPS").fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun blocksSymlinkedAndPrivateOuterArchivesAndSkipsAutomaticRemotePreviewReads() = runBlocking {
+        val harness = VmHarness().also { h = it }
+        val privateDir = File(harness.app.applicationInfo.dataDir, "secret_archives").apply { mkdirs() }
+        val privateImg = File(privateDir, "secret.jpg")
+        writeJpeg(privateImg, width = 800, height = 600)
+        ExifInterface(privateImg).apply {
+            setLatLong(35.6762, 139.6503)
+            saveAttributes()
+        }
+        val privateZip = File(privateDir, "private.zip")
+        ZipOutputStream(privateZip.outputStream()).use { zos ->
+            zos.putNextEntry(ZipEntry("secret.jpg"))
+            privateImg.inputStream().use { it.copyTo(zos) }
+            zos.closeEntry()
+        }
+
+        val publicDir = harness.dir("archive_security")
+        val safeZip = File(publicDir, "safe.zip")
+        ZipOutputStream(safeZip.outputStream()).use { zos ->
+            zos.putNextEntry(ZipEntry("photo.jpg"))
+            privateImg.inputStream().use { it.copyTo(zos) }
+            zos.closeEntry()
+        }
+
+        // 1. Safe local archive entry succeeds after debounce.
+        val safeArchiveEntry = FileEntry(
+            path = "${safeZip.path}!/photo.jpg",
+            name = "photo.jpg",
+            isDir = false,
+            size = privateImg.length(),
+            modified = safeZip.lastModified(),
+        )
+        assertTrue(harness.vm.isSafeLocalArchiveEntry(safeArchiveEntry))
+        val safeMeta = harness.vm.inspectPreviewMetadata(safeArchiveEntry)
+        assertEquals("800 × 600 (4:3 · 0.5 MP)", safeMeta?.dimensions)
+
+        // 2. App-private outer archive is blocked.
+        val privateArchiveEntry = FileEntry(
+            path = "${privateZip.path}!/secret.jpg",
+            name = "secret.jpg",
+            isDir = false,
+            size = privateImg.length(),
+            modified = privateZip.lastModified(),
+        )
+        assertFalse(harness.vm.isSafeLocalArchiveEntry(privateArchiveEntry))
+        assertNull(harness.vm.inspectPreviewMetadata(privateArchiveEntry))
+
+        // 3. Symlinked outer archive and symlinked ancestor directory are both blocked.
+        val linkZip = File(publicDir, "link.zip")
+        val linkedArchive = runCatching {
+            Files.createSymbolicLink(linkZip.toPath(), privateZip.toPath())
+            true
+        }.getOrDefault(false)
+        if (linkedArchive) {
+            val symlinkArchiveEntry = FileEntry(
+                path = "${linkZip.path}!/secret.jpg",
+                name = "secret.jpg",
+                isDir = false,
+                size = privateImg.length(),
+                modified = privateZip.lastModified(),
+            )
+            assertFalse(harness.vm.isSafeLocalArchiveEntry(symlinkArchiveEntry))
+            assertNull(harness.vm.inspectPreviewMetadata(symlinkArchiveEntry))
+        }
+
+        val outsideSubdir = harness.dir("real_archive_holder")
+        safeZip.copyTo(File(outsideSubdir, "nested.zip"), overwrite = true)
+        val symParent = File(publicDir, "sym_holder")
+        val linkedDir = runCatching {
+            Files.createSymbolicLink(symParent.toPath(), outsideSubdir.toPath())
+            true
+        }.getOrDefault(false)
+        if (linkedDir) {
+            val symDirArchiveEntry = FileEntry(
+                path = "${symParent.path}/nested.zip!/photo.jpg",
+                name = "photo.jpg",
+                isDir = false,
+                size = privateImg.length(),
+                modified = safeZip.lastModified(),
+            )
+            assertFalse(harness.vm.isSafeLocalArchiveEntry(symDirArchiveEntry))
+            assertNull(harness.vm.inspectPreviewMetadata(symDirArchiveEntry))
+        }
+
+        // 4. Remote/cloud entries skip passive preview metadata stream downloads completely.
+        val remoteEntries = listOf(
+            FileEntry(path = "smb://nas.local/media/movie.mp4", name = "movie.mp4", isDir = false, size = 50_000_000L, modified = 1L),
+            FileEntry(path = "davs://cloud.example.com/photos/img.jpg", name = "img.jpg", isDir = false, size = 4_000_000L, modified = 1L),
+            FileEntry(path = "onedrive://me/Camera/clip.mp4", name = "clip.mp4", isDir = false, size = 20_000_000L, modified = 1L),
+            FileEntry(path = "dropbox://me/Photos/raw.dng", name = "raw.dng", isDir = false, size = 25_000_000L, modified = 1L),
+            FileEntry(path = "phone://DCIM/IMG_0001.JPG", name = "IMG_0001.JPG", isDir = false, size = 3_000_000L, modified = 1L),
+        )
+        for (remote in remoteEntries) {
+            assertNull("Expected passive preview metadata skip for ${remote.path}", harness.vm.inspectPreviewMetadata(remote))
+        }
+    }
+
+    @Test
+    fun imageInspectorReadPrefixStopsPromptlyWhenCoroutineCancelled() = runBlocking {
+        val chunksRead = AtomicInteger(0)
+        var cancelledExceptionSeen = false
+        val job = launch(kotlinx.coroutines.Dispatchers.IO) {
+            try {
+                ImageInspector.inspectStream(
+                    openInput = {
+                        object : InputStream() {
+                            override fun read(): Int = 0
+                            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                                val count = chunksRead.incrementAndGet()
+                                if (count >= 2) {
+                                    Thread.sleep(50L)
+                                }
+                                return len.coerceAtMost(32 * 1024)
+                            }
+                        }
+                    },
+                    maxBytes = 2L * 1024L * 1024L,
+                )
+            } catch (e: CancellationException) {
+                cancelledExceptionSeen = true
+                throw e
+            }
+        }
+        while (chunksRead.get() < 2) {
+            kotlinx.coroutines.delay(5L)
+        }
+        job.cancelAndJoin()
+        assertTrue("Expected CancellationException when cancelling inspectStream", cancelledExceptionSeen || job.isCancelled)
+        assertTrue("Expected readPrefix to abort well before 2 MB (chunks=${chunksRead.get()})", chunksRead.get() < 16)
     }
 
     private fun writeJpeg(target: File, width: Int, height: Int) {

@@ -538,6 +538,7 @@
     <string name="shortcut_delete_permanently" description="System Keyboard Shortcuts Helper label for permanently deleting selected items (Shift+Delete). [CHAR_LIMIT=35]">Delete permanently</string>
     <string name="shortcut_new_folder" description="System Keyboard Shortcuts Helper label for creating a new folder (Ctrl+Shift+N). [CHAR_LIMIT=35]">New folder</string>
     <string name="shortcut_new_text_file" description="System Keyboard Shortcuts Helper label for creating a new text file (Ctrl+Shift+M). [CHAR_LIMIT=35]">New text file</string>
+    <string name="shortcut_toggle_star" description="System Keyboard Shortcuts Helper label for starring or unstarring the selection (Ctrl+S). [CHAR_LIMIT=35]">Add to / remove from Starred</string>
     <string name="shortcut_properties" description="System Keyboard Shortcuts Helper label for viewing file or folder properties (Ctrl+I). [CHAR_LIMIT=35]">Properties</string>
 
     <string name="shortcut_view_details" description="System Keyboard Shortcuts Helper label for switching to Details list view (Ctrl+1). [CHAR_LIMIT=35]">Details view</string>
@@ -594,6 +595,8 @@
     <string name="tooltip_open" description="Hover tooltip for the details pane Open icon button showing its keyboard shortcut. [CHAR_LIMIT=25]">Open (Enter)</string>
     <string name="tooltip_pin_to_sidebar" description="Hover tooltip for the details pane Pin icon button showing its keyboard shortcut. [CHAR_LIMIT=35]">Pin to sidebar (Ctrl+B)</string>
     <string name="tooltip_unpin_from_sidebar" description="Hover tooltip for the details pane Unpin icon button showing its keyboard shortcut. [CHAR_LIMIT=40]">Unpin from sidebar (Ctrl+B)</string>
+    <string name="tooltip_add_to_starred" description="Hover tooltip for the details pane Star icon button showing its keyboard shortcut. [CHAR_LIMIT=35]">Add to Starred (Ctrl+S)</string>
+    <string name="tooltip_remove_from_starred" description="Hover tooltip for the details pane Star icon button when already starred showing its keyboard shortcut. [CHAR_LIMIT=40]">Remove from Starred (Ctrl+S)</string>
     <string name="tooltip_rename" description="Hover tooltip for the details pane Rename icon button showing its keyboard shortcut. [CHAR_LIMIT=25]">Rename (F2)</string>
     <string name="tooltip_properties" description="Hover tooltip for the details pane Properties icon button showing its keyboard shortcut. [CHAR_LIMIT=32]">Properties (Ctrl+I)</string>
     <string name="tooltip_quicklook_close" description="Hover tooltip for the Quick Look Close button showing its keyboard shortcut. [CHAR_LIMIT=30]">Close (Space)</string>

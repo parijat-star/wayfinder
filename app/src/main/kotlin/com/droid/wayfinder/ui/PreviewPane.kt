@@ -136,7 +136,7 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                     }
                     else -> {
                         Preview(null, icuStringResource(R.string.selected_count_plural, sel.size), "Multiple")
-                        Fact("Total size", formatSize(sel.filter { !it.isDir }.sumOf { it.size }))
+                        Fact("Total size", formatSize(sel.filter { !it.isDir }.sumOf { it.size.coerceAtLeast(0L) }))
                         Fact("Folders", sel.count { it.isDir }.toString())
                         Fact("Files", sel.count { !it.isDir }.toString())
                     }
@@ -159,7 +159,8 @@ private fun Preview(
     val ctx = LocalContext.current
     val canQuickLook = entry != null && vm != null && !entry.isServer && !entry.isShare
     val quickLookLabel = stringResource(R.string.action_quick_look)
-    val audioArt by produceState<ImageBitmap?>(null, entry?.path, entry?.modified, entry?.isLink, entry?.mode) {
+    val audioArt by produceState<ImageBitmap?>(null, entry?.path, entry?.size, entry?.modified, entry?.isLink, entry?.mode) {
+        value = null
         value = if (
             entry != null &&
             vm != null &&
@@ -217,6 +218,7 @@ private fun Preview(
 @Composable
 private fun MediaAndImageFacts(vm: BrowserViewModel, e: FileEntry) {
     val meta by produceState<PreviewMetadata?>(null, e.path, e.size, e.modified, e.isLink, e.mode) {
+        value = null
         value = vm.inspectPreviewMetadata(e)
     }
     val m = meta ?: return
@@ -347,7 +349,8 @@ private fun PreviewActions(vm: BrowserViewModel, s: AppState, e: FileEntry, inTr
         }
         if (!e.isServer && !e.isShare && !inTrash) {
             val starDesc = stringResource(if (starred) R.string.action_remove_from_starred else R.string.action_add_to_starred)
-            ActionTooltip(starDesc) {
+            val starTooltip = stringResource(if (starred) R.string.tooltip_remove_from_starred else R.string.tooltip_add_to_starred)
+            ActionTooltip(starTooltip) {
                 Box(
                     Modifier.size(48.dp)
                         .focusRing(CircleShape)
@@ -391,12 +394,12 @@ private fun PreviewActions(vm: BrowserViewModel, s: AppState, e: FileEntry, inTr
         }
         if (FsPath.isOneDrive(e.path)) {
             FilledTonalButton({ vm.openInOneDriveWeb(e.path) }, modifier = webBtnMod, contentPadding = webBtnPadding) {
-                Text(stringResource(R.string.onedrive_action_open_web), maxLines = 1, softWrap = false)
+                Text(stringResource(R.string.onedrive_action_open_web), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
         }
         if (FsPath.isDropbox(e.path)) {
             FilledTonalButton({ vm.openInDropboxWeb(e.path) }, modifier = webBtnMod, contentPadding = webBtnPadding) {
-                Text(stringResource(R.string.dropbox_action_open_web), maxLines = 1, softWrap = false)
+                Text(stringResource(R.string.dropbox_action_open_web), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -406,7 +409,8 @@ private fun PreviewActions(vm: BrowserViewModel, s: AppState, e: FileEntry, inTr
 @Composable
 private fun TextSnippet(vm: BrowserViewModel, e: FileEntry) {
     val cs = MaterialTheme.colorScheme
-    val text by produceState<String?>(null, e.path, e.modified, e.isLink, e.mode) {
+    val text by produceState<String?>(null, e.path, e.size, e.modified, e.isLink, e.mode) {
+        value = null
         value = withContext(Dispatchers.IO) {
             if (!vm.isSafeLocalRegularFile(e)) return@withContext null
             runCatching {
