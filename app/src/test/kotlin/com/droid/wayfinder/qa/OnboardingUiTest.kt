@@ -73,8 +73,9 @@ class OnboardingUiTest {
         val settings = com.droid.wayfinder.data.Settings(ctx)
         settings.onboardingCompleted = false
         settings.onboardingAwaitingFileAccess = false
+        settings.onboardingAtOpenWith = false
         settings.shownDefaultHandlerPrompt = false
-        OnboardingOpenWithBridge.clear()
+        OnboardingOpenWithBridge.clear(ctx)
         MainActivity.hasAccessOverride = null
         MainActivity.onboardingAutoStartOverride = null
         MainActivity.firstRunDesktopSnapshotOverride = null
@@ -84,7 +85,8 @@ class OnboardingUiTest {
     fun tearDown() {
         h?.close()
         h = null
-        OnboardingOpenWithBridge.clear()
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        OnboardingOpenWithBridge.clear(ctx)
         MainActivity.hasAccessOverride = null
         MainActivity.onboardingAutoStartOverride = null
         MainActivity.firstRunDesktopSnapshotOverride = null
@@ -383,6 +385,111 @@ class OnboardingUiTest {
                 assertFalse("Picker launch must stay in place without maximized relaunch", activity.isFinishing)
                 assertEquals(null, shadowOf(activity).nextStartedActivityForResult)
             }
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test
+    fun bridgeDisarmsOnCancelRecreationSavesStepExternalGrantSkipsDuplicateWelcomeAndCustomizeFallbackScrolls() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val settings = com.droid.wayfinder.data.Settings(ctx)
+
+        // 1. Persisted bridge state survives in-memory reset, and resuming without selection disarms awaiting window.
+        OnboardingOpenWithBridge.markAwaiting(ctx, nowMs = 10_000L)
+        assertTrue(OnboardingOpenWithBridge.isAwaiting(ctx, nowMs = 11_000L))
+        assertTrue(OnboardingOpenWithBridge.consumeIfAwaiting(ctx, nowMs = 12_000L))
+        assertTrue(OnboardingOpenWithBridge.consumeHandledSignal(ctx))
+        assertFalse(OnboardingOpenWithBridge.isAwaiting(ctx, nowMs = 12_500L))
+
+        OnboardingOpenWithBridge.markAwaiting(ctx)
+        assertTrue(OnboardingOpenWithBridge.isAwaiting(ctx))
+        OnboardingOpenWithBridge.disarmAwaiting(ctx)
+        assertFalse("Returning from cancelled chooser must disarm awaiting window", OnboardingOpenWithBridge.isAwaiting(ctx))
+
+        // 2. Activity recreation while on FileAccess Step 2 preserves Step 2 via rememberSaveable,
+        // and external storage grant advances directly to OpenWith without repeating Welcome.
+        settings.onboardingCompleted = false
+        settings.onboardingAwaitingFileAccess = false
+        settings.onboardingAtOpenWith = false
+        settings.shownDefaultHandlerPrompt = false
+        MainActivity.hasAccessOverride = { false }
+
+        ActivityScenario.launch(MainActivity::class.java).use { sc ->
+            rule.onNodeWithTag(ONBOARDING_WELCOME_TAG).assertIsDisplayed()
+            rule.onNodeWithText("Get started").performClick()
+            rule.waitForIdle()
+            rule.onNodeWithTag(ONBOARDING_FILES_TAG).assertIsDisplayed()
+
+            sc.recreate()
+            rule.waitForIdle()
+            rule.onNodeWithTag(ONBOARDING_FILES_TAG).assertIsDisplayed()
+
+            // Grant permission externally without tapping "Grant All Files Access" -> advances straight to OpenWith.
+            MainActivity.hasAccessOverride = { true }
+            sc.moveToState(Lifecycle.State.STARTED)
+            sc.moveToState(Lifecycle.State.RESUMED)
+            rule.waitForIdle()
+            rule.onNodeWithTag(ONBOARDING_OPEN_WITH_TAG).assertIsDisplayed()
+            rule.onNodeWithTag(ONBOARDING_WELCOME_TAG).assertDoesNotExist()
+        }
+
+        // 3. Upgrading legacy user (shownDefaultHandlerPrompt = true, onboardingCompleted = false) skips re-prompting.
+        settings.onboardingCompleted = false
+        settings.onboardingAwaitingFileAccess = false
+        settings.onboardingAtOpenWith = false
+        settings.shownDefaultHandlerPrompt = true
+        MainActivity.hasAccessOverride = { true }
+        MainActivity.onboardingAutoStartOverride = true
+        ActivityScenario.launch(MainActivity::class.java).use {
+            rule.waitForIdle()
+            rule.onNodeWithTag(ONBOARDING_WELCOME_TAG).assertDoesNotExist()
+            rule.onNodeWithTag(ONBOARDING_OPEN_WITH_TAG).assertDoesNotExist()
+            assertTrue("Legacy upgrading user should be migrated to onboardingCompleted", settings.onboardingCompleted)
+        }
+        MainActivity.onboardingAutoStartOverride = null
+
+        // 4. When all cloud/network modules are hidden and colorTags is enabled, Step 5/5 scrolls Customize sidebar into view
+        // and focuses the Next/Done button inside the coachmark card while blocking Tab escape into the workspace.
+        SharedUi.setSidebarVisibility(
+            com.droid.wayfinder.data.SidebarVisibility(
+                hidden = setOf(
+                    com.droid.wayfinder.data.SidebarModule.GoogleDrive,
+                    com.droid.wayfinder.data.SidebarModule.OneDrive,
+                    com.droid.wayfinder.data.SidebarModule.Dropbox,
+                    com.droid.wayfinder.data.SidebarModule.NetworkAndCloud,
+                ),
+            ),
+        )
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { sc ->
+                rule.waitForIdle()
+                sc.onActivity { activity ->
+                    val vmField = MainActivity::class.java.getDeclaredField("vmOrNull").apply { isAccessible = true }
+                    val vm = vmField.get(activity) as com.droid.wayfinder.ui.BrowserViewModel
+                    vm.startOnboardingReplay()
+                }
+                rule.waitForIdle()
+                rule.onNodeWithText("Get started").performClick()
+                rule.waitForIdle()
+                rule.onNodeWithText("Skip for now").performClick()
+                rule.waitForIdle()
+
+                // Press Tab multiple times: focus stays inside onboarding coachmark controls.
+                repeat(4) {
+                    rule.onNodeWithTag(ONBOARDING_SPOTLIGHT_TAG).performKeyInput { pressKey(Key.Tab) }
+                    rule.waitForIdle()
+                }
+
+                // Advance to Step 5/5 (NetworkStorage -> customize_fallback below 7 Color Tags).
+                repeat(4) {
+                    rule.onNodeWithText("Next").performClick()
+                    rule.waitForIdle()
+                }
+                rule.onNodeWithText("5 of 5").assertIsDisplayed()
+                rule.onNodeWithText("Customize sidebar…").assertIsDisplayed()
+            }
+        } finally {
+            SharedUi.setSidebarVisibility(com.droid.wayfinder.data.SidebarVisibility())
         }
     }
 }

@@ -1434,13 +1434,28 @@ private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         TextButton(onClick = onDismiss, modifier = btnMod) {
-                            Text(stringResource(R.string.default_handler_not_now), maxLines = 1, softWrap = false)
+                            Text(
+                                stringResource(R.string.default_handler_not_now),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         OutlinedButton(onClick = { onDismiss(); openAppDefaultSettings(ctx) }, modifier = btnMod) {
-                            Text(stringResource(R.string.default_handler_app_settings), maxLines = 1, softWrap = false)
+                            Text(
+                                stringResource(R.string.default_handler_app_settings),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         Button(onClick = { onDismiss(); launchOpenWithChooser(ctx, fromOnboarding = false) }, modifier = btnMod) {
-                            Text(stringResource(R.string.default_handler_setup_button), maxLines = 1, softWrap = false)
+                            Text(
+                                stringResource(R.string.default_handler_setup_button),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }

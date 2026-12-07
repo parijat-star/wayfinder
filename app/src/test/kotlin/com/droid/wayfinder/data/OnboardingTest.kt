@@ -419,5 +419,52 @@ class OnboardingTest {
                 isChromeOsArc = false,
             ),
         )
+
+        // Upgrading legacy user who already dismissed DefaultHandlerPrompt -> no forced maximize relaunch.
+        assertNull(
+            computeFirstRunMaximizeLaunchBounds(
+                onboardingCompleted = false,
+                isPickerIntent = false,
+                isSecondaryOrExternalLaunch = false,
+                alreadyAttemptedMaximizedLaunch = false,
+                isInMultiWindowMode = true,
+                supportsDesktopFreeform = true,
+                smallestDisplayWidthDp = 800f,
+                currentBounds = unmaximized,
+                stableMaxBounds = stable,
+                isChromeOsArc = false,
+                alreadyPromptedLegacyDefaultHandler = true,
+            ),
+        )
+
+        // Docked side-by-side or top/bottom split-screen -> preserved without breaking split-screen.
+        assertNull(
+            computeFirstRunMaximizeLaunchBounds(
+                onboardingCompleted = false,
+                isPickerIntent = false,
+                isSecondaryOrExternalLaunch = false,
+                alreadyAttemptedMaximizedLaunch = false,
+                isInMultiWindowMode = true,
+                supportsDesktopFreeform = true,
+                smallestDisplayWidthDp = 800f,
+                currentBounds = WindowPixelBounds(0, 48, 1280, 1504),
+                stableMaxBounds = stable,
+                isChromeOsArc = false,
+            ),
+        )
+        assertNull(
+            computeFirstRunMaximizeLaunchBounds(
+                onboardingCompleted = false,
+                isPickerIntent = false,
+                isSecondaryOrExternalLaunch = false,
+                alreadyAttemptedMaximizedLaunch = false,
+                isInMultiWindowMode = true,
+                supportsDesktopFreeform = true,
+                smallestDisplayWidthDp = 800f,
+                currentBounds = WindowPixelBounds(0, 48, 2560, 776),
+                stableMaxBounds = stable,
+                isChromeOsArc = false,
+            ),
+        )
     }
 }

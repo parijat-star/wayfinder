@@ -22,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -43,7 +44,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null &&
             intent?.action == android.app.DownloadManager.ACTION_VIEW_DOWNLOADS &&
-            com.droid.wayfinder.ui.OnboardingOpenWithBridge.consumeIfAwaiting()
+            com.droid.wayfinder.ui.OnboardingOpenWithBridge.consumeIfAwaiting(this)
         ) {
             finish()
             return
@@ -98,26 +99,41 @@ class MainActivity : ComponentActivity() {
             WayfinderTheme(dark) {
                 val appSettings = remember { com.droid.wayfinder.data.Settings(this@MainActivity) }
                 var granted by remember { mutableStateOf(hasAccess()) }
-                val showWelcomeBeforeAccess = remember {
+                val showWelcomeBeforeAccess = rememberSaveable {
                     !isPickerActivityIntent(intent) &&
                         !appSettings.onboardingCompleted &&
-                        !appSettings.onboardingAwaitingFileAccess
+                        !appSettings.shownDefaultHandlerPrompt &&
+                        !appSettings.onboardingAwaitingFileAccess &&
+                        !appSettings.onboardingAtOpenWith
                 }
-                var attemptedGrant by remember { mutableStateOf(false) }
-                var returnedWithoutGrant by remember { mutableStateOf(false) }
+                var sawPreAccessHost by rememberSaveable { mutableStateOf(!granted) }
+                var attemptedGrant by rememberSaveable { mutableStateOf(false) }
+                var returnedWithoutGrant by rememberSaveable { mutableStateOf(false) }
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                     PrivilegedDocumentsAlias.sync(this@MainActivity)
                     val nowGranted = hasAccess()
                     if (attemptedGrant && !nowGranted) {
                         returnedWithoutGrant = true
                     }
+                    if (sawPreAccessHost && nowGranted) {
+                        sawPreAccessHost = false
+                        if (!isPickerActivityIntent(intent) &&
+                            !appSettings.onboardingCompleted &&
+                            !appSettings.shownDefaultHandlerPrompt
+                        ) {
+                            appSettings.onboardingAwaitingFileAccess = true
+                        }
+                    }
                     granted = nowGranted
                     applyStatusBarVisibility(SharedUi.hideStatusBar.value)
                     if (nowGranted &&
-                        com.droid.wayfinder.ui.OnboardingOpenWithBridge.consumeHandledSignal() &&
                         vmOrNull?.state?.value?.onboarding?.phase == com.droid.wayfinder.data.OnboardingPhase.OpenWith
                     ) {
-                        vmOrNull?.onboardingStartSpotlight()
+                        if (com.droid.wayfinder.ui.OnboardingOpenWithBridge.consumeHandledSignal(this@MainActivity)) {
+                            vmOrNull?.onboardingStartSpotlight()
+                        } else {
+                            com.droid.wayfinder.ui.OnboardingOpenWithBridge.disarmAwaiting(this@MainActivity)
+                        }
                     }
                     vmOrNull?.refreshAll()
                 }
@@ -130,13 +146,16 @@ class MainActivity : ComponentActivity() {
                             intent?.removeExtra(BrowserViewModel.EXTRA_PATH)
                         }
                         val shouldAutoStartOnboarding = onboardingAutoStartOverride
-                            ?: (hasAccessOverride == null || appSettings.onboardingAwaitingFileAccess)
+                            ?: (hasAccessOverride == null ||
+                                appSettings.onboardingAwaitingFileAccess ||
+                                appSettings.onboardingAtOpenWith)
                         if (shouldAutoStartOnboarding) {
                             vm.maybeStartOnboarding()
                         }
                     }
                     AppRoot(vm)
                 } else {
+                    sawPreAccessHost = true
                     com.droid.wayfinder.ui.PreAccessOnboardingHost(
                         showWelcomeFirst = showWelcomeBeforeAccess,
                         returnedWithoutGrant = returnedWithoutGrant,
@@ -268,10 +287,16 @@ class MainActivity : ComponentActivity() {
         val i = intent
         val isPicker = isPickerActivityIntent(i) || i?.getBooleanExtra(BrowserViewModel.EXTRA_PICKER, false) == true
         val isSecondaryOrExternal = (i?.action != null && i.action != Intent.ACTION_MAIN) ||
+            i?.data != null ||
+            i?.clipData != null ||
             i?.getBooleanExtra(BrowserViewModel.EXTRA_NEW_WINDOW, false) == true ||
+            i?.getBooleanExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, false) == true ||
             i?.getStringExtra(BrowserViewModel.EXTRA_PATH) != null ||
             i?.getStringExtra(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID) != null
         val alreadyAttempted = i?.getBooleanExtra(EXTRA_ONBOARDING_MAXIMIZED, false) == true
+        val alreadyPromptedLegacy = appSettings.shownDefaultHandlerPrompt &&
+            !appSettings.onboardingAwaitingFileAccess &&
+            !appSettings.onboardingAtOpenWith
         val snapshot = readDesktopWindowSnapshot()
         val targetBounds = com.droid.wayfinder.data.computeFirstRunMaximizeLaunchBounds(
             onboardingCompleted = appSettings.onboardingCompleted,
@@ -284,6 +309,7 @@ class MainActivity : ComponentActivity() {
             currentBounds = snapshot.currentBounds,
             stableMaxBounds = snapshot.stableMaxBounds,
             isChromeOsArc = snapshot.isChromeOsArc,
+            alreadyPromptedLegacyDefaultHandler = alreadyPromptedLegacy,
         ) ?: return false
 
         val relaunch = Intent(this, MainActivity::class.java).apply {
@@ -699,7 +725,7 @@ class MainActivity : ComponentActivity() {
         if (intent.action == android.app.DownloadManager.ACTION_VIEW_DOWNLOADS &&
             vm?.state?.value?.onboarding?.phase == com.droid.wayfinder.data.OnboardingPhase.OpenWith
         ) {
-            com.droid.wayfinder.ui.OnboardingOpenWithBridge.clear()
+            com.droid.wayfinder.ui.OnboardingOpenWithBridge.clear(this)
             vm.onboardingStartSpotlight()
             return
         }

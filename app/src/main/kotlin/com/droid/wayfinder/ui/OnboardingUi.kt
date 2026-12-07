@@ -112,6 +112,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -143,7 +144,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -175,45 +178,78 @@ internal const val ONBOARDING_SPOTLIGHT_CARD_TAG = "onboarding_spotlight_card"
 internal object OnboardingOpenWithBridge {
     private const val TIMEOUT_MS = 180_000L
 
-    @Volatile
     private var awaitingSinceMs: Long = 0L
-
-    @Volatile
     private var handledSignal: Boolean = false
 
-    fun markAwaiting() {
-        awaitingSinceMs = System.currentTimeMillis()
+    @Synchronized
+    fun markAwaiting(context: Context? = null, nowMs: Long = System.currentTimeMillis()) {
+        awaitingSinceMs = nowMs
         handledSignal = false
+        context?.let {
+            val s = com.droid.wayfinder.data.Settings(it)
+            s.onboardingOpenWithAwaitingSinceMs = nowMs
+            s.onboardingOpenWithHandled = false
+        }
     }
 
-    fun isAwaiting(): Boolean {
-        val ts = awaitingSinceMs
-        if (ts == 0L) return false
-        if (System.currentTimeMillis() - ts > TIMEOUT_MS) {
+    @Synchronized
+    fun isAwaiting(context: Context? = null, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val persistedTs = context?.let { com.droid.wayfinder.data.Settings(it).onboardingOpenWithAwaitingSinceMs } ?: 0L
+        val ts = maxOf(awaitingSinceMs, persistedTs)
+        if (ts <= 0L) return false
+        if (nowMs - ts > TIMEOUT_MS) {
             awaitingSinceMs = 0L
+            context?.let { com.droid.wayfinder.data.Settings(it).onboardingOpenWithAwaitingSinceMs = 0L }
             return false
         }
         return true
     }
 
     /** Called by a newly spawned [MainActivity] when Android forwards ACTION_VIEW_DOWNLOADS to it. */
-    fun consumeIfAwaiting(): Boolean {
-        if (!isAwaiting()) return false
+    @Synchronized
+    fun consumeIfAwaiting(context: Context? = null, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!isAwaiting(context, nowMs)) return false
         awaitingSinceMs = 0L
         handledSignal = true
+        context?.let {
+            val s = com.droid.wayfinder.data.Settings(it)
+            s.onboardingOpenWithAwaitingSinceMs = 0L
+            s.onboardingOpenWithHandled = true
+        }
         return true
     }
 
-    /** Called on ON_RESUME of the original onboarding window to advance to the Spotlight tour. */
-    fun consumeHandledSignal(): Boolean {
-        if (!handledSignal) return false
+    /** Called on ON_RESUME / ViewModel restore of the original onboarding window to advance to the Spotlight tour. */
+    @Synchronized
+    fun consumeHandledSignal(context: Context? = null): Boolean {
+        val persistedHandled = context?.let { com.droid.wayfinder.data.Settings(it).onboardingOpenWithHandled } ?: false
+        if (!handledSignal && !persistedHandled) return false
         handledSignal = false
+        awaitingSinceMs = 0L
+        context?.let {
+            val s = com.droid.wayfinder.data.Settings(it)
+            s.onboardingOpenWithHandled = false
+            s.onboardingOpenWithAwaitingSinceMs = 0L
+        }
         return true
     }
 
-    fun clear() {
+    /** Disarms the awaiting window when the user returns from the chooser without selecting Wayfinder. */
+    @Synchronized
+    fun disarmAwaiting(context: Context? = null) {
+        awaitingSinceMs = 0L
+        context?.let { com.droid.wayfinder.data.Settings(it).onboardingOpenWithAwaitingSinceMs = 0L }
+    }
+
+    @Synchronized
+    fun clear(context: Context? = null) {
         awaitingSinceMs = 0L
         handledSignal = false
+        context?.let {
+            val s = com.droid.wayfinder.data.Settings(it)
+            s.onboardingOpenWithAwaitingSinceMs = 0L
+            s.onboardingOpenWithHandled = false
+        }
     }
 }
 
@@ -230,7 +266,7 @@ internal fun openAppDefaultSettings(ctx: Context) {
 }
 
 internal fun launchOpenWithChooser(ctx: Context, fromOnboarding: Boolean = false) {
-    if (fromOnboarding) OnboardingOpenWithBridge.markAwaiting()
+    if (fromOnboarding) OnboardingOpenWithBridge.markAwaiting(ctx)
     val downloadsIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
         if (ctx is Activity) {
             addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -239,7 +275,7 @@ internal fun launchOpenWithChooser(ctx: Context, fromOnboarding: Boolean = false
         }
     }
     if (runCatching { ctx.startActivity(downloadsIntent) }.isFailure) {
-        if (fromOnboarding) OnboardingOpenWithBridge.clear()
+        if (fromOnboarding) OnboardingOpenWithBridge.clear(ctx)
         openAppDefaultSettings(ctx)
     }
 }
@@ -353,7 +389,7 @@ fun PreAccessOnboardingHost(
     returnedWithoutGrant: Boolean,
     onGrantFileAccess: () -> Unit,
 ) {
-    var onFileAccessStep by remember(showWelcomeFirst) { mutableStateOf(!showWelcomeFirst) }
+    var onFileAccessStep by rememberSaveable(showWelcomeFirst) { mutableStateOf(!showWelcomeFirst) }
     val isDark = LocalIsDarkTheme.current
 
     BackHandler(enabled = showWelcomeFirst && onFileAccessStep) {
@@ -898,14 +934,14 @@ private fun OnboardingScrimModal(
 ) {
     val isDark = LocalIsDarkTheme.current
     val scrimInteraction = remember { MutableInteractionSource() }
-    val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
     BackHandler(enabled = onDismissRequest != null) { onDismissRequest?.invoke() }
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .focusRequester(focusRequester)
-            .focusable()
+            .semantics {
+                isTraversalGroup = true
+                traversalIndex = -100f
+            }
             .onPreviewKeyEvent { e ->
                 if (e.type == KeyEventType.KeyDown && e.key == Key.Escape && onDismissRequest != null) {
                     onDismissRequest()
@@ -987,7 +1023,12 @@ fun WayfinderWelcomeCard(
                             onClick = onSkipReplay,
                             modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                         ) {
-                            Text(stringResource(R.string.onboarding_spotlight_skip), maxLines = 1, softWrap = false)
+                            Text(
+                                stringResource(R.string.onboarding_spotlight_skip),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -1073,6 +1114,7 @@ fun WayfinderWelcomeCard(
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.width(8.dp))
                     Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1244,7 +1286,12 @@ fun FileAccessPermissionCard(
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.onboarding_back), maxLines = 1, softWrap = false)
+                        Text(
+                            stringResource(R.string.onboarding_back),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
@@ -1419,6 +1466,7 @@ private fun OpenWithOnboardingCard(
                             text = stringResource(R.string.default_handler_app_settings),
                             maxLines = 1,
                             softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
 
@@ -1432,6 +1480,7 @@ private fun OpenWithOnboardingCard(
                                 text = stringResource(R.string.onboarding_continue_tour),
                                 maxLines = 1,
                                 softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Spacer(Modifier.width(6.dp))
                             Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1445,6 +1494,7 @@ private fun OpenWithOnboardingCard(
                                 text = stringResource(R.string.onboarding_skip_for_now),
                                 maxLines = 1,
                                 softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -1471,11 +1521,14 @@ private fun SpotlightOnboardingOverlay(
     val density = LocalDensity.current
     val scrimInteraction = remember { MutableInteractionSource() }
     val overlayFocus = remember { FocusRequester() }
+    val cardPrimaryFocus = remember { FocusRequester() }
     val isLastStep = state.spotlightIndex >= state.totalSpotlightSteps - 1
 
     val stepRipple = remember { Animatable(0f) }
     LaunchedEffect(state.spotlightIndex) {
-        runCatching { overlayFocus.requestFocus() }
+        if (runCatching { cardPrimaryFocus.requestFocus() }.isFailure) {
+            runCatching { overlayFocus.requestFocus() }
+        }
         stepRipple.snapTo(0f)
         stepRipple.animateTo(1f, animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing))
     }
@@ -1485,6 +1538,10 @@ private fun SpotlightOnboardingOverlay(
         modifier = Modifier
             .testTag(ONBOARDING_SPOTLIGHT_TAG)
             .fillMaxSize()
+            .semantics {
+                isTraversalGroup = true
+                traversalIndex = -100f
+            }
             .focusRequester(overlayFocus)
             .focusable()
             .onPreviewKeyEvent { e ->
@@ -1714,7 +1771,12 @@ private fun SpotlightOnboardingOverlay(
                         onClick = onSkip,
                         modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(CircleShape),
                     ) {
-                        Text(stringResource(R.string.onboarding_spotlight_skip), maxLines = 1, softWrap = false)
+                        Text(
+                            stringResource(R.string.onboarding_spotlight_skip),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1726,18 +1788,27 @@ private fun SpotlightOnboardingOverlay(
                                 modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(CircleShape),
                                 shape = CircleShape,
                             ) {
-                                Text(stringResource(R.string.onboarding_back), maxLines = 1, softWrap = false)
+                                Text(
+                                    stringResource(R.string.onboarding_back),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                         Button(
                             onClick = onNext,
-                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(CircleShape),
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .focusRequester(cardPrimaryFocus)
+                                .focusRing(CircleShape),
                             shape = CircleShape,
                         ) {
                             Text(
                                 text = stringResource(if (isLastStep) R.string.onboarding_spotlight_done else R.string.onboarding_spotlight_next),
                                 maxLines = 1,
                                 softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
@@ -1761,6 +1832,7 @@ private fun OnboardingStepBadge(text: String) {
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
             maxLines = 1,
             softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

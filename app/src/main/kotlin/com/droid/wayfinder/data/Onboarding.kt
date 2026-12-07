@@ -425,8 +425,10 @@ fun computeFirstRunMaximizeLaunchBounds(
     currentBounds: WindowPixelBounds,
     stableMaxBounds: WindowPixelBounds,
     isChromeOsArc: Boolean,
+    alreadyPromptedLegacyDefaultHandler: Boolean = false,
 ): WindowPixelBounds? {
     if (onboardingCompleted ||
+        alreadyPromptedLegacyDefaultHandler ||
         isPickerIntent ||
         isSecondaryOrExternalLaunch ||
         alreadyAttemptedMaximizedLaunch
@@ -440,6 +442,17 @@ fun computeFirstRunMaximizeLaunchBounds(
     val widthRatio = currentBounds.width.toFloat() / stableMaxBounds.width.toFloat()
     val heightRatio = currentBounds.height.toFloat() / stableMaxBounds.height.toFloat()
     if (widthRatio >= 0.96f && heightRatio >= 0.96f) return null
+
+    // Respect docked split-screen / snapped half-screen multi-window layouts (full height docked to
+    // left/right edge, or full width docked to top/bottom edge).
+    val edgeTol = 12
+    val dockedLeftOrRightSplit = heightRatio >= 0.96f && widthRatio <= 0.75f &&
+        (kotlin.math.abs(currentBounds.left - stableMaxBounds.left) <= edgeTol ||
+            kotlin.math.abs(currentBounds.right - stableMaxBounds.right) <= edgeTol)
+    val dockedTopOrBottomSplit = widthRatio >= 0.96f && heightRatio <= 0.75f &&
+        (kotlin.math.abs(currentBounds.top - stableMaxBounds.top) <= edgeTol ||
+            kotlin.math.abs(currentBounds.bottom - stableMaxBounds.bottom) <= edgeTol)
+    if (dockedLeftOrRightSplit || dockedTopOrBottomSplit) return null
 
     return if (isChromeOsArc) WindowPixelBounds.EMPTY else stableMaxBounds
 }

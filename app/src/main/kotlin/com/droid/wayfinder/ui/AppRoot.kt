@@ -988,14 +988,16 @@ fun AppRoot(vm: BrowserViewModel) {
             Box(
                 Modifier.size(0.dp)
                     .focusRequester(rootFocus)
-                    .focusProperties { canFocus = !anyChildFocused }
+                    .focusProperties { canFocus = !anyChildFocused && !s.onboarding.isActive }
                     .focusable(),
             )
             Column(
-                Modifier.fillMaxSize().windowInsetsPadding(
-                    WindowInsets.systemBars.union(WindowInsets.displayCutout)
-                        .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-                ),
+                Modifier.fillMaxSize()
+                    .focusProperties { canFocus = !s.onboarding.isActive }
+                    .windowInsetsPadding(
+                        WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                    ),
             ) {
                 Box(Modifier.onFocusChanged { titleZoneFocused = it.hasFocus }.reclaimFocus(vm, fm, focusCoord, rootFocus)) {
                     TitleBar(vm, s) { off, items -> menu.show(off, items) }
@@ -1044,13 +1046,21 @@ fun AppRoot(vm: BrowserViewModel) {
                 }
             }
             if (isCompactViewport && s.compactSidebarOpen) {
-                Box(Modifier.onFocusChanged { drawerZoneFocused = it.hasFocus }) {
+                Box(
+                    Modifier
+                        .focusProperties { canFocus = !s.onboarding.isActive }
+                        .onFocusChanged { drawerZoneFocused = it.hasFocus },
+                ) {
                     CompactSidebarDrawer(vm, s)
                 }
             } else if (drawerZoneFocused) {
                 SideEffect { drawerZoneFocused = false }
             }
-            Box(Modifier.onFocusChanged { quickLookZoneFocused = it.hasFocus }) {
+            Box(
+                Modifier
+                    .focusProperties { canFocus = !s.onboarding.isActive }
+                    .onFocusChanged { quickLookZoneFocused = it.hasFocus },
+            ) {
                 QuickLook(vm, s)
             }
             if (s.paletteOpen) {
@@ -1151,7 +1161,7 @@ private fun CompactSidebarDrawer(vm: BrowserViewModel, s: AppState) {
         withFrameNanos { }
         if (!focusCoord.requestDrawerFirst()) focusCoord.requestSidebarFirst()
     }
-    BackHandler(enabled = true) { vm.setCompactSidebarOpen(false) }
+    BackHandler(enabled = !s.onboarding.isActive) { vm.setCompactSidebarOpen(false) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val drawerWidth = minOf(304.dp, maxWidth * 0.86f)
         Box(

@@ -249,7 +249,8 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
         (if (vis.phone) phoneRows.size else 0) +
         s.workProfiles.size
     val anyCloudOrNetworkVisible = vis.googleDrive || vis.oneDrive || vis.dropbox || vis.networkAndCloud
-    val netScrollIdx = if (anyCloudOrNetworkVisible) locEndIdx + 1 else locEndIdx + 2
+    val colorTagsItemCount = if (vis.colorTags) 2 + ColorTag.entries.size else 0
+    val netScrollIdx = if (anyCloudOrNetworkVisible) locEndIdx + 1 else locEndIdx + 2 + colorTagsItemCount
     val currentLocations by rememberUpdatedState(locations)
     val currentTarget by rememberUpdatedState(treePath)
     // Alt+Shift+L: wait for the ancestors to load, then scroll the located folder into view.
