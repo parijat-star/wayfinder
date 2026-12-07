@@ -206,17 +206,32 @@ internal fun computeCaptionMetrics(
     )
 }
 
+private fun maxCaptionControlRectWidthPx(widthPx: Int, maxControlWidthPx: Int): Int {
+    if (widthPx <= 0) return Int.MAX_VALUE
+    val ratioCap = (widthPx * 0.45f).toInt()
+    val ceiling = (widthPx * 0.85f).toInt()
+    return if (maxControlWidthPx > 0) {
+        maxOf(ratioCap, maxControlWidthPx).coerceAtMost(ceiling)
+    } else {
+        ratioCap
+    }
+}
+
 private fun validDesktopCaptionControlRects(
     rects: List<AndroidRect>,
     capTopPx: Int,
     widthPx: Int,
     bottomTolerancePx: Int,
-): List<AndroidRect> = rects.filter {
-    !it.isEmpty &&
-        (widthPx <= 0 || it.width() < widthPx * 0.85f) &&
-        it.top in 0 until capTopPx &&
-        it.bottom > it.top &&
-        it.bottom <= capTopPx + bottomTolerancePx
+    maxControlWidthPx: Int,
+): List<AndroidRect> {
+    val maxWidth = maxCaptionControlRectWidthPx(widthPx, maxControlWidthPx)
+    return rects.filter {
+        !it.isEmpty &&
+            (widthPx <= 0 || it.width() <= maxWidth) &&
+            it.top in 0 until capTopPx &&
+            it.bottom > it.top &&
+            it.bottom <= capTopPx + bottomTolerancePx
+    }
 }
 
 /**
@@ -238,7 +253,8 @@ internal fun resolveDesktopCaptionTopInsetPx(
     val minCaptionBandPx = with(density) { 24.dp.roundToPx() }
     val bottomTolerancePx = with(density) { 4.dp.roundToPx() }
     val maxSymmetricPaddingPx = with(density) { 12.dp.roundToPx() }
-    val valid = validDesktopCaptionControlRects(rects, capTopPx, widthPx, bottomTolerancePx)
+    val maxControlWidthPx = with(density) { (260f * density.fontScale.coerceIn(1f, 1.35f)).dp.roundToPx() }
+    val valid = validDesktopCaptionControlRects(rects, capTopPx, widthPx, bottomTolerancePx, maxControlWidthPx)
     if (valid.isEmpty()) return 0
     val minTop = valid.minOf { it.top }
     val maxBottom = valid.maxOf { it.bottom }.coerceAtMost(capTopPx)
@@ -264,7 +280,8 @@ internal fun hasTopFlushDesktopCaptionRects(
 ): Boolean {
     if (capTopPx <= 0) return false
     val bottomTolerancePx = with(density) { 4.dp.roundToPx() }
-    val valid = validDesktopCaptionControlRects(rects, capTopPx, widthPx, bottomTolerancePx)
+    val maxControlWidthPx = with(density) { (260f * density.fontScale.coerceIn(1f, 1.35f)).dp.roundToPx() }
+    val valid = validDesktopCaptionControlRects(rects, capTopPx, widthPx, bottomTolerancePx, maxControlWidthPx)
     return valid.isNotEmpty() && resolveDesktopCaptionTopInsetPx(rects, capTopPx, widthPx, density) == 0
 }
 
@@ -282,8 +299,10 @@ internal fun resolveDesktopCaptionHorizontalInsets(
     widthPx: Int,
     edgeTolerancePx: Int,
     requireEdgeAnchored: Boolean = false,
+    maxControlWidthPx: Int = 0,
 ): Pair<Int, Int>? {
-    val valid = rects.filter { !it.isEmpty && (widthPx <= 0 || it.width() < widthPx * 0.85f) }
+    val maxWidth = maxCaptionControlRectWidthPx(widthPx, maxControlWidthPx)
+    val valid = rects.filter { !it.isEmpty && (widthPx <= 0 || it.width() <= maxWidth) }
     if (valid.isEmpty()) return null
 
     var left = 0
@@ -346,8 +365,14 @@ internal fun resolveCaptionHorizontalInsets(
     // scales) to clear cleanly without getting clipped at an icon-only width, while still capping
     // at 35% of window width on narrow freeform windows.
     val maxAppIconReserve = with(density) { (240f * density.fontScale.coerceIn(1f, 1.35f)).dp.roundToPx() }
+    val maxControlWidthPx = with(density) { (260f * density.fontScale.coerceIn(1f, 1.35f)).dp.roundToPx() }
     val minControlsReserve = with(density) { 144.dp.roundToPx() }
-    var (left, right) = resolveDesktopCaptionHorizontalInsets(rects, widthPx, edgeTolerancePx) ?: (0 to 0)
+    var (left, right) = resolveDesktopCaptionHorizontalInsets(
+        rects = rects,
+        widthPx = widthPx,
+        edgeTolerancePx = edgeTolerancePx,
+        maxControlWidthPx = maxControlWidthPx,
+    ) ?: (0 to 0)
     if (widthPx > 0) {
         val maxAppIcon = minOf(maxAppIconReserve, (widthPx * 0.35f).toInt())
         val minControls = minOf(minControlsReserve, (widthPx * 0.45f).toInt())
