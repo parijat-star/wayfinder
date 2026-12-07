@@ -65,6 +65,8 @@ class DesktopHomeScreenDragTest {
     fun setUp() {
         LocalUriResolver.mediaScannerOverride = null
         LocalUriResolver.mediaGrantCheckOverride = null
+        OutboundDragResolver.manageDocumentsOverride = null
+        OutboundDragResolver.invalidateCache()
         runCatching {
             val field = FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }
             (field.get(null) as? MutableMap<*, *>)?.clear()
@@ -75,6 +77,8 @@ class DesktopHomeScreenDragTest {
     fun tearDown() {
         LocalUriResolver.mediaScannerOverride = null
         LocalUriResolver.mediaGrantCheckOverride = null
+        OutboundDragResolver.manageDocumentsOverride = null
+        OutboundDragResolver.invalidateCache()
         harnesses.forEach { it.close() }
         tempDirs.forEach { FileInfo.deleteTree(it) }
     }
@@ -642,6 +646,217 @@ class DesktopHomeScreenDragTest {
         assertFalse(drag.isDropHover(FsPath.TRASH_ROOT))
     }
 
+    @Test
+    fun ancestorSymlinkConfinementAndDeviceProtectedDataDirRejection() {
+        val h = harness()
+        val mediaProvider = Robolectric.setupContentProvider(FakeFilesMediaProvider::class.java, MediaStore.AUTHORITY)
+        val thirdPartyProvider = Robolectric.setupContentProvider(FakeFilesMediaProvider::class.java, "com.other.fp")
+
+        // Outside directory not under shared storage (/storage/ or primary root)
+        val outsideDir = Files.createTempDirectory("outside-shared-").toFile()
+        tempDirs += outsideDir
+        val outsideSecret = File(outsideDir, "secret.txt").apply { writeText("top-secret") }
+
+        // Symlinked ancestor directory inside shared storage pointing outside shared storage
+        val downloadDir = h.dir("Download")
+        val symlinkDir = File(downloadDir, "EscapedDir")
+        Files.createSymbolicLink(symlinkDir.toPath(), outsideDir.toPath())
+        val escapedPath = File(symlinkDir, "secret.txt").path
+
+        assertNull(InboundDropResolver.validateLocalSharedPath(h.app, escapedPath, h.root.path))
+        mediaProvider.seed(escapedPath, id = 970L, mimeType = "text/plain")
+        val mediaUri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, 970L)
+        assertNull(InboundDropResolver.resolveMediaStoreLocalPath(h.app, mediaUri, h.root.path))
+        assertNull(
+            "MainActivity.localPathForContentUri must not fall through to raw _data when MediaStore path fails confinement",
+            MainActivity.localPathForContentUri(h.app, mediaUri, h.root.path),
+        )
+
+        thirdPartyProvider.seed(escapedPath, id = 1L, mimeType = "text/plain")
+        val thirdPartyUri = Uri.parse("content://com.other.fp/files/1")
+        assertNull(MainActivity.localPathForContentUri(h.app, thirdPartyUri, h.root.path))
+
+        val escapedDrag = OutboundDragResolver.buildPayload(h.app, listOf(escapedPath), primaryStorageRoot = h.root.path)!!
+        assertFalse(escapedDrag.hasContentUris)
+
+        // Device-protected storage directory must also be excluded
+        val prevDpsDir = h.app.applicationInfo.deviceProtectedDataDir
+        val dpsDir = prevDpsDir?.let(::File) ?: Files.createTempDirectory("dps-test-").toFile().also {
+            tempDirs += it
+            h.app.applicationInfo.deviceProtectedDataDir = it.path
+        }
+        try {
+            val dpsFile = File(dpsDir, "dps_secret.xml").apply {
+                parentFile?.mkdirs()
+                writeText("<secret/>")
+            }
+            tempDirs += dpsFile
+            assertTrue(LocalUriResolver.isExcludedFromExternalResolution(h.app, dpsFile.canonicalPath, dpsFile.path))
+            assertNull(InboundDropResolver.validateLocalSharedPath(h.app, dpsFile.path, h.root.path))
+            val dpsDrag = OutboundDragResolver.buildPayload(h.app, listOf(dpsFile.path), primaryStorageRoot = h.root.path)!!
+            assertFalse(dpsDrag.hasContentUris)
+        } finally {
+            h.app.applicationInfo.deviceProtectedDataDir = prevDpsDir
+        }
+    }
+
+    @Test
+    fun excludedAndroidDataObbExternalFilesTrashAndHiddenAncestorsNeverExportViaFileProvider() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val extRoot = Environment.getExternalStorageDirectory()
+        val androidDataFile = File(extRoot, "Android/data/com.example.app/files/token.json").apply {
+            parentFile?.mkdirs()
+            writeText("{}")
+        }
+        val androidObbFile = File(extRoot, "Android/obb/com.example.app/main.obb").apply {
+            parentFile?.mkdirs()
+            writeText("obb")
+        }
+        val ownExtFile = File(extRoot, "Android/data/${ctx.packageName}/files/own.txt").apply {
+            parentFile?.mkdirs()
+            writeText("own")
+        }
+        val trashFile = File(extRoot, ".Wayfinder-Trash/1700000_doc/report.pdf").apply {
+            parentFile?.mkdirs()
+            writeText("trashed")
+        }
+        val hiddenAncestorFile = File(extRoot, "Download/.vault/keys.txt").apply {
+            parentFile?.mkdirs()
+            writeText("keys")
+        }
+        tempDirs += listOf(
+            File(extRoot, "Android"),
+            File(extRoot, ".Wayfinder-Trash"),
+            File(extRoot, "Download/.vault"),
+        )
+
+        for (blocked in listOf(androidDataFile, androidObbFile, ownExtFile, trashFile, hiddenAncestorFile)) {
+            val payload = OutboundDragResolver.buildPayload(ctx, listOf(blocked.path))!!
+            assertFalse(
+                "Excluded or Trash/hidden-ancestor path ${blocked.path} must never export content:// URIs",
+                payload.hasContentUris,
+            )
+            assertFalse(payload.desktopHomeScreenCompatible)
+            assertEquals(0, payload.dragFlags())
+        }
+    }
+
+    @Test
+    fun manageDocumentsChecksDocumentWriteFlagsAndPrewarmServesUiThreadWithZeroQueries() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val safAuth = "com.example.ro.saf"
+        val safProvider = Robolectric.setupContentProvider(FakeSafTreeProvider::class.java, safAuth)
+        val treeUri = DocumentsContract.buildTreeDocumentUri(safAuth, "mount-root")
+        safProvider.addFile("mount-root/ro.pdf", "ro.pdf", "readonly", flags = 0)
+        safProvider.addFile(
+            "mount-root/rw.pdf",
+            "rw.pdf",
+            "writable",
+            flags = DocumentsContract.Document.FLAG_SUPPORTS_WRITE,
+        )
+        val mount = SafMount(id = "rom1", uri = treeUri.toString(), label = "Mount")
+
+        OutboundDragResolver.manageDocumentsOverride = true
+        val roPayload = OutboundDragResolver.buildPayload(
+            ctx = ctx,
+            paths = listOf("saf://rom1/ro.pdf"),
+            safMounts = listOf(mount),
+        )!!
+        assertTrue(roPayload.hasContentUris)
+        assertFalse("Read-only DocumentsProvider document must not set DRAG_FLAG_GLOBAL_URI_WRITE", roPayload.allWritable)
+        assertEquals(
+            View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_OPAQUE or View.DRAG_FLAG_GLOBAL_URI_READ,
+            roPayload.dragFlags(),
+        )
+
+        val rwPayload = OutboundDragResolver.buildPayload(
+            ctx = ctx,
+            paths = listOf("saf://rom1/rw.pdf"),
+            safMounts = listOf(mount),
+        )!!
+        assertTrue(rwPayload.hasContentUris)
+        assertTrue(rwPayload.allWritable)
+        assertTrue((rwPayload.dragFlags() and View.DRAG_FLAG_GLOBAL_URI_WRITE) != 0)
+        OutboundDragResolver.manageDocumentsOverride = null
+
+        // Prewarm off main thread -> UI-thread buildPayload(preferCache=true, allowBlockingIpc=false) issues 0 MediaStore queries
+        val mediaProvider = Robolectric.setupContentProvider(FakeFilesMediaProvider::class.java, MediaStore.AUTHORITY)
+        val workDir = File(Environment.getExternalStorageDirectory(), "Download/PrewarmDrag").apply { mkdirs() }
+        tempDirs += workDir
+        val f1 = File(workDir, "one.txt").apply { writeText("1") }
+        val f2 = File(workDir, "two.txt").apply { writeText("2") }
+        mediaProvider.seed(f1.canonicalPath, id = 981L, mimeType = "text/plain")
+        mediaProvider.seed(f2.canonicalPath, id = 982L, mimeType = "text/plain")
+
+        OutboundDragResolver.prewarm(ctx, listOf(f1.path, f2.path))
+        mediaProvider.queryCount.set(0)
+        val cachedPayload = OutboundDragResolver.buildPayload(
+            ctx = ctx,
+            paths = listOf(f1.path, f2.path),
+            preferCache = true,
+            allowBlockingIpc = false,
+        )!!
+        assertEquals(0, mediaProvider.queryCount.get())
+        assertTrue(cachedPayload.hasContentUris)
+        assertTrue(cachedPayload.desktopHomeScreenCompatible)
+        assertEquals(2, cachedPayload.clipData.itemCount)
+    }
+
+    @Test
+    fun failedImportsCleanUpPartialFilesAndFoldersAndDropTargetsRejectInvalidRoots() {
+        val h = harness()
+        // 1. LocalFileSystem.openOutput implements AbortableOutputStream and deletes partial file on abort()
+        val lfs = com.droid.wayfinder.data.LocalFileSystem()
+        val partialFile = File(h.dir("PartialTest"), "half.bin")
+        val out = lfs.openOutput(partialFile.path)
+        assertTrue(out is com.droid.wayfinder.data.AbortableOutputStream)
+        out.write(byteArrayOf(1, 2, 3, 4))
+        (out as com.droid.wayfinder.data.AbortableOutputStream).abort()
+        out.close()
+        assertFalse("Aborted local output stream must delete partial file", partialFile.exists())
+
+        // 2. Failing mid-tree SAF folder import deletes partially created destination folder
+        val safAuth = "com.example.fail.saf"
+        val safProvider = Robolectric.setupContentProvider(FakeSafTreeProvider::class.java, safAuth)
+        val treeUri = DocumentsContract.buildTreeDocumentUri(safAuth, "broken-root")
+        val dirDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, "broken-root")
+        safProvider.addDir("broken-root", "BrokenBundle", listOf("ok-child", "bad-child"))
+        safProvider.addFile("ok-child", "good.txt", "good-bytes")
+        safProvider.addFile("bad-child", "corrupt.txt", "boom", failOnOpen = true)
+
+        val destDir = h.dir("CleanTarget")
+        var done = false
+        h.vm.handleExternalDrop(listOf(dirDocUri), destDir.path) { done = true }
+        h.until(what = "failing SAF folder import finished and cleaned up partial directory") {
+            done
+        }
+        assertFalse(
+            "Partially imported folder must be deleted when a nested read fails",
+            File(destDir, "BrokenBundle").exists(),
+        )
+
+        // 3. External drop target validation rejects virtual collections, Trash paths, archives, and bare SMB hosts
+        assertFalse(InboundDropResolver.isAcceptableExternalDropTarget(FsPath.TRASH_ROOT))
+        assertFalse(InboundDropResolver.isAcceptableExternalDropTarget(FsPath.STARRED_ROOT))
+        assertFalse(InboundDropResolver.isAcceptableExternalDropTarget(FsPath.RECENTS_ROOT))
+        assertFalse(InboundDropResolver.isAcceptableExternalDropTarget(FsPath.SMB_ROOT))
+        assertFalse(InboundDropResolver.isAcceptableExternalDropTarget("tag://Urgent"))
+        assertFalse(InboundDropResolver.isAcceptableExternalDropTarget("/storage/emulated/0/.Wayfinder-Trash"))
+        assertFalse(InboundDropResolver.isAcceptableExternalDropTarget("/storage/emulated/0/.Wayfinder-Trash/slot1"))
+        assertFalse(InboundDropResolver.isAcceptableExternalDropTarget("smb://nas.local"))
+        assertFalse(InboundDropResolver.isAcceptableExternalDropTarget("smb://nas.local/"))
+        assertFalse(InboundDropResolver.isAcceptableExternalDropTarget("/storage/emulated/0/a.zip!/sub"))
+
+        assertTrue(InboundDropResolver.isAcceptableExternalDropTarget(FsPath.PHONE_ROOT))
+        assertTrue(InboundDropResolver.isAcceptableExternalDropTarget("/storage/emulated/0/Documents"))
+        assertTrue(InboundDropResolver.isAcceptableExternalDropTarget("smb://nas.local/media"))
+        assertTrue(InboundDropResolver.isAcceptableCrossWindowDropTarget(FsPath.TRASH_ROOT))
+        assertTrue(InboundDropResolver.isAcceptableCrossWindowDropTarget(FsPath.STARRED_ROOT))
+        assertTrue(InboundDropResolver.isAcceptableCrossWindowDropTarget("tag://Urgent"))
+        assertFalse(InboundDropResolver.isAcceptableCrossWindowDropTarget("/storage/emulated/0/.Wayfinder-Trash/slot1"))
+        assertFalse(InboundDropResolver.isAcceptableCrossWindowDropTarget("smb://nas.local"))
+    }
+
     /** Fake MediaProvider supporting batched `_data IN (...)` and single-item ID queries. */
     class FakeFilesMediaProvider : ContentProvider() {
         data class Row(
@@ -741,16 +956,18 @@ class DesktopHomeScreenDragTest {
             val mimeType: String,
             val content: String? = null,
             val children: List<String> = emptyList(),
+            val flags: Int = 0,
+            val failOnOpen: Boolean = false,
         )
 
         private val entries = LinkedHashMap<String, Entry>()
 
-        fun addDir(id: String, name: String, childIds: List<String>) {
-            entries[id] = Entry(id, name, DocumentsContract.Document.MIME_TYPE_DIR, children = childIds)
+        fun addDir(id: String, name: String, childIds: List<String>, flags: Int = 0) {
+            entries[id] = Entry(id, name, DocumentsContract.Document.MIME_TYPE_DIR, children = childIds, flags = flags)
         }
 
-        fun addFile(id: String, name: String, content: String) {
-            entries[id] = Entry(id, name, "text/plain", content = content)
+        fun addFile(id: String, name: String, content: String, flags: Int = 0, failOnOpen: Boolean = false) {
+            entries[id] = Entry(id, name, "text/plain", content = content, flags = flags, failOnOpen = failOnOpen)
         }
 
         override fun onCreate(): Boolean = true
@@ -766,6 +983,7 @@ class DesktopHomeScreenDragTest {
                 DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_FLAGS,
                 OpenableColumns.DISPLAY_NAME,
             )
             if (uri.lastPathSegment == "opaque-dir") {
@@ -800,6 +1018,7 @@ class DesktopHomeScreenDragTest {
                                 DocumentsContract.Document.COLUMN_DOCUMENT_ID -> e.id
                                 DocumentsContract.Document.COLUMN_DISPLAY_NAME, OpenableColumns.DISPLAY_NAME -> e.name
                                 DocumentsContract.Document.COLUMN_MIME_TYPE -> e.mimeType
+                                DocumentsContract.Document.COLUMN_FLAGS -> e.flags
                                 else -> null
                             }
                         }.toTypedArray(),
@@ -817,6 +1036,7 @@ class DesktopHomeScreenDragTest {
         override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
             val docId = DocumentsContract.getDocumentId(uri)
             val entry = entries[docId] ?: throw java.io.FileNotFoundException(docId)
+            if (entry.failOnOpen) throw java.io.FileNotFoundException("Simulated read failure for $docId")
             val tmp = File.createTempFile("saf-test-", ".tmp")
             tmp.deleteOnExit()
             tmp.writeText(entry.content.orEmpty())

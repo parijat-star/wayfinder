@@ -9,6 +9,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import com.droid.wayfinder.R
 import java.io.File
 
 /**
@@ -57,14 +58,31 @@ object InboundDropResolver {
     internal const val DOCS_UI_OP_MOVE = 4
 
     /**
-     * Returns true when [path] can accept an inbound cross-app drop (writable local/remote/SAF
-     * directory, Phone Quick Share root, Trash, Starred, or a color tag).
+     * Returns true when [path] can accept an inbound cross-app drop from an external application:
+     * writable local/remote/SAF directories and the Phone Quick Share root (`phone://`), while
+     * rejecting virtual roots (`trash://`, `starred://`, `recents://`, `smb://`, `tag://`),
+     * `.Wayfinder-Trash` storage directories, archives, and bare `smb://host` server roots without a share.
      */
     fun isAcceptableExternalDropTarget(path: String): Boolean {
         if (path.isBlank() || path.contains('\u0000')) return false
-        if (path == FsPath.PHONE_ROOT || path == FsPath.TRASH_ROOT || path == FsPath.STARRED_ROOT) return true
-        if (FsPath.tagOf(path) != null) return true
-        return !FsPath.isReadOnly(path)
+        val norm = FsPath.normalize(path)
+        if (norm == FsPath.PHONE_ROOT) return true
+        if (norm.endsWith("://")) return false
+        if (FsPath.isVirtual(norm) || FsPath.isZip(norm) || FsPath.isReadOnly(norm)) return false
+        if (LocalUriResolver.isTrashPath(norm)) return false
+        if (FsPath.isSmb(norm) && FsPath.parseSmb(norm).share.isNullOrBlank()) return false
+        return true
+    }
+
+    /**
+     * Returns true when [path] can accept an in-app cross-window Wayfinder drag (`vm.dropOn`),
+     * which additionally supports dropping onto Trash, Starred, and color tag targets.
+     */
+    internal fun isAcceptableCrossWindowDropTarget(path: String): Boolean {
+        if (isAcceptableExternalDropTarget(path)) return true
+        if (path.isBlank() || path.contains('\u0000')) return false
+        val norm = FsPath.normalize(path)
+        return norm == FsPath.TRASH_ROOT || norm == FsPath.STARRED_ROOT || FsPath.tagOf(norm) != null
     }
 
     /**
@@ -99,7 +117,7 @@ object InboundDropResolver {
                     uri = uri,
                     displayName = FileInfo.sanitizeFileName(
                         uri.lastPathSegment?.substringAfterLast('/'),
-                        "Imported file ${i + 1}",
+                        ctx.getString(R.string.import_fallback_numbered_name, i + 1),
                     ),
                     isDirectory = false,
                     localPath = null,
@@ -110,7 +128,10 @@ object InboundDropResolver {
             val localMatch = resolveSharedStoragePath(ctx, uri, primaryStorageRoot)
             if (localMatch != null) {
                 val file = File(localMatch.path)
-                val name = FileInfo.sanitizeFileName(file.name, "Imported file ${i + 1}")
+                val name = FileInfo.sanitizeFileName(
+                    file.name,
+                    ctx.getString(R.string.import_fallback_numbered_name, i + 1),
+                )
                 if (!localMatch.movableSource) allMovableSources = false
                 items += InboundContentItem(
                     uri = uri,
@@ -304,30 +325,37 @@ object InboundDropResolver {
         return localPaths.all { isSameLocalVolume(it, destDir, primaryStorageRoot) }
     }
 
-    private fun validateLocalSharedPath(
+    internal fun validateLocalSharedPath(
         ctx: Context,
         rawPath: String?,
         primaryStorageRoot: String,
     ): String? {
         val candidate = rawPath?.takeIf { it.isNotBlank() && !it.contains('\u0000') } ?: return null
         if (".." in candidate.split('/')) return null
-        if (!FsPath.isLocalFile(candidate) || FileInfo.isSymlink(candidate)) return null
+        if (!FsPath.isLocalFile(candidate)) return null
 
         val primaryNorm = FsPath.normalize(primaryStorageRoot)
         val canonicalPrimary = runCatching { File(primaryStorageRoot).canonicalPath }.getOrDefault(primaryNorm)
+        if (LocalUriResolver.hasSymlinkAncestor(candidate, setOf(primaryNorm, canonicalPrimary, "/storage"))) {
+            return null
+        }
         val canonical = runCatching { File(candidate).canonicalFile }.getOrNull() ?: return null
         if (!canonical.exists()) return null
-        if (!canonical.isFile && !canonical.isDirectory) return null
+        val isRegular = FileInfo.isRegularFileNoFollow(canonical.path)
+        val isDir = FileInfo.isDirectoryNoFollow(canonical.path)
+        if (!isRegular && !isDir) return null
 
-        val onSharedStorage = candidate.startsWith("/storage/") ||
-            canonical.path.startsWith("/storage/") ||
-            FsPath.isWithin(primaryNorm, candidate) ||
+        // Require canonical.path itself (never candidate via OR) to reside inside shared storage.
+        val onSharedStorage = canonical.path.startsWith("/storage/") ||
             FsPath.isWithin(canonicalPrimary, canonical.path)
         if (!onSharedStorage) return null
 
         if (OutboundDragResolver.isStorageRoot(canonical.path, canonicalPrimary) ||
             OutboundDragResolver.isStorageRoot(candidate, primaryNorm)
         ) {
+            return null
+        }
+        if (LocalUriResolver.isTrashPath(canonical.path) || LocalUriResolver.isTrashPath(candidate)) {
             return null
         }
         if (LocalUriResolver.isExcludedFromExternalResolution(ctx, canonical.path, candidate)) {
@@ -358,10 +386,11 @@ object InboundDropResolver {
         return null
     }
 
-    private fun isMediaAuthority(uri: Uri): Boolean =
+    internal fun isMediaAuthority(uri: Uri): Boolean =
         uri.scheme.equals("content", ignoreCase = true) &&
             (uri.authority.equals(MediaStore.AUTHORITY, ignoreCase = true) ||
-                uri.host.equals(MediaStore.AUTHORITY, ignoreCase = true))
+                uri.host.equals(MediaStore.AUTHORITY, ignoreCase = true) ||
+                uri.authority?.substringAfterLast('@')?.equals(MediaStore.AUTHORITY, ignoreCase = true) == true)
 
     private fun queryExternalMeta(ctx: Context, uri: Uri, index: Int): ExternalMeta {
         var displayName: String? = null
@@ -395,7 +424,10 @@ object InboundDropResolver {
             mimeType = runCatching { cr.getType(uri) }.getOrNull()
         }
         val rawName = displayName ?: uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')
-        val safeName = FileInfo.sanitizeFileName(rawName, "Imported file ${index + 1}")
+        val safeName = FileInfo.sanitizeFileName(
+            rawName,
+            ctx.getString(R.string.import_fallback_numbered_name, index + 1),
+        )
         val isDir = mimeType.equals(DocumentsContract.Document.MIME_TYPE_DIR, ignoreCase = true)
         return ExternalMeta(displayName = safeName, isDirectory = isDir)
     }

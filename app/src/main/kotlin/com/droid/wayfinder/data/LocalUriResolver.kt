@@ -197,9 +197,17 @@ object LocalUriResolver {
         requireWrite: Boolean = false,
         cachedPerms: List<UriPermission>? = null,
     ): Uri? {
-        if (!FsPath.isLocalFile(path) || path.contains('\u0000') || FileInfo.isSymlink(path)) return null
+        if (!FsPath.isLocalFile(path) || path.contains('\u0000')) return null
+        val primaryNorm = FsPath.normalize(primaryStorageRoot)
+        val canonicalPrimary = runCatching { File(primaryStorageRoot).canonicalPath }.getOrDefault(primaryNorm)
+        if (hasSymlinkAncestor(path, setOf(primaryNorm, canonicalPrimary, "/storage"))) return null
         val canonical = runCatching { File(path).canonicalFile }.getOrNull() ?: return null
-        if (isExcludedFromExternalResolution(ctx, canonical.path, path)) return null
+        if (isExcludedFromExternalResolution(ctx, canonical.path, path) ||
+            isTrashPath(canonical.path) ||
+            isTrashPath(path)
+        ) {
+            return null
+        }
         return findPersistedTreeDocumentUriFromCanonical(
             ctx = ctx,
             canonical = canonical,
@@ -332,42 +340,109 @@ object LocalUriResolver {
     }
 
     private fun validateCandidate(ctx: Context, path: String): Pair<File, String?>? {
-        if (!FsPath.isLocalFile(path) || path.contains('\u0000') || FileInfo.isSymlink(path)) return null
+        if (!FsPath.isLocalFile(path) || path.contains('\u0000')) return null
+        val primaryRoot = defaultPrimaryRoot()
+        val canonicalPrimary = runCatching { File(primaryRoot).canonicalPath }.getOrDefault(primaryRoot)
+        if (hasSymlinkAncestor(path, setOf(FsPath.normalize(primaryRoot), canonicalPrimary, "/storage"))) return null
         val rawFile = File(path)
         val canonical = runCatching { rawFile.canonicalFile }.getOrNull() ?: return null
         if (!canonical.exists() || !canonical.isFile) return null
-        if (isExcludedFromExternalResolution(ctx, canonical.path, path)) return null
+        if (isExcludedFromExternalResolution(ctx, canonical.path, path) ||
+            isTrashPath(canonical.path) ||
+            isTrashPath(path)
+        ) {
+            return null
+        }
         val mime = mimeTypeForPath(canonical.name) ?: mimeTypeForPath(path)
         return canonical to mime
     }
 
+    /**
+     * Walks [rawPath] and every ancestor directory up to `/` (stopping at any root in [stopRoots])
+     * and returns true if the leaf or any ancestor directory is a symbolic link (`lstat`).
+     */
+    internal fun hasSymlinkAncestor(rawPath: String, stopRoots: Set<String> = emptySet()): Boolean {
+        val normalizedStops = stopRoots.mapNotNullTo(HashSet()) { root ->
+            root.takeIf { it.isNotBlank() }?.let { FsPath.normalize(it) }
+        }
+        var cur: File? = File(FsPath.normalize(rawPath))
+        var steps = 0
+        while (cur != null && steps++ < 256) {
+            val p = cur.path
+            if (p.isEmpty() || p == "/" || p in normalizedStops) break
+            if (FileInfo.isSymlink(p)) return true
+            cur = cur.parentFile
+        }
+        return false
+    }
+
+    internal fun isTrashPath(path: String): Boolean =
+        FsPath.normalize(path).split('/').any { it == ".Wayfinder-Trash" }
+
     internal fun isExcludedFromExternalResolution(ctx: Context, canonicalPath: String, rawPath: String): Boolean {
-        val dataDir = ctx.applicationInfo?.dataDir
-        if (!dataDir.isNullOrBlank()) {
-            val canonicalData = runCatching { File(dataDir).canonicalPath }.getOrDefault(dataDir)
-            if (FsPath.isWithin(canonicalData, canonicalPath) || FsPath.isWithin(dataDir, rawPath)) {
+        val appInfo = ctx.applicationInfo
+        // Use side-effect-free ApplicationInfo fields + internal cacheDir (never call getExternalFilesDirs /
+        // externalCacheDirs here, because Android's ContextImpl creates those directories on disk on demand).
+        // External app-specific directories (/Android/data/<pkg>/files and /cache) are covered lexically below.
+        val excludedRoots = buildList {
+            appInfo?.dataDir?.takeIf { it.isNotBlank() }?.let { dataDir ->
+                add(dataDir)
+                if (appInfo.deviceProtectedDataDir.isNullOrBlank() && dataDir.contains("/data/user/")) {
+                    add(dataDir.replaceFirst("/data/user/", "/data/user_de/"))
+                }
+            }
+            appInfo?.deviceProtectedDataDir?.takeIf { it.isNotBlank() }?.let { add(it) }
+            add(ctx.cacheDir.path)
+        }.distinct()
+
+        for (dir in excludedRoots) {
+            val canonDir = runCatching { File(dir).canonicalPath }.getOrDefault(dir)
+            if (FsPath.isWithin(canonDir, canonicalPath) ||
+                FsPath.isWithin(dir, canonicalPath) ||
+                FsPath.isWithin(canonDir, rawPath) ||
+                FsPath.isWithin(dir, rawPath)
+            ) {
                 return true
             }
         }
-        val cacheDir = ctx.cacheDir
-        val canonicalCache = runCatching { cacheDir.canonicalPath }.getOrDefault(cacheDir.path)
-        if (FsPath.isWithin(canonicalCache, canonicalPath) || FsPath.isWithin(cacheDir.path, rawPath)) {
-            return true
+        for (p in listOf(FsPath.normalize(canonicalPath), FsPath.normalize(rawPath))) {
+            if (p.contains("/Android/data/") ||
+                p.endsWith("/Android/data") ||
+                p.contains("/Android/obb/") ||
+                p.endsWith("/Android/obb")
+            ) {
+                return true
+            }
         }
-        val norm = FsPath.normalize(canonicalPath)
-        return norm.contains("/Android/data/") ||
-            norm.endsWith("/Android/data") ||
-            norm.contains("/Android/obb/") ||
-            norm.endsWith("/Android/obb")
+        return false
+    }
+
+    internal fun hasHiddenAncestorDirectory(file: File, primaryStorageRoot: String): Boolean {
+        val canonicalRoot = runCatching { File(primaryStorageRoot).canonicalPath }.getOrDefault(primaryStorageRoot)
+        val primaryNorm = FsPath.normalize(primaryStorageRoot)
+        var dir = file.parentFile
+        while (dir != null) {
+            val p = dir.path
+            if (p == "/" || p == "/storage" || p == "/storage/emulated" || p == canonicalRoot || p == primaryNorm) {
+                break
+            }
+            if (p.startsWith("/storage/") && p.removePrefix("/storage/").count { it == '/' } == 0) {
+                break
+            }
+            if (dir.name.startsWith(".")) return true
+            dir = dir.parentFile
+        }
+        return false
     }
 
     internal fun hasNoMediaOrHiddenSegment(file: File, primaryStorageRoot: String): Boolean {
         if (file.name.startsWith(".")) return true
         val canonicalRoot = runCatching { File(primaryStorageRoot).canonicalPath }.getOrDefault(primaryStorageRoot)
+        val primaryNorm = FsPath.normalize(primaryStorageRoot)
         var dir = file.parentFile
         while (dir != null) {
             val p = dir.path
-            if (p == "/" || p == "/storage" || p == "/storage/emulated" || p == canonicalRoot || p == primaryStorageRoot) {
+            if (p == "/" || p == "/storage" || p == "/storage/emulated" || p == canonicalRoot || p == primaryNorm) {
                 break
             }
             if (p.startsWith("/storage/") && p.removePrefix("/storage/").count { it == '/' } == 0) {

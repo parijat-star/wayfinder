@@ -370,18 +370,29 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
     val windowDragId = LocalWindowDragId.current
     val drag = LocalDrag.current
     val cs = MaterialTheme.colorScheme
-    val hovering = remember { mutableStateOf(false) }
+    val hovering = remember(dest) { mutableStateOf(false) }
     val target = remember(dest, activity, windowDragId, drag) {
         object : DragAndDropTarget {
+            private fun isAcceptableTarget(de: android.view.DragEvent, path: String): Boolean {
+                val crossWindowWayfinder = (de.localState as? WayfinderDragLocalState)?.let {
+                    it.windowId != windowDragId
+                } == true || de.localState is List<*>
+                return if (crossWindowWayfinder) {
+                    com.droid.wayfinder.data.InboundDropResolver.isAcceptableCrossWindowDropTarget(path)
+                } else {
+                    com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(path)
+                }
+            }
+
             private fun updateHover(event: DragAndDropEvent) {
                 val de = event.toAndroidDragEvent()
                 drag.startExternal()
                 val hit = drag.hitExternal(Offset(de.x, de.y))
                     ?.takeIf {
-                        it != dest && com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(it)
+                        it != dest && isAcceptableTarget(de, it)
                     }
                 drag.updateExternalHover(hit)
-                hovering.value = hit == null
+                hovering.value = hit == null && isAcceptableTarget(de, dest)
             }
 
             override fun onDrop(event: DragAndDropEvent): Boolean {
@@ -389,9 +400,9 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
                 val de = event.toAndroidDragEvent()
                 val copyHeld = drag.externalCopyMode
                 val hitTarget = drag.hitExternal(Offset(de.x, de.y))
-                    ?.takeIf { com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(it) }
+                    ?.takeIf { isAcceptableTarget(de, it) }
                 drag.endExternal()
-                val targetDest = hitTarget ?: dest
+                val targetDest = hitTarget ?: dest.takeIf { isAcceptableTarget(de, it) } ?: return false
 
                 val sameWinState = de.localState as? WayfinderDragLocalState
                 if (sameWinState != null && sameWinState.windowId == windowDragId) {
@@ -442,9 +453,16 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
                     if (local != null && local.windowId == windowDragId) {
                         false
                     } else {
+                        val crossWindowWayfinder = (local != null && local.windowId != windowDragId) ||
+                            de?.localState is List<*>
+                        val destOk = if (crossWindowWayfinder) {
+                            com.droid.wayfinder.data.InboundDropResolver.isAcceptableCrossWindowDropTarget(dest)
+                        } else {
+                            com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(dest)
+                        }
                         val desc = de?.clipDescription
                         val hasPayload = mimes.isNotEmpty() || (desc != null && desc.mimeTypeCount > 0)
-                        com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(dest) && hasPayload
+                        destOk && hasPayload
                     }
                 }
             },
@@ -679,6 +697,30 @@ private fun EntryList(vm: BrowserViewModel, s: AppState, tab: TabState, entries:
     val listState = scrolls.lists.getOrPut(tab.id) { LazyListState() }
     val gridState = scrolls.grids.getOrPut(tab.id) { LazyGridState() }
     val visiblePaths = remember(entries) { entries.mapTo(HashSet(entries.size)) { it.path } }
+    val ctx = LocalContext.current
+    LaunchedEffect(tab.id, tab.path, tab.selection, entries, s.mounts) {
+        if (android.os.Build.FINGERPRINT == "robolectric") return@LaunchedEffect
+        val prewarmPaths = buildList {
+            addAll(tab.selection)
+            for (e in entries) {
+                if (size >= 64) break
+                if (e.path !in tab.selection) add(e.path)
+            }
+        }
+        if (prewarmPaths.isEmpty()) return@LaunchedEffect
+        val knownDirs = entries.mapNotNullTo(HashSet()) { if (it.isDir) it.path else null }
+        val mounts = vm.currentSafMounts()
+        val primaryRoot = s.primaryRootPath ?: com.droid.wayfinder.data.LocalUriResolver.defaultPrimaryRoot()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.droid.wayfinder.data.OutboundDragResolver.prewarm(
+                ctx = ctx,
+                paths = prewarmPaths,
+                safMounts = mounts,
+                knownDirPaths = knownDirs,
+                primaryStorageRoot = primaryRoot,
+            )
+        }
+    }
 
     val rovingPath = remember(entries, tab.focused) {
         tab.focused?.takeIf { f -> entries.any { it.path == f } } ?: entries.firstOrNull()?.path
@@ -1587,6 +1629,30 @@ private fun CurrentColumn(vm: BrowserViewModel, s: AppState, tab: TabState, entr
     val active = s.active.id == tab.id
     val state = rememberLazyListState()
     val visiblePaths = remember(entries) { entries.mapTo(HashSet(entries.size)) { it.path } }
+    val ctx = LocalContext.current
+    LaunchedEffect(tab.id, tab.path, tab.selection, entries, s.mounts) {
+        if (android.os.Build.FINGERPRINT == "robolectric") return@LaunchedEffect
+        val prewarmPaths = buildList {
+            addAll(tab.selection)
+            for (e in entries) {
+                if (size >= 64) break
+                if (e.path !in tab.selection) add(e.path)
+            }
+        }
+        if (prewarmPaths.isEmpty()) return@LaunchedEffect
+        val knownDirs = entries.mapNotNullTo(HashSet()) { if (it.isDir) it.path else null }
+        val mounts = vm.currentSafMounts()
+        val primaryRoot = s.primaryRootPath ?: com.droid.wayfinder.data.LocalUriResolver.defaultPrimaryRoot()
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.droid.wayfinder.data.OutboundDragResolver.prewarm(
+                ctx = ctx,
+                paths = prewarmPaths,
+                safMounts = mounts,
+                knownDirPaths = knownDirs,
+                primaryStorageRoot = primaryRoot,
+            )
+        }
+    }
     val rovingPath = remember(entries, tab.focused) {
         tab.focused?.takeIf { f -> entries.any { it.path == f } } ?: entries.firstOrNull()?.path
     }

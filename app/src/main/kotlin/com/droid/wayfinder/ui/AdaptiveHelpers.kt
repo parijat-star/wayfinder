@@ -211,17 +211,28 @@ internal fun Modifier.externalWindowDropBridge(
                 drag.startExternal()
             }
 
+            private fun isAcceptableTarget(de: android.view.DragEvent, path: String): Boolean {
+                val crossWindowWayfinder = (de.localState as? WayfinderDragLocalState)?.let {
+                    it.windowId != windowDragId
+                } == true || de.localState is List<*>
+                return if (crossWindowWayfinder) {
+                    InboundDropResolver.isAcceptableCrossWindowDropTarget(path)
+                } else {
+                    InboundDropResolver.isAcceptableExternalDropTarget(path)
+                }
+            }
+
             override fun onEntered(event: DragAndDropEvent) {
                 val de = event.toAndroidDragEvent()
                 val hit = drag.hitExternal(Offset(de.x, de.y))
-                    ?.takeIf { InboundDropResolver.isAcceptableExternalDropTarget(it) }
+                    ?.takeIf { isAcceptableTarget(de, it) }
                 drag.updateExternalHover(hit)
             }
 
             override fun onMoved(event: DragAndDropEvent) {
                 val de = event.toAndroidDragEvent()
                 val hit = drag.hitExternal(Offset(de.x, de.y))
-                    ?.takeIf { InboundDropResolver.isAcceptableExternalDropTarget(it) }
+                    ?.takeIf { isAcceptableTarget(de, it) }
                 drag.updateExternalHover(hit)
             }
 
@@ -233,7 +244,7 @@ internal fun Modifier.externalWindowDropBridge(
                 val de = event.toAndroidDragEvent()
                 val copyHeld = drag.externalCopyMode
                 val targetDest = drag.hitExternal(Offset(de.x, de.y))
-                    ?.takeIf { InboundDropResolver.isAcceptableExternalDropTarget(it) }
+                    ?.takeIf { isAcceptableTarget(de, it) }
                 drag.endExternal()
                 if (targetDest == null) return false
 
@@ -773,7 +784,7 @@ internal class WayfinderDragShadowBuilder(
 ) : View.DragShadowBuilder() {
     private val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
     private val title: String = when {
-        paths.isEmpty() -> "File"
+        paths.isEmpty() -> context.getString(com.droid.wayfinder.R.string.drag_single_file_fallback)
         paths.size == 1 -> FsPath.name(paths[0]).ifEmpty { paths[0] }.let { if (it.length > 28) it.take(25) + "…" else it }
         else -> "${FsPath.name(paths[0]).take(20)} + ${paths.size - 1} more"
     }
@@ -861,6 +872,8 @@ internal fun startSystemFileDrag(
         paths = paths,
         safMounts = safMounts,
         knownDirPaths = knownDirPaths,
+        preferCache = true,
+        allowBlockingIpc = false,
     ) ?: return false
     val shadow = WayfinderDragShadowBuilder(view.context, paths)
     return runCatching {
