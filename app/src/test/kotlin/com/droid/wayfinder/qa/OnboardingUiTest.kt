@@ -11,6 +11,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -469,16 +470,21 @@ class OnboardingUiTest {
                     vm.startOnboardingReplay()
                 }
                 rule.waitForIdle()
-                rule.onNodeWithText("Get started").performClick()
+                // Modal Welcome phase hides underlying workspace from accessibility traversal.
+                assertEquals(0, rule.onAllNodes(androidx.compose.ui.test.hasText("Customize sidebar…")).fetchSemanticsNodes().size)
+                rule.onNodeWithText("Get started").assertIsFocused().performClick()
                 rule.waitForIdle()
                 rule.onNodeWithText("Skip for now").performClick()
                 rule.waitForIdle()
 
-                // Press Tab multiple times: focus stays inside onboarding coachmark controls.
-                repeat(4) {
-                    rule.onNodeWithTag(ONBOARDING_SPOTLIGHT_TAG).performKeyInput { pressKey(Key.Tab) }
-                    rule.waitForIdle()
-                }
+                // Spotlight Step 1 focuses Next inside the coachmark card; Tab cycles strictly between Skip tour and Next.
+                rule.onNodeWithText("Next").assertIsFocused()
+                rule.onNodeWithTag(ONBOARDING_SPOTLIGHT_TAG).performKeyInput { pressKey(Key.Tab) }
+                rule.waitForIdle()
+                rule.onNodeWithText("Skip tour").assertIsFocused()
+                rule.onNodeWithTag(ONBOARDING_SPOTLIGHT_TAG).performKeyInput { pressKey(Key.Tab) }
+                rule.waitForIdle()
+                rule.onNodeWithText("Next").assertIsFocused()
 
                 // Advance to Step 5/5 (NetworkStorage -> customize_fallback below 7 Color Tags).
                 repeat(4) {

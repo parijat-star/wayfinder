@@ -863,12 +863,34 @@ private fun BackdropSidebarCloudRow(label: String, icon: @Composable () -> Unit)
  * Post-access onboarding overlay rendered inside [AppRoot] when `s.onboarding.isActive`.
  * Handles `Welcome` (when access was already granted or during replay), `OpenWith`, and `Spotlight`.
  */
+/**
+ * Holds boundary [FocusRequester]s for the currently active onboarding card so [AppRoot]'s keyboard
+ * focus trap can cycle `Tab` and `Shift+Tab` strictly inside the onboarding overlay without leaking
+ * focus into the covered workspace.
+ */
+@Stable
+internal class OnboardingFocusTrap {
+    var firstRequester: FocusRequester? = null
+    var lastRequester: FocusRequester? = null
+
+    fun requestFirst(): Boolean {
+        val req = firstRequester ?: lastRequester ?: return false
+        return runCatching { req.requestFocus(); true }.getOrDefault(false)
+    }
+
+    fun requestLast(): Boolean {
+        val req = lastRequester ?: firstRequester ?: return false
+        return runCatching { req.requestFocus(); true }.getOrDefault(false)
+    }
+}
+
 @Composable
-fun OnboardingOverlayHost(
+internal fun OnboardingOverlayHost(
     vm: BrowserViewModel,
     s: AppState,
     registry: SpotlightBoundsRegistry,
     isCompactViewport: Boolean,
+    focusTrap: OnboardingFocusTrap? = null,
 ) {
     val ob = s.onboarding
     if (!ob.isActive) return
@@ -891,6 +913,7 @@ fun OnboardingOverlayHost(
                     totalSteps = 2,
                     onContinue = vm::onboardingAdvanceFromWelcome,
                     onSkipReplay = if (ob.isReplay) vm::onboardingFinish else null,
+                    focusTrap = focusTrap,
                 )
             }
         }
@@ -912,6 +935,7 @@ fun OnboardingOverlayHost(
                     },
                     onOpenAppSettings = { ctx -> openAppDefaultSettings(ctx) },
                     onContinue = vm::onboardingStartSpotlight,
+                    focusTrap = focusTrap,
                 )
             }
         }
@@ -922,6 +946,7 @@ fun OnboardingOverlayHost(
                 onNext = vm::onboardingNextSpotlight,
                 onPrevious = vm::onboardingPreviousSpotlight,
                 onSkip = vm::onboardingFinish,
+                focusTrap = focusTrap,
             )
         }
     }
@@ -973,15 +998,28 @@ private fun OnboardingScrimModal(
 
 /** Step 1: Introduces Wayfinder, its key features, Antigravity + Gemini 4 attribution, and copyright notice. */
 @Composable
-fun WayfinderWelcomeCard(
+internal fun WayfinderWelcomeCard(
     stepNumber: Int,
     totalSteps: Int,
     onContinue: () -> Unit,
     onSkipReplay: (() -> Unit)? = null,
+    focusTrap: OnboardingFocusTrap? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val scrollState = rememberScrollState()
+    val skipFocus = remember { FocusRequester() }
     val primaryFocus = remember { FocusRequester() }
+    val hasSkip = onSkipReplay != null
+    DisposableEffect(focusTrap, hasSkip, skipFocus, primaryFocus) {
+        focusTrap?.firstRequester = if (hasSkip) skipFocus else primaryFocus
+        focusTrap?.lastRequester = primaryFocus
+        onDispose {
+            if (focusTrap?.lastRequester === primaryFocus) {
+                focusTrap.firstRequester = null
+                focusTrap.lastRequester = null
+            }
+        }
+    }
     LaunchedEffect(Unit) { runCatching { primaryFocus.requestFocus() } }
 
     Surface(
@@ -1021,7 +1059,10 @@ fun WayfinderWelcomeCard(
                     if (onSkipReplay != null) {
                         TextButton(
                             onClick = onSkipReplay,
-                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .focusRequester(skipFocus)
+                                .focusRing(CircleShape),
                         ) {
                             Text(
                                 stringResource(R.string.onboarding_spotlight_skip),
@@ -1372,11 +1413,23 @@ private fun OpenWithOnboardingCard(
     onLaunchOpenWith: (Context) -> Unit,
     onOpenAppSettings: (Context) -> Unit,
     onContinue: () -> Unit,
+    focusTrap: OnboardingFocusTrap? = null,
 ) {
     val ctx = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val scrollState = rememberScrollState()
     val primaryFocus = remember { FocusRequester() }
+    val continueFocus = remember { FocusRequester() }
+    DisposableEffect(focusTrap, primaryFocus, continueFocus) {
+        focusTrap?.firstRequester = primaryFocus
+        focusTrap?.lastRequester = continueFocus
+        onDispose {
+            if (focusTrap?.firstRequester === primaryFocus) {
+                focusTrap.firstRequester = null
+                focusTrap.lastRequester = null
+            }
+        }
+    }
     LaunchedEffect(Unit) { runCatching { primaryFocus.requestFocus() } }
 
     Surface(
@@ -1473,7 +1526,10 @@ private fun OpenWithOnboardingCard(
                     if (promptLaunched) {
                         OutlinedButton(
                             onClick = onContinue,
-                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(CircleShape),
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .focusRequester(continueFocus)
+                                .focusRing(CircleShape),
                             shape = CircleShape,
                         ) {
                             Text(
@@ -1488,7 +1544,10 @@ private fun OpenWithOnboardingCard(
                     } else {
                         TextButton(
                             onClick = onContinue,
-                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(CircleShape),
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .focusRequester(continueFocus)
+                                .focusRing(CircleShape),
                         ) {
                             Text(
                                 text = stringResource(R.string.onboarding_skip_for_now),
@@ -1514,21 +1573,30 @@ private fun SpotlightOnboardingOverlay(
     onNext: () -> Unit,
     onPrevious: () -> Unit,
     onSkip: () -> Unit,
+    focusTrap: OnboardingFocusTrap? = null,
 ) {
     val target = state.currentTarget ?: return
     val cs = MaterialTheme.colorScheme
     val isDark = LocalIsDarkTheme.current
     val density = LocalDensity.current
     val scrimInteraction = remember { MutableInteractionSource() }
-    val overlayFocus = remember { FocusRequester() }
+    val skipFocus = remember { FocusRequester() }
     val cardPrimaryFocus = remember { FocusRequester() }
     val isLastStep = state.spotlightIndex >= state.totalSpotlightSteps - 1
+    DisposableEffect(focusTrap, skipFocus, cardPrimaryFocus) {
+        focusTrap?.firstRequester = skipFocus
+        focusTrap?.lastRequester = cardPrimaryFocus
+        onDispose {
+            if (focusTrap?.lastRequester === cardPrimaryFocus) {
+                focusTrap.firstRequester = null
+                focusTrap.lastRequester = null
+            }
+        }
+    }
 
     val stepRipple = remember { Animatable(0f) }
     LaunchedEffect(state.spotlightIndex) {
-        if (runCatching { cardPrimaryFocus.requestFocus() }.isFailure) {
-            runCatching { overlayFocus.requestFocus() }
-        }
+        runCatching { cardPrimaryFocus.requestFocus() }
         stepRipple.snapTo(0f)
         stepRipple.animateTo(1f, animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing))
     }
@@ -1542,8 +1610,6 @@ private fun SpotlightOnboardingOverlay(
                 isTraversalGroup = true
                 traversalIndex = -100f
             }
-            .focusRequester(overlayFocus)
-            .focusable()
             .onPreviewKeyEvent { e ->
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (e.key) {
@@ -1769,7 +1835,10 @@ private fun SpotlightOnboardingOverlay(
                 ) {
                     TextButton(
                         onClick = onSkip,
-                        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(CircleShape),
+                        modifier = Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .focusRequester(skipFocus)
+                            .focusRing(CircleShape),
                     ) {
                         Text(
                             stringResource(R.string.onboarding_spotlight_skip),
