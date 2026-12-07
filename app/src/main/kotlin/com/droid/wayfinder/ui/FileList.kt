@@ -698,13 +698,30 @@ private fun EntryList(vm: BrowserViewModel, s: AppState, tab: TabState, entries:
     val gridState = scrolls.grids.getOrPut(tab.id) { LazyGridState() }
     val visiblePaths = remember(entries) { entries.mapTo(HashSet(entries.size)) { it.path } }
     val ctx = LocalContext.current
-    LaunchedEffect(tab.id, tab.path, tab.selection, entries, s.mounts) {
+    val firstVisibleBucket = if (tab.viewMode == com.droid.wayfinder.data.ViewMode.Grid) {
+        gridState.firstVisibleItemIndex / 64
+    } else {
+        listState.firstVisibleItemIndex / 64
+    }
+    LaunchedEffect(tab.id, tab.path, tab.selection, tab.focused, entries, s.mounts, firstVisibleBucket) {
         if (android.os.Build.FINGERPRINT == "robolectric") return@LaunchedEffect
+        val startIdx = ((firstVisibleBucket * 64) - 16).coerceAtLeast(0)
         val prewarmPaths = buildList {
-            addAll(tab.selection)
-            for (e in entries) {
-                if (size >= 64) break
-                if (e.path !in tab.selection) add(e.path)
+            val seen = HashSet<String>(256)
+            tab.focused?.let { f -> if (seen.add(f)) add(f) }
+            for (sel in tab.selection) {
+                if (size >= 256) break
+                if (seen.add(sel)) add(sel)
+            }
+            for (idx in startIdx until entries.size) {
+                if (size >= 256) break
+                val p = entries[idx].path
+                if (seen.add(p)) add(p)
+            }
+            for (idx in 0 until minOf(startIdx, entries.size)) {
+                if (size >= 256) break
+                val p = entries[idx].path
+                if (seen.add(p)) add(p)
             }
         }
         if (prewarmPaths.isEmpty()) return@LaunchedEffect
@@ -1630,13 +1647,26 @@ private fun CurrentColumn(vm: BrowserViewModel, s: AppState, tab: TabState, entr
     val state = rememberLazyListState()
     val visiblePaths = remember(entries) { entries.mapTo(HashSet(entries.size)) { it.path } }
     val ctx = LocalContext.current
-    LaunchedEffect(tab.id, tab.path, tab.selection, entries, s.mounts) {
+    val firstVisibleBucket = state.firstVisibleItemIndex / 64
+    LaunchedEffect(tab.id, tab.path, tab.selection, tab.focused, entries, s.mounts, firstVisibleBucket) {
         if (android.os.Build.FINGERPRINT == "robolectric") return@LaunchedEffect
+        val startIdx = ((firstVisibleBucket * 64) - 16).coerceAtLeast(0)
         val prewarmPaths = buildList {
-            addAll(tab.selection)
-            for (e in entries) {
-                if (size >= 64) break
-                if (e.path !in tab.selection) add(e.path)
+            val seen = HashSet<String>(256)
+            tab.focused?.let { f -> if (seen.add(f)) add(f) }
+            for (sel in tab.selection) {
+                if (size >= 256) break
+                if (seen.add(sel)) add(sel)
+            }
+            for (idx in startIdx until entries.size) {
+                if (size >= 256) break
+                val p = entries[idx].path
+                if (seen.add(p)) add(p)
+            }
+            for (idx in 0 until minOf(startIdx, entries.size)) {
+                if (size >= 256) break
+                val p = entries[idx].path
+                if (seen.add(p)) add(p)
             }
         }
         if (prewarmPaths.isEmpty()) return@LaunchedEffect

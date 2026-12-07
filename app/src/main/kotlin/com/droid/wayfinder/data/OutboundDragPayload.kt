@@ -25,6 +25,8 @@ import com.droid.wayfinder.PrivilegedDocumentsAlias
 import com.droid.wayfinder.R
 import com.droid.wayfinder.ui.icuString
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Resolved cross-app drag-and-drop payload ready for [View.startDragAndDrop].
@@ -76,10 +78,12 @@ data class OutboundDragPayload(
 object OutboundDragResolver {
 
     const val MAX_OUTBOUND_DRAG_URIS = 128
+    private const val MAX_PREWARM_URIS = 256
     private const val MEDIA_BATCH_QUERY_CHUNK_SIZE = 64
-    private const val CACHE_MAX_ENTRIES = 512
-    private const val CACHE_TTL_MS = 20_000L
+    private const val CACHE_MAX_ENTRIES = 1024
+    private const val CACHE_TTL_MS = 10 * 60_000L
     private const val MAIN_THREAD_FALLBACK_MAX_CANDIDATES = 16
+    private const val PREWARM_MEDIA_SCAN_TIMEOUT_MS = 850L
 
     /** Optional test hook overriding [PrivilegedDocumentsAlias.hasManageDocuments] in unit tests. */
     @VisibleForTesting
@@ -89,9 +93,17 @@ object OutboundDragResolver {
      * Bare extra key prefix inspected by Android 17+ `Launcher3` `SystemDragControllerImpl` /
      * `FileOperationServiceProxy.isSupportedUntrusted` during `ACTION_DRAG_STARTED` (when Android
      * hides `ClipData` URIs from other windows). Mirrors Launcher3's own `markSupportedUntrusted`
-     * convention without colliding with `DocumentsUI`'s `clipper:opType` or `clipper:srcParent`.
+     * convention alongside `DocumentsUI`'s `clipper:opType` and `clipper:srcParent`.
      */
     internal const val LAUNCHER_HOME_SCREEN_DRAG_EXTRA_KEY = "clipper:"
+
+    /**
+     * `DocumentsUI` `DocumentClipper.SRC_PARENT_KEY` carrying the `DocumentsContract` parent
+     * directory URI of the dragged items so `MoveJob` can execute an atomic `<1ms`
+     * [DocumentsContract.moveDocument] rename instead of falling back to slow recursive byte-copy
+     * + delete (and progress notifications) on folders.
+     */
+    internal const val CLIPPER_SRC_PARENT_EXTRA = "clipper:srcParent"
 
     private val LAUNCHER_REJECTED_MIMES = setOf(
         ClipDescription.MIMETYPE_TEXT_INTENT,
@@ -107,6 +119,7 @@ object OutboundDragResolver {
         val mimeType: String,
         val writable: Boolean,
         val desktopHomeScreenCompatible: Boolean,
+        val srcParentUri: Uri? = null,
     )
 
     private data class CachedDragEntry(
@@ -135,21 +148,21 @@ object OutboundDragResolver {
         primaryStorageRoot: String = LocalUriResolver.defaultPrimaryRoot(),
     ) {
         if (paths.isEmpty()) return
-        val capped = if (paths.size > MAX_OUTBOUND_DRAG_URIS) paths.subList(0, MAX_OUTBOUND_DRAG_URIS) else paths
+        val capped = if (paths.size > MAX_PREWARM_URIS) paths.subList(0, MAX_PREWARM_URIS) else paths
         resolveItems(
             ctx = ctx,
             cappedPaths = capped,
             safMounts = safMounts,
             knownDirPaths = knownDirPaths,
             primaryStorageRoot = primaryStorageRoot,
-            preferCache = false,
+            preferCache = true,
             populateCache = true,
             allowBlockingIpc = true,
         )
     }
 
-    private fun cacheKey(primaryNorm: String, path: String, safMountsSig: Int): String =
-        "$primaryNorm|$safMountsSig|${FsPath.normalize(path)}"
+    private fun cacheKey(path: String, safMountsSig: Int): String =
+        "$safMountsSig|${FsPath.normalize(path)}"
 
     private data class LocalCandidate(
         val index: Int,
@@ -180,6 +193,7 @@ object OutboundDragResolver {
         primaryStorageRoot: String = LocalUriResolver.defaultPrimaryRoot(),
         preferCache: Boolean = false,
         allowBlockingIpc: Boolean = true,
+        initialCopyMode: Boolean = false,
     ): OutboundDragPayload? {
         if (paths.isEmpty()) return null
         val cappedPaths = if (paths.size > MAX_OUTBOUND_DRAG_URIS) {
@@ -195,7 +209,7 @@ object OutboundDragResolver {
             knownDirPaths = knownDirPaths,
             primaryStorageRoot = primaryStorageRoot,
             preferCache = preferCache,
-            populateCache = allowBlockingIpc,
+            populateCache = true,
             allowBlockingIpc = allowBlockingIpc,
         )
 
@@ -214,13 +228,25 @@ object OutboundDragResolver {
             )
         }
 
+        val allWritable = resolvedItems.all { it.writable }
         val mimeTypes = resolvedItems.map { it.mimeType }.distinct().toTypedArray()
         val description = ClipDescription(label, mimeTypes)
         val homeScreenCompatible = resolvedItems.size == cappedPaths.size &&
             resolvedItems.all { it.desktopHomeScreenCompatible }
         if (homeScreenCompatible) {
+            val distinctParents = resolvedItems.map { it.srcParentUri }.distinct()
+            val commonParentUri = distinctParents.singleOrNull()
+            val opType = if (initialCopyMode || !allWritable) {
+                InboundDropResolver.DOCS_UI_OP_COPY
+            } else {
+                InboundDropResolver.DOCS_UI_OP_MOVE
+            }
             description.extras = PersistableBundle().apply {
                 putString(LAUNCHER_HOME_SCREEN_DRAG_EXTRA_KEY, "")
+                putInt(InboundDropResolver.CLIPPER_OP_TYPE_EXTRA, opType)
+                if (commonParentUri != null) {
+                    putString(CLIPPER_SRC_PARENT_EXTRA, commonParentUri.toString())
+                }
             }
         }
 
@@ -231,7 +257,7 @@ object OutboundDragResolver {
         return OutboundDragPayload(
             clipData = clip,
             hasContentUris = true,
-            allWritable = resolvedItems.all { it.writable },
+            allWritable = allWritable,
             desktopHomeScreenCompatible = homeScreenCompatible,
         )
     }
@@ -257,7 +283,7 @@ object OutboundDragResolver {
                 for (i in cappedPaths.indices) {
                     val p = cappedPaths[i]
                     if (p.contains('\u0000')) continue
-                    val cached = resolvedCache.get(cacheKey(primaryNorm, p, mountsSig))
+                    val cached = resolvedCache.get(cacheKey(p, mountsSig))
                     if (cached != null && nowElapsed - cached.createdAtElapsedMs <= CACHE_TTL_MS) {
                         resolvedByIndex[i] = cached.resolved
                     } else {
@@ -343,38 +369,77 @@ object OutboundDragResolver {
         }
 
         // Batched MediaStore.Files lookup across eligible local files and directories.
-        // On a cold UI-thread cache miss (allowBlockingIpc == false), bound candidate count and skip per-item fallbacks.
-        val eligibleMediaCandidates = localCandidates
+        // On a cold UI-thread cache miss (allowBlockingIpc == false), bound candidate count while
+        // still allowing primary-storage RELATIVE_PATH fallback for typical selections (<= 16 items).
+        val allEligibleMediaCandidates = localCandidates
             .filter { it.eligibleForHomeScreen && it.volumeName != null }
-            .let { list ->
-                if (!allowBlockingIpc && list.size > MAIN_THREAD_FALLBACK_MAX_CANDIDATES) {
-                    emptyList()
-                } else {
-                    list
-                }
-            }
-        val mediaMatchesByIndex = resolveMediaStoreFilesBatch(
-            ctx = ctx,
-            candidates = eligibleMediaCandidates,
-            primaryStorageRoot = primaryStorageRoot,
-            canonicalPrimary = canonicalPrimary,
-            allowRelativeFallback = allowBlockingIpc,
+        val eligibleMediaCandidates = if (!allowBlockingIpc && allEligibleMediaCandidates.size > MAIN_THREAD_FALLBACK_MAX_CANDIDATES) {
+            emptyList()
+        } else {
+            allEligibleMediaCandidates
+        }
+        val allowRelFallback = allowBlockingIpc || eligibleMediaCandidates.size <= MAIN_THREAD_FALLBACK_MAX_CANDIDATES
+        val mediaMatchesByIndex = HashMap(
+            resolveMediaStoreFilesBatch(
+                ctx = ctx,
+                candidates = eligibleMediaCandidates,
+                primaryStorageRoot = primaryStorageRoot,
+                canonicalPrimary = canonicalPrimary,
+                allowRelativeFallback = allowRelFallback,
+            ),
         )
-        // Best-effort async scan for eligible local items (e.g. externally created empty folders)
-        // that are not yet indexed in MediaStore, without blocking the UI thread during drag start.
+        // Scan eligible local items (e.g. newly created folders) not yet indexed in MediaStore.
+        // When running off the UI thread (allowBlockingIpc == true, such as prewarm on Dispatchers.IO),
+        // await the scan briefly and re-query so newly created folders resolve immediately on first drag.
         if (Build.FINGERPRINT != "robolectric" && LocalUriResolver.isMediaStoreAvailable(ctx)) {
-            val missingPaths = eligibleMediaCandidates
-                .filter { it.index !in mediaMatchesByIndex }
-                .map { it.canonical.path }
-                .distinct()
+            val missingCandidates = eligibleMediaCandidates.filter { it.index !in mediaMatchesByIndex }
+            val missingPaths = missingCandidates.map { it.canonical.path }.distinct()
             if (missingPaths.isNotEmpty()) {
-                runCatching {
-                    MediaScannerConnection.scanFile(ctx.applicationContext, missingPaths.toTypedArray(), null, null)
+                if (allowBlockingIpc && missingPaths.size <= 32) {
+                    val latch = CountDownLatch(missingPaths.size)
+                    val started = runCatching {
+                        MediaScannerConnection.scanFile(
+                            ctx.applicationContext,
+                            missingPaths.toTypedArray(),
+                            null,
+                        ) { _, _ -> latch.countDown() }
+                        true
+                    }.getOrDefault(false)
+                    if (started) {
+                        runCatching { latch.await(PREWARM_MEDIA_SCAN_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+                        mediaMatchesByIndex.putAll(
+                            resolveMediaStoreFilesBatch(
+                                ctx = ctx,
+                                candidates = missingCandidates,
+                                primaryStorageRoot = primaryStorageRoot,
+                                canonicalPrimary = canonicalPrimary,
+                                allowRelativeFallback = true,
+                            ),
+                        )
+                    }
+                } else {
+                    runCatching {
+                        MediaScannerConnection.scanFile(ctx.applicationContext, missingPaths.toTypedArray(), null, null)
+                    }
                 }
             }
         }
+        val unindexedEligibleIndices = allEligibleMediaCandidates
+            .filter { it.index !in mediaMatchesByIndex }
+            .mapTo(HashSet()) { it.index }
 
         for (candidate in localCandidates) {
+            val localSrcParentUri = if (candidate.eligibleForHomeScreen) {
+                resolveLocalSrcParentUri(
+                    ctx = ctx,
+                    candidate = candidate,
+                    primaryStorageRoot = primaryStorageRoot,
+                    canonicalPrimary = canonicalPrimary,
+                    persistedPerms = persistedPerms,
+                )
+            } else {
+                null
+            }
             val mediaMatch = mediaMatchesByIndex[candidate.index]
             if (mediaMatch != null) {
                 val (canRead, canWrite) = LocalUriResolver.checkMediaReadWriteGrant(ctx, mediaMatch.uri)
@@ -384,6 +449,7 @@ object OutboundDragResolver {
                         mimeType = sanitizeDragMimeType(mediaMatch.mimeType, candidate.canonical.name, candidate.isDir),
                         writable = canWrite,
                         desktopHomeScreenCompatible = true,
+                        srcParentUri = localSrcParentUri,
                     )
                     continue
                 }
@@ -400,6 +466,7 @@ object OutboundDragResolver {
                 if (treeDocUri != null &&
                     hasReadUriGrant(ctx, treeDocUri, persistedReadPrefixes, hasManageDocuments)
                 ) {
+                    unindexedEligibleIndices.remove(candidate.index)
                     resolvedByIndex[candidate.index] = ResolvedDragItem(
                         uri = treeDocUri,
                         mimeType = sanitizeDragMimeType(null, candidate.canonical.name, candidate.isDir),
@@ -411,6 +478,7 @@ object OutboundDragResolver {
                             allowBlockingIpc = allowBlockingIpc,
                         ),
                         desktopHomeScreenCompatible = true,
+                        srcParentUri = localSrcParentUri,
                     )
                     continue
                 }
@@ -426,11 +494,13 @@ object OutboundDragResolver {
                         primaryStorageRoot = primaryStorageRoot,
                     )
                     if (directDocUri != null) {
+                        unindexedEligibleIndices.remove(candidate.index)
                         resolvedByIndex[candidate.index] = ResolvedDragItem(
                             uri = directDocUri,
                             mimeType = sanitizeDragMimeType(null, candidate.canonical.name, candidate.isDir),
                             writable = candidate.canonical.canWrite(),
                             desktopHomeScreenCompatible = true,
+                            srcParentUri = localSrcParentUri,
                         )
                         continue
                     }
@@ -459,16 +529,52 @@ object OutboundDragResolver {
             val stamp = SystemClock.elapsedRealtime()
             synchronized(resolvedCache) {
                 for (i in uncachedIndices) {
+                    if (i in unindexedEligibleIndices) continue
+                    if (!allowBlockingIpc && resolvedByIndex[i] == null) continue
                     val p = cappedPaths[i]
                     if (p.contains('\u0000')) continue
                     resolvedCache.put(
-                        cacheKey(primaryNorm, p, mountsSig),
+                        cacheKey(p, mountsSig),
                         CachedDragEntry(resolved = resolvedByIndex[i], createdAtElapsedMs = stamp),
                     )
                 }
             }
         }
         return resolvedByIndex
+    }
+
+    private fun resolveLocalSrcParentUri(
+        ctx: Context,
+        candidate: LocalCandidate,
+        primaryStorageRoot: String,
+        canonicalPrimary: String,
+        persistedPerms: List<android.content.UriPermission>,
+    ): Uri? {
+        val rawParent = FsPath.parent(candidate.rawPath)
+        if (!rawParent.isNullOrBlank()) {
+            LocalUriResolver.findPersistedTreeDocumentUri(
+                ctx = ctx,
+                path = rawParent,
+                primaryStorageRoot = primaryStorageRoot,
+                requireWrite = false,
+                cachedPerms = persistedPerms,
+            )?.let { return it }
+        }
+        val canonicalParent = candidate.canonical.parent
+        if (!canonicalParent.isNullOrBlank()) {
+            SystemDocumentsBridge.toDocumentsContractUri(
+                path = canonicalParent,
+                tree = false,
+                primaryStorageRoot = canonicalPrimary,
+            )?.let { return it }
+        }
+        return rawParent?.takeIf { it.isNotBlank() }?.let {
+            SystemDocumentsBridge.toDocumentsContractUri(
+                path = it,
+                tree = false,
+                primaryStorageRoot = primaryStorageRoot,
+            )
+        }
     }
 
     /**
@@ -548,11 +654,25 @@ object OutboundDragResolver {
             allowBlockingIpc = allowBlockingIpc,
         )
         val homeScreenCompatible = !leafName.startsWith(".")
+        val parentPath = when {
+            FsPath.isDoc(normPath) -> SystemDocumentsBridge.parentOf(normPath)
+            FsPath.isSaf(normPath) -> FsPath.parent(normPath)?.takeIf { it != normPath && FsPath.isSaf(it) }
+            else -> null
+        }
+        val parentDocUri = parentPath?.let {
+            SystemDocumentsBridge.toDocumentsContractUri(
+                path = it,
+                tree = false,
+                safMounts = safMounts,
+                primaryStorageRoot = primaryStorageRoot,
+            )
+        }
         return ResolvedDragItem(
             uri = docUri,
             mimeType = mime,
             writable = writable,
             desktopHomeScreenCompatible = homeScreenCompatible,
+            srcParentUri = parentDocUri,
         )
     }
 

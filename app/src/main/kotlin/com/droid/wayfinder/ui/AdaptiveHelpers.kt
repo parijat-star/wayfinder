@@ -874,6 +874,7 @@ internal fun startSystemFileDrag(
         knownDirPaths = knownDirPaths,
         preferCache = true,
         allowBlockingIpc = false,
+        initialCopyMode = initialCopyMode,
     ) ?: return false
     val shadow = WayfinderDragShadowBuilder(view.context, paths)
     return runCatching {

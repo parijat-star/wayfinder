@@ -857,6 +857,90 @@ class DesktopHomeScreenDragTest {
         assertFalse(InboundDropResolver.isAcceptableCrossWindowDropTarget("smb://nas.local"))
     }
 
+    @Test
+    fun outboundHomeScreenDragEmitsClipperSrcParentForAtomicFolderMoveAndPreservesCacheAcrossRootAliases() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val mediaProvider = Robolectric.setupContentProvider(FakeFilesMediaProvider::class.java, MediaStore.AUTHORITY)
+        val extRoot = Environment.getExternalStorageDirectory()
+        val downloadDir = File(extRoot, "Download/AtomicMoveTest").apply { mkdirs() }
+        val otherDir = File(extRoot, "Documents/AtomicMoveOther").apply { mkdirs() }
+        tempDirs += downloadDir
+        tempDirs += otherDir
+
+        val folderA = File(downloadDir, "BigProjectFolder").apply { mkdirs() }
+        File(folderA, "nested.txt").apply { writeText("payload") }
+        val fileB = File(downloadDir, "readme.md").apply { writeText("notes") }
+        val otherFolder = File(otherDir, "SeparateParent").apply { mkdirs() }
+
+        // 1. Prewarm BEFORE folderA is indexed in MediaStore must NOT poison the cache with null.
+        OutboundDragResolver.prewarm(
+            ctx = ctx,
+            paths = listOf(folderA.path, fileB.path),
+            primaryStorageRoot = extRoot.path,
+        )
+
+        // Now MediaStore indexes folderA (via RELATIVE_PATH only, modeling user-10 mount-prefix alias) and fileB.
+        mediaProvider.seedRelativeOnly(
+            id = 9101L,
+            relativePath = "Download/AtomicMoveTest/",
+            displayName = "BigProjectFolder",
+            volumeName = MediaStore.VOLUME_EXTERNAL_PRIMARY,
+            mimeType = null,
+        )
+        mediaProvider.seed(fileB.canonicalPath, id = 9102L, mimeType = "text/markdown")
+        mediaProvider.seed(otherFolder.canonicalPath, id = 9103L, mimeType = null)
+
+        // UI-thread drag (preferCache = true, allowBlockingIpc = false) resolves folderA via RELATIVE_PATH fallback
+        // and populates clipper:srcParent + clipper:opType = MOVE so DocumentsUI MoveJob performs an atomic rename.
+        val movePayload = OutboundDragResolver.buildPayload(
+            ctx = ctx,
+            paths = listOf(folderA.path, fileB.path),
+            preferCache = true,
+            allowBlockingIpc = false,
+            initialCopyMode = false,
+        )!!
+        assertTrue(movePayload.desktopHomeScreenCompatible)
+        assertEquals(2, movePayload.clipData.itemCount)
+        val moveExtras = movePayload.clipData.description.extras!!
+        assertEquals("", moveExtras.getString(OutboundDragResolver.LAUNCHER_HOME_SCREEN_DRAG_EXTRA_KEY))
+        assertEquals(
+            InboundDropResolver.DOCS_UI_OP_MOVE,
+            moveExtras.getInt(InboundDropResolver.CLIPPER_OP_TYPE_EXTRA),
+        )
+        val expectedSrcParent = DocumentsContract.buildDocumentUri(
+            "com.android.externalstorage.documents",
+            "primary:Download/AtomicMoveTest",
+        ).toString()
+        assertEquals(expectedSrcParent, moveExtras.getString(OutboundDragResolver.CLIPPER_SRC_PARENT_EXTRA))
+
+        // 2. Subsequent UI-thread drag with a different primaryStorageRoot alias hits the in-memory cache with 0 queries,
+        // and initialCopyMode = true flips clipper:opType to COPY.
+        val queriesBefore = mediaProvider.queryCount.get()
+        val copyPayload = OutboundDragResolver.buildPayload(
+            ctx = ctx,
+            paths = listOf(folderA.path),
+            primaryStorageRoot = "${extRoot.path}/",
+            preferCache = true,
+            allowBlockingIpc = false,
+            initialCopyMode = true,
+        )!!
+        assertEquals(queriesBefore, mediaProvider.queryCount.get())
+        assertEquals(
+            InboundDropResolver.DOCS_UI_OP_COPY,
+            copyPayload.clipData.description.extras!!.getInt(InboundDropResolver.CLIPPER_OP_TYPE_EXTRA),
+        )
+
+        // 3. Multi-parent selection omits clipper:srcParent while keeping clipper:opType.
+        val mixedParentPayload = OutboundDragResolver.buildPayload(
+            ctx = ctx,
+            paths = listOf(folderA.path, otherFolder.path),
+        )!!
+        assertTrue(mixedParentPayload.desktopHomeScreenCompatible)
+        assertNull(
+            mixedParentPayload.clipData.description.extras!!.getString(OutboundDragResolver.CLIPPER_SRC_PARENT_EXTRA),
+        )
+    }
+
     /** Fake MediaProvider supporting batched `_data IN (...)` and single-item ID queries. */
     class FakeFilesMediaProvider : ContentProvider() {
         data class Row(
@@ -916,6 +1000,11 @@ class DesktopHomeScreenDragTest {
             val argSet = selectionArgs?.toSet().orEmpty()
             val matched = when {
                 idFromUri != null -> rows.filter { it.id == idFromUri }
+                selection?.contains(MediaStore.Files.FileColumns.RELATIVE_PATH) == true -> {
+                    rows.filter { r ->
+                        r.volumeName in argSet && r.relativePath in argSet && r.displayName in argSet
+                    }
+                }
                 argSet.isEmpty() -> rows
                 else -> rows.filter { it.dataPath != null && it.dataPath in argSet }
             }
