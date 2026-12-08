@@ -33,8 +33,6 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.ConscryptMode
-import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -48,8 +46,6 @@ import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34])
-@GraphicsMode(GraphicsMode.Mode.LEGACY)
-@ConscryptMode(ConscryptMode.Mode.OFF)
 class LiveFolderAutoRefreshTest {
 
     private var harness: VmHarness? = null
