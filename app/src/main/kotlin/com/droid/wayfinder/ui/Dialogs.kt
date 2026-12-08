@@ -112,7 +112,6 @@ import com.droid.wayfinder.data.MediaInfo
 import com.droid.wayfinder.data.ZipCompressOptions
 import com.droid.wayfinder.data.ZipCompressionLevel
 import com.droid.wayfinder.data.formatItemCount
-import com.droid.wayfinder.data.formatSize
 
 @Composable
 fun Dialogs(vm: BrowserViewModel, s: AppState) {
@@ -635,7 +634,13 @@ private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () ->
                             Row2(stringResource(R.string.properties_kind_label), e[0].typeLabel)
                             Row2(stringResource(R.string.properties_modified_label), formatDateFull(e[0].modified))
                         }
-                        Row2(stringResource(R.string.properties_size_label), d.bytes?.let { "${formatSize(it)} (${icuStringResource(R.string.byte_count_plural, it)})" } ?: stringResource(R.string.properties_calculating))
+                        Row2(
+                            stringResource(R.string.properties_size_label),
+                            d.bytes?.let { rawBytes ->
+                                val safeBytes = rawBytes.coerceAtLeast(0L)
+                                "${formatLocalizedSize(safeBytes)} (${icuStringResource(R.string.byte_count_plural, safeBytes)})"
+                            } ?: stringResource(R.string.properties_calculating),
+                        )
                         d.items?.let { if (e.size > 1 || e[0].isDir) Row2(stringResource(R.string.properties_files_label), formatLocalizedNumber(it.toLong())) }
                         if (e.size > 1) Row2(
                             stringResource(R.string.properties_contains_label),
@@ -646,7 +651,7 @@ private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () ->
                             ),
                         )
                         d.space?.let { sp ->
-                            Row2(stringResource(R.string.properties_volume_label), stringResource(R.string.properties_volume_free_of_total, formatSize(sp.free), formatSize(sp.total)))
+                            Row2(stringResource(R.string.properties_volume_label), stringResource(R.string.properties_volume_free_of_total, formatLocalizedSize(sp.free), formatLocalizedSize(sp.total)))
                         }
                         if (e.size == 1) {
                             val shownPath = if (FsPath.isDoc(e[0].path) || FsPath.isPhone(e[0].path)) s.displayPath(e[0].path, "/") else e[0].path

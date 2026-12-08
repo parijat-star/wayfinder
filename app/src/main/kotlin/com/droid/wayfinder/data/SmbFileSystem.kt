@@ -184,7 +184,7 @@ class SmbFileSystem(
                 FileEntry(
                     path = FsPath.child(FsPath.normalize(path), info.fileName),
                     name = info.fileName, isDir = dir,
-                    size = if (dir) 0 else info.endOfFile,
+                    size = if (dir) 0 else info.endOfFile.coerceAtLeast(0L),
                     modified = info.lastWriteTime.toEpochMillis(),
                     isHidden = (attrs and FileAttributes.FILE_ATTRIBUTE_HIDDEN.value) != 0L,
                 )
@@ -202,7 +202,7 @@ class SmbFileSystem(
             else {
                 val info = sh.getFileInformation(rel)
                 val dir = (info.basicInformation.fileAttributes and FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value) != 0L
-                FileEntry(path, FsPath.name(path), dir, if (dir) 0 else info.standardInformation.endOfFile,
+                FileEntry(path, FsPath.name(path), dir, if (dir) 0 else info.standardInformation.endOfFile.coerceAtLeast(0L),
                     info.basicInformation.lastWriteTime.toEpochMillis())
             }
         }

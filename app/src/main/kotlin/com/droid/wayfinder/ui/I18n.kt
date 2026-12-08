@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import com.droid.wayfinder.data.formatSize
 import java.util.Locale
 
 /**
@@ -49,4 +50,16 @@ fun icuStringResource(@StringRes id: Int, vararg args: Any): String {
     val configuration = LocalConfiguration.current
     val locale = configuration.locales.takeIf { !it.isEmpty }?.get(0) ?: Locale.getDefault()
     return formatIcu(stringResource(id), *args, locale = locale)
+}
+
+/**
+ * Formats [bytes] with [formatSize] using the active Compose [LocalConfiguration] locale so per-app
+ * Android 13+ language overrides stay consistent with [icuStringResource].
+ */
+@Composable
+@ReadOnlyComposable
+fun formatLocalizedSize(bytes: Long): String {
+    val configuration = LocalConfiguration.current
+    val locale = configuration.locales.takeIf { !it.isEmpty }?.get(0) ?: Locale.getDefault()
+    return formatSize(bytes, locale)
 }

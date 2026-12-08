@@ -119,7 +119,7 @@ class SafFileSystem(context: Context, private val mounts: () -> List<SafMount>) 
                 val summary = if (c.columnCount > 5 && !c.isNull(5)) c.getString(5)?.takeIf { it.isNotBlank() } else null
                 out += Row(
                     c.getString(0) ?: continue, name, c.getString(2).orEmpty(),
-                    if (c.isNull(3)) 0L else c.getLong(3), if (c.isNull(4)) 0L else c.getLong(4),
+                    if (c.isNull(3)) 0L else c.getLong(3).coerceAtLeast(0L), if (c.isNull(4)) 0L else c.getLong(4),
                     summary,
                 )
             }
@@ -132,7 +132,7 @@ class SafFileSystem(context: Context, private val mounts: () -> List<SafMount>) 
             if (!c.moveToFirst()) null
             else Row(
                 docId, c.getString(1).orEmpty(), c.getString(2).orEmpty(),
-                if (c.isNull(3)) 0L else c.getLong(3), if (c.isNull(4)) 0L else c.getLong(4),
+                if (c.isNull(3)) 0L else c.getLong(3).coerceAtLeast(0L), if (c.isNull(4)) 0L else c.getLong(4),
                 if (c.columnCount > 5 && !c.isNull(5)) c.getString(5)?.takeIf { it.isNotBlank() } else null,
             )
         }

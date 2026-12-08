@@ -85,6 +85,7 @@ import com.droid.wayfinder.data.Trashed
 import com.droid.wayfinder.data.TrashManager
 import com.droid.wayfinder.data.ViewMode
 import com.droid.wayfinder.data.foldForSearch
+import com.droid.wayfinder.data.formatSize
 import com.droid.wayfinder.data.naturalCompare
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -790,8 +791,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val disallowPhysicalMedia = GooglebookEcosystem.isPhysicalMediaMountDisallowed(app)
         val primaryFree = runCatching {
             val stat = android.os.StatFs(primary)
-            val gb = stat.availableBytes / (1024L * 1024 * 1024)
-            "$gb GB free"
+            "${formatSize(stat.availableBytes.coerceAtLeast(0L), app.activeLocale())} free"
         }.getOrNull()
         val vols = sm.storageVolumes
             .filter { it.state == Environment.MEDIA_MOUNTED && it.directory != null && (!disallowPhysicalMedia || it.isPrimary) }
@@ -4041,7 +4041,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     try {
                         val sums = withContext(Dispatchers.IO) {
                             FileInfo.checksums(repo.fs(single.path).openInput(single.path)) { done ->
-                                val pct = if (single.size > 0) " ${(done * 100 / single.size).coerceIn(0, 100)}%" else ""
+                                val pct = if (single.size > 0L) {
+                                    " ${((done.coerceAtLeast(0L).toDouble() / single.size.toDouble()) * 100.0).toInt().coerceIn(0, 100)}%"
+                                } else {
+                                    ""
+                                }
                                 patch { it.copy(hashProgress = "Computing SHA-256 & CRC32…$pct") }
                             }
                         }

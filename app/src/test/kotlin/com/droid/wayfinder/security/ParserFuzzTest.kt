@@ -29,8 +29,12 @@ import com.droid.wayfinder.data.SystemDocumentsBridge
 import com.droid.wayfinder.data.TrashManager
 import com.droid.wayfinder.data.WebDavXml
 import com.droid.wayfinder.data.duplicateName
+import com.droid.wayfinder.data.formatSize
 import com.droid.wayfinder.data.planBatchRename
 import com.droid.wayfinder.data.safeDisplayName
+import com.droid.wayfinder.data.saturatingAddBytes
+import com.droid.wayfinder.data.saturatingMultiplyBytes
+import com.droid.wayfinder.data.saturatingTotalBytes
 import com.droid.wayfinder.ui.AppState
 import com.droid.wayfinder.ui.RootVolume
 import com.droid.wayfinder.ui.resolveAddress
@@ -580,6 +584,94 @@ class ParserFuzzTest {
                 assertFalse("resource path must not contain '//': ${k.escape(res.path)}", res.path.contains("//"))
                 if (res.isDir) assertEquals(0L, res.size)
             }
+        }
+    }
+
+    // ------------------------------------------------------------------ formatSize & saturating byte math fuzzing
+
+    private fun parseDisplayedBytesUs(formatted: String): java.math.BigDecimal {
+        val parts = formatted.split(' ')
+        assertEquals("Expected '<number> <unit>' in '$formatted'", 2, parts.size)
+        val num = java.math.BigDecimal(parts[0].replace(",", ""))
+        val scale = when (parts[1]) {
+            "B" -> java.math.BigDecimal.ONE
+            "KB" -> java.math.BigDecimal("1000")
+            "MB" -> java.math.BigDecimal("1000000")
+            "GB" -> java.math.BigDecimal("1000000000")
+            "TB" -> java.math.BigDecimal("1000000000000")
+            "PB" -> java.math.BigDecimal("1000000000000000")
+            "EB" -> java.math.BigDecimal("1000000000000000000")
+            else -> throw AssertionError("Unexpected unit in '$formatted'")
+        }
+        return num.multiply(scale)
+    }
+
+    private fun hostileBytePair(r: Random): Pair<Long, Long> {
+        val edges = longArrayOf(
+            Long.MIN_VALUE, Long.MIN_VALUE + 1L, -1_000_000L, -1L, 0L, 1L, 999L, 1_000L, 1_004L, 1_005L, 1_024L,
+            9_994L, 9_995L, 99_994L, 99_995L, 100_000L, 999_499L, 999_500L, 999_999L, 1_000_000L,
+            99_994_999L, 99_995_000L, 100_139_008L, 109_051_904L, 999_499_999L, 999_500_000L,
+            6_480_000_000L, 999_500_000_000L, 999_500_000_000_000L, Long.MAX_VALUE - 1L, Long.MAX_VALUE,
+        )
+        fun pick(): Long = when (r.nextInt(4)) {
+            0 -> edges[r.nextInt(edges.size)]
+            1 -> (edges[r.nextInt(edges.size)] + r.nextLong(-2_000L, 2_001L))
+            2 -> r.nextLong()
+            else -> r.nextLong(0L, Long.MAX_VALUE)
+        }
+        return pick() to pick()
+    }
+
+    @Test
+    fun fileSizeAndByteAggregationFuzz() {
+        val us = java.util.Locale.US
+        val allLocales = java.util.Locale.getAvailableLocales().toList() + listOf(
+            java.util.Locale.ROOT,
+            java.util.Locale.forLanguageTag("ar-EG-u-nu-arab"),
+            java.util.Locale.forLanguageTag("fa-IR"),
+            java.util.Locale.forLanguageTag("he-IL"),
+            java.util.Locale.forLanguageTag("th-TH-u-nu-thai"),
+            java.util.Locale.forLanguageTag("tr-TR"),
+        )
+        // Sweep every available JVM/ICU locale against boundary values to ensure zero exceptions or negative signs.
+        val localeSweepValues = longArrayOf(Long.MIN_VALUE, -1L, 0L, 512L, 1_000L, 1_500_000L, 6_480_000_000L, 109_051_904L, Long.MAX_VALUE)
+        for (loc in allLocales) {
+            for (v in localeSweepValues) {
+                val out = formatSize(v, loc)
+                assertTrue("Blank output for $v in $loc", out.isNotBlank())
+                assertFalse("Negative sign leaked for $v in $loc: '$out'", out.contains('-') || out.contains('\u2212'))
+            }
+        }
+
+        k.run("formatSize+saturatingBytes", 30_000, ::hostileBytePair) { (a, b) ->
+            val fa = formatSize(a, us)
+            val fb = formatSize(b, us)
+            assertFalse("Negative sign in '$fa'", fa.startsWith("-"))
+            assertFalse("Negative sign in '$fb'", fb.startsWith("-"))
+
+            val va = parseDisplayedBytesUs(fa)
+            val vb = parseDisplayedBytesUs(fb)
+            val ca = a.coerceAtLeast(0L)
+            val cb = b.coerceAtLeast(0L)
+            if (ca <= cb) {
+                assertTrue("Non-monotonic formatSize: $a ('$fa'=$va) > $b ('$fb'=$vb)", va <= vb)
+            } else {
+                assertTrue("Non-monotonic formatSize: $b ('$fb'=$vb) > $a ('$fa'=$va)", vb <= va)
+            }
+
+            val sum = saturatingAddBytes(a, b)
+            assertTrue("saturatingAddBytes($a, $b) = $sum must be >= max(0, a, b)", sum >= maxOf(0L, ca, cb))
+
+            val prod = saturatingMultiplyBytes(a, b)
+            assertTrue("saturatingMultiplyBytes($a, $b) = $prod must be >= 0", prod >= 0L)
+            if (a <= 0L || b <= 0L) assertEquals(0L, prod)
+
+            val entries = listOf(
+                FileEntry("/x/a", "a", isDir = false, size = a),
+                FileEntry("/x/b", "b", isDir = false, size = b),
+                FileEntry("/x/d", "d", isDir = true, size = Long.MAX_VALUE),
+            )
+            assertEquals(sum, entries.saturatingTotalBytes())
         }
     }
 }

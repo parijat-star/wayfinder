@@ -4,6 +4,7 @@
 package com.droid.wayfinder.data
 
 import android.icu.text.MessageFormat
+import java.math.BigDecimal
 import java.text.Normalizer
 import java.text.NumberFormat
 import java.util.Locale
@@ -72,28 +73,87 @@ fun sortEntries(
     return entries.sortedWith(cmp)
 }
 
+private val SI_UNITS = arrayOf("KB", "MB", "GB", "TB", "PB", "EB")
+private val SI_DIVISORS = longArrayOf(
+    1_000L,
+    1_000_000L,
+    1_000_000_000L,
+    1_000_000_000_000L,
+    1_000_000_000_000_000L,
+    1_000_000_000_000_000_000L,
+)
+
 /**
- * Formats [bytes] into a human-readable size string using locale-aware decimal and grouping separators.
+ * Clamps negative (unknown or untrusted) byte counts to `0L` and adds [delta] to [total],
+ * saturating at [Long.MAX_VALUE] so crafted remote or archive listings cannot wrap 64-bit sums negative.
+ */
+fun saturatingAddBytes(total: Long, delta: Long): Long {
+    val safeTotal = total.coerceAtLeast(0L)
+    val safeDelta = delta.coerceAtLeast(0L)
+    return if (Long.MAX_VALUE - safeTotal < safeDelta) Long.MAX_VALUE else safeTotal + safeDelta
+}
+
+/**
+ * Multiplies [count] by [unitBytes] (e.g. `statvfs` block count × fragment size), returning `0L` for
+ * non-positive inputs and saturating at [Long.MAX_VALUE] on overflow.
+ */
+fun saturatingMultiplyBytes(count: Long, unitBytes: Long): Long {
+    if (count <= 0L || unitBytes <= 0L) return 0L
+    return if (count > Long.MAX_VALUE / unitBytes) Long.MAX_VALUE else count * unitBytes
+}
+
+/** Sums non-directory [FileEntry.size] values, clamping negative untrusted sizes to `0L` and saturating at [Long.MAX_VALUE]. */
+fun Iterable<FileEntry>.saturatingTotalBytes(): Long {
+    var total = 0L
+    for (e in this) {
+        if (!e.isDir) total = saturatingAddBytes(total, e.size)
+    }
+    return total
+}
+
+/**
+ * Formats [bytes] into a human-readable size string using SI decimal units (powers of 1,000, matching
+ * Android's [android.text.format.Formatter.formatFileSize], the system Files app, and Chrome) and
+ * locale-aware decimal and grouping separators.
+ *
+ * Negative inputs (such as `-1L` unknown-size sentinels) are clamped to `0 B`. Values under 100 in the
+ * chosen unit show up to 2 decimal places (omitting redundant trailing zeros); values >= 100 are half-up
+ * rounded to whole numbers, promoting to the next unit if rounding reaches 1,000.
  */
 fun formatSize(bytes: Long, locale: Locale = Locale.getDefault()): String {
-    if (bytes < 1024) {
+    if (bytes <= 0L) {
+        val intFmt = NumberFormat.getIntegerInstance(locale)
+        return "${intFmt.format(0L)} B"
+    }
+    if (bytes < 1_000L) {
         val intFmt = NumberFormat.getIntegerInstance(locale)
         return "${intFmt.format(bytes)} B"
     }
-    val units = arrayOf("KB", "MB", "GB", "TB")
-    var v = bytes.toDouble()
-    var u = -1
-    while (v >= 1024 && u < units.lastIndex) { v /= 1024; u++ }
-    return if (v >= 100 || v == v.toLong().toDouble()) {
-        val intFmt = NumberFormat.getIntegerInstance(locale)
-        "${intFmt.format(v.toLong())} ${units[u]}"
-    } else {
-        val decFmt = NumberFormat.getNumberInstance(locale).apply {
-            minimumFractionDigits = 1
-            maximumFractionDigits = 1
-        }
-        "${decFmt.format(v)} ${units[u]}"
+    var u = 0
+    while (u < SI_DIVISORS.lastIndex && bytes >= SI_DIVISORS[u + 1]) {
+        u++
     }
+    val divisor = SI_DIVISORS[u]
+    val hundredthStep = divisor / 100L
+    val hundredths = (bytes / hundredthStep) + if (bytes % hundredthStep >= hundredthStep / 2L) 1L else 0L
+    if (hundredths < 10_000L) {
+        if (hundredths % 100L == 0L) {
+            val intFmt = NumberFormat.getIntegerInstance(locale)
+            return "${intFmt.format(hundredths / 100L)} ${SI_UNITS[u]}"
+        }
+        val decFmt = NumberFormat.getNumberInstance(locale).apply {
+            minimumFractionDigits = 0
+            maximumFractionDigits = 2
+        }
+        return "${decFmt.format(BigDecimal.valueOf(hundredths, 2))} ${SI_UNITS[u]}"
+    }
+    var whole = (bytes / divisor) + if (bytes % divisor >= divisor / 2L) 1L else 0L
+    if (whole >= 1_000L && u < SI_UNITS.lastIndex) {
+        whole = 1L
+        u++
+    }
+    val intFmt = NumberFormat.getIntegerInstance(locale)
+    return "${intFmt.format(whole)} ${SI_UNITS[u]}"
 }
 
 /** Formats an item count using ICU MessageFormat plural rules (`=1` and `other`). */

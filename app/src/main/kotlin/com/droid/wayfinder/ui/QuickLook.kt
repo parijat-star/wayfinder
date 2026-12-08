@@ -85,7 +85,6 @@ import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FileKind
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.MediaPreviewSupport
-import com.droid.wayfinder.data.formatSize
 import com.droid.wayfinder.data.sortEntries
 import com.droid.wayfinder.data.SortKey
 import kotlinx.coroutines.Dispatchers
@@ -169,7 +168,7 @@ private fun Header(vm: BrowserViewModel, e: FileEntry) {
     }
     val facts = buildList {
         add(e.typeLabel)
-        if (!e.isDir) add(formatSize(e.size))
+        if (!e.isDir) add(formatLocalizedSize(e.size))
         if (e.modified > 0) add(formatDateFull(e.modified))
     }
     val closeTooltip = stringResource(R.string.tooltip_quicklook_close)
@@ -374,7 +373,7 @@ private fun FolderPreview(vm: BrowserViewModel, e: FileEntry) {
                         style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant,
                     )
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                        items(k.take(2000)) { c -> ListingRow(c.icon(), c.tint(), c.name, if (c.isDir) "—" else formatSize(c.size)) }
+                        items(k.take(2000)) { c -> ListingRow(c.icon(), c.tint(), c.name, if (c.isDir) "—" else formatLocalizedSize(c.size)) }
                     }
                 }
             }
@@ -408,7 +407,7 @@ private fun ZipPreview(e: FileEntry) {
                 androidx.compose.ui.res.stringResource(
                     R.string.quicklook_archive_summary,
                     icuStringResource(R.string.archive_entry_count_plural, l.total),
-                    formatSize(l.bytes),
+                    formatLocalizedSize(l.bytes),
                 ),
                 style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant,
             )
@@ -423,7 +422,7 @@ private fun ZipPreview(e: FileEntry) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
             items(l.entries) { (name, size, dir) ->
                 val k = if (dir) FileKind.Folder else FileKind.fromName(name)
-                ListingRow(k.icon(), k.tint(), name, if (dir) "—" else formatSize(size.coerceAtLeast(0)))
+                ListingRow(k.icon(), k.tint(), name, if (dir) "—" else formatLocalizedSize(size))
             }
         }
     }
@@ -446,14 +445,15 @@ private fun BinaryPreview(e: FileEntry, message: String = "No preview available 
     val sums by produceState<Result<Checksums>?>(null, e.path) {
         value = withContext(Dispatchers.IO) { runCatching { FileInfo.checksums(File(e.path).inputStream()) { done = it } } }
     }
+    val safeSize = e.size.coerceAtLeast(0L)
     Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(e.icon(), null, Modifier.size(96.dp), tint = e.tint())
         Text(message, style = MaterialTheme.typography.bodyLarge, color = cs.onSurfaceVariant)
-        Text("${formatSize(e.size)}  (${icuStringResource(R.string.byte_count_plural, e.size)})", style = MaterialTheme.typography.bodyMedium)
+        Text("${formatLocalizedSize(safeSize)}  (${icuStringResource(R.string.byte_count_plural, safeSize)})", style = MaterialTheme.typography.bodyMedium)
         val r = sums
         when {
             r == null -> Text(
-                "Computing SHA-256 & CRC32…" + if (e.size > 0) " ${(done * 100 / e.size).coerceIn(0, 100)}%" else "",
+                "Computing SHA-256 & CRC32…" + if (safeSize > 0L) " ${((done.coerceAtLeast(0L).toDouble() / safeSize.toDouble()) * 100.0).toInt().coerceIn(0, 100)}%" else "",
                 style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
             )
             r.isFailure -> Text("Couldn't read file: ${r.exceptionOrNull()?.message}", style = MaterialTheme.typography.bodySmall, color = cs.error)

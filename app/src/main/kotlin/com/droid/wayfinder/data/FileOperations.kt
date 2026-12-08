@@ -150,7 +150,7 @@ class FileOperations(
         val st = fs.stat(path) ?: return 0L to 0
         if (skipAllLinks && st.isLink) return 0L to 0
         if (excludeHidden && isHiddenEntry(path, st)) return 0L to 0
-        if (!st.isDir) return st.size to 1
+        if (!st.isDir) return st.size.coerceAtLeast(0L) to 1
         if (depth > 0 && st.isLink) return 0L to 1 // linked folders are not followed below the top level
         if (depth >= FsPath.MAX_DEPTH) throw IOException("Folders are nested too deeply")
         var bytes = 0L
@@ -158,8 +158,9 @@ class FileOperations(
         for (c in fs.list(path)) {
             if (skipAllLinks && c.isLink) continue
             if (excludeHidden && (c.isHidden || c.name.startsWith("."))) continue
-            val (b, i) = if (c.isDir && !c.isLink) sizeOf(c.path, depth + 1, excludeHidden, skipAllLinks) else (if (c.isDir) 0L else c.size) to 1
-            bytes += b; items += i
+            val (b, i) = if (c.isDir && !c.isLink) sizeOf(c.path, depth + 1, excludeHidden, skipAllLinks) else (if (c.isDir) 0L else c.size.coerceAtLeast(0L)) to 1
+            bytes = saturatingAddBytes(bytes, b)
+            items = (items.toLong() + i).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         }
         return bytes to items
     }
@@ -173,7 +174,9 @@ class FileOperations(
         var items = 0
         for (p in paths) {
             check()
-            val (b, i) = sizeOf(p, excludeHidden = excludeHidden, skipAllLinks = skipAllLinks); bytes += b; items += i
+            val (b, i) = sizeOf(p, excludeHidden = excludeHidden, skipAllLinks = skipAllLinks)
+            bytes = saturatingAddBytes(bytes, b)
+            items = (items.toLong() + i).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         }
         return bytes to items
     }

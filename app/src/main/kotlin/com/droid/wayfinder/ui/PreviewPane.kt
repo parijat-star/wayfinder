@@ -72,7 +72,7 @@ import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FileKind
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.MediaPreviewLoader
-import com.droid.wayfinder.data.formatSize
+import com.droid.wayfinder.data.saturatingTotalBytes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -121,7 +121,7 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                     Fact("Type", e.typeLabel)
                     if (e.isEncrypted) Fact(stringResource(R.string.preview_encryption_label), stringResource(R.string.archive_password_protected))
                     e.subtitle?.takeIf { it.isNotBlank() }?.let { Fact("Summary", it) }
-                    if (!e.isDir) Fact("Size", formatSize(e.size))
+                    if (!e.isDir) Fact("Size", formatLocalizedSize(e.size))
                     Fact("Modified", formatDateFull(e.modified))
                     Fact("Location", s.displayPath(FsPath.parent(e.path) ?: e.path, " / "))
                     val inTrash = vm.isInTrash(e.path) || vm.isInTrash(tab.path)
@@ -158,7 +158,7 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                 }
                 else -> {
                     Preview(null, icuStringResource(R.string.selected_count_plural, sel.size), "Multiple")
-                    Fact("Total size", formatSize(sel.filter { !it.isDir }.sumOf { it.size }))
+                    Fact("Total size", formatLocalizedSize(sel.saturatingTotalBytes()))
                     Fact("Folders", sel.count { it.isDir }.toString())
                     Fact("Files", sel.count { !it.isDir }.toString())
                 }
