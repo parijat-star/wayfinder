@@ -1009,4 +1009,24 @@ class LiveFolderAutoRefreshTest {
         assertTrue("large_copy.bin" in h.names())
         assertTrue("external_during_op.txt" in h.names())
     }
+
+    @Test
+    fun startPathExtraDuringInit_hasInitializedLiveWatcherBeforeInitialFolderLoadCompletes() {
+        val root = android.os.Environment.getExternalStorageDirectory().apply { mkdirs() }
+        val apk = File(root, ".hidden/out/tool.apk").apply {
+            parentFile?.mkdirs()
+            writeText("apk")
+        }
+        val h = VmHarness(
+            mapOf(
+                com.droid.wayfinder.ui.BrowserViewModel.EXTRA_NEW_WINDOW to true,
+                com.droid.wayfinder.ui.BrowserViewModel.EXTRA_PATH to apk.path,
+            ),
+        ).also { harness = it }
+        h.settle()
+        assertNull("Initial local folder load in <init> must not fail on uninitialized liveWatcher", h.s.active.error)
+        assertEquals(apk.parent, h.s.active.path)
+        assertTrue(h.s.showHidden)
+        assertEquals(setOf(apk.path), h.s.active.selection)
+    }
 }

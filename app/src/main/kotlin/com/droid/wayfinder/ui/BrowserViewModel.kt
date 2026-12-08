@@ -281,7 +281,20 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     internal var safPhoneMountReachabilityOverride: ((SafMount) -> Boolean)? = null
     internal var liveWatchDebounceMs: Long = LiveFolderWatcher.DEFAULT_DEBOUNCE_MS
     internal var liveWatchDirObserverFactory: LocalDirObserverFactory = AndroidFileObserverFactory
-    private val liveWatcher: LiveFolderWatcher
+    private val liveWatcher: LiveFolderWatcher = LiveFolderWatcher(
+        context = app,
+        scope = viewModelScope,
+        ioDispatcher = Dispatchers.IO,
+        dirObserverFactory = LocalDirObserverFactory { dir, roots, priv, cb ->
+            liveWatchDirObserverFactory.watch(dir, roots, priv, cb)
+        },
+        debounceMsProvider = { liveWatchDebounceMs },
+        snapshotProvider = { buildLiveWatchContext() },
+        rootsAndPrivateDirsProvider = {
+            _state.value.roots.map { it.path }.filter { FsPath.isLocalFile(it) } to privateLocalDataDirs
+        },
+        onRefreshPlan = { plan -> applyLiveRefreshPlan(plan) },
+    )
     internal val isLiveMediaObserverRegistered: Boolean get() = liveWatcher.isMediaObserverRegistered
     internal fun activeLiveWatchedDirs(): Set<String> = liveWatcher.activeWatchedDirs()
 
@@ -545,20 +558,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (initialVisibility.phone) {
             registerPhoneTreeObservers()
         }
-        liveWatcher = LiveFolderWatcher(
-            context = app,
-            scope = viewModelScope,
-            ioDispatcher = Dispatchers.IO,
-            dirObserverFactory = LocalDirObserverFactory { dir, roots, priv, cb ->
-                liveWatchDirObserverFactory.watch(dir, roots, priv, cb)
-            },
-            debounceMsProvider = { liveWatchDebounceMs },
-            snapshotProvider = { buildLiveWatchContext() },
-            rootsAndPrivateDirsProvider = {
-                _state.value.roots.map { it.path }.filter { FsPath.isLocalFile(it) } to privateLocalDataDirs
-            },
-            onRefreshPlan = { plan -> applyLiveRefreshPlan(plan) },
-        )
         viewModelScope.launch {
             _state
                 .map { s -> visibleWatchableLocalDirs(s) }
