@@ -53,6 +53,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderShared
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.AddToDrive
+import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Eject
@@ -145,6 +146,9 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                 }
             }
         }
+    }
+    val rootRows = remember(s.rootAccess, s.tree, s.showHidden) {
+        if (!s.rootAccess) emptyList() else buildList { flatten("/", "Root", Icons.Outlined.AdminPanelSettings, null, 0, s, this, "/") }
     }
     val driveRows = remember(s.driveAccounts, s.tree, s.showHidden, vis.googleDrive) {
         if (!vis.googleDrive) emptyList() else buildList {
@@ -366,6 +370,7 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                 )
             }
         }
+        items(rootRows, key = { "root${it.path}" }) { r -> TreeItem(vm, s, r, treePath, menu) }
 
         // Paired phone (e.g. Pixel 9 · Internal storage) matching the system Files app layout
         if (vis.phone) {

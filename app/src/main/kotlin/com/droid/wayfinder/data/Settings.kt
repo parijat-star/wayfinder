@@ -60,6 +60,11 @@ class Settings(context: Context) {
         get() = runCatching { ThemeMode.valueOf(p.getString("theme", null) ?: "") }.getOrDefault(ThemeMode.System)
         set(v) = p.edit().putString("theme", v.name).apply()
 
+    /** Opens folders Android blocks (Android/data, /data, /system, ...) through `su`. Off unless the user turns it on. */
+    var rootAccess: Boolean
+        get() = p.getBoolean("rootAccess", false)
+        set(v) = p.edit().putBoolean("rootAccess", v).apply()
+
     /** Interface zoom factor (1.0 = 100%). */
     var zoom: Float
         get() = p.getFloat("zoom", 1f)
