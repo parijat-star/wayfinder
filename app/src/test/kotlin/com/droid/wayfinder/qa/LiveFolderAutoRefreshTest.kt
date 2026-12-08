@@ -9,6 +9,8 @@ import android.content.ContentValues
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Looper
 import android.provider.MediaStore
 import androidx.lifecycle.Lifecycle
@@ -16,16 +18,22 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.data.AndroidFileObserverFactory
+import com.droid.wayfinder.data.ColorTag
 import com.droid.wayfinder.data.DirWatchHandle
 import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FileRepository
 import com.droid.wayfinder.data.FileSystem
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.LocalDirObserverFactory
+import com.droid.wayfinder.data.LocalFileSystem
+import com.droid.wayfinder.data.SearchFilter
+import com.droid.wayfinder.data.SearchScope
 import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -85,12 +93,16 @@ class LiveFolderAutoRefreshTest {
         companion object {
             private val rowsByUri = ConcurrentHashMap<String, Row>()
             val queryCount = AtomicInteger(0)
+            val lastItemMatchPendingMode = AtomicInteger(-1)
             val mainThreadViolations: MutableList<String> = Collections.synchronizedList(mutableListOf())
+            @Volatile var queryInterceptor: ((Uri, Bundle?, CancellationSignal?) -> Unit)? = null
 
             fun reset() {
                 rowsByUri.clear()
                 queryCount.set(0)
+                lastItemMatchPendingMode.set(-1)
                 mainThreadViolations.clear()
+                queryInterceptor = null
             }
 
             fun put(row: Row) {
@@ -107,14 +119,28 @@ class LiveFolderAutoRefreshTest {
         override fun query(
             uri: Uri,
             projection: Array<out String>?,
-            selection: String?,
-            selectionArgs: Array<out String>?,
-            sortOrder: String?,
+            queryArgs: Bundle?,
+            cancellationSignal: CancellationSignal?,
         ): Cursor {
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 mainThreadViolations += "MediaStore.query($uri) executed on main thread"
             }
             queryCount.incrementAndGet()
+            queryInterceptor?.invoke(uri, queryArgs, cancellationSignal)
+            cancellationSignal?.throwIfCanceled()
+
+            val matchPending = queryArgs?.getInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_EXCLUDE)
+                ?: MediaStore.MATCH_EXCLUDE
+            val isItemUri = uri.pathSegments.lastOrNull()?.all { it.isDigit() } == true
+            if (isItemUri) {
+                lastItemMatchPendingMode.set(matchPending)
+            }
+            fun includeRow(r: Row): Boolean = when (matchPending) {
+                MediaStore.MATCH_INCLUDE -> true
+                MediaStore.MATCH_ONLY -> r.isPending != 0
+                else -> r.isPending == 0
+            }
+
             val cols = arrayOf(
                 MediaStore.Files.FileColumns.DATA,
                 MediaStore.MediaColumns.RELATIVE_PATH,
@@ -127,17 +153,25 @@ class LiveFolderAutoRefreshTest {
             val cursor = MatrixCursor(cols)
             val exact = rowsByUri[uri.toString()]
             val matching = if (exact != null) {
-                listOf(exact)
-            } else if (uri.pathSegments.lastOrNull()?.all { it.isDigit() } == true) {
+                if (includeRow(exact)) listOf(exact) else emptyList()
+            } else if (isItemUri) {
                 emptyList()
             } else {
-                rowsByUri.values.filter { it.isPending == 0 }
+                rowsByUri.values.filter(::includeRow)
             }
             for (r in matching) {
                 cursor.addRow(arrayOf<Any?>(r.dataPath, r.relativePath, r.displayName, r.size, r.dateModifiedSec, r.mimeType, r.isPending))
             }
             return cursor
         }
+
+        override fun query(
+            uri: Uri,
+            projection: Array<out String>?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+            sortOrder: String?,
+        ): Cursor = query(uri, projection, null, null)
 
         override fun getType(uri: Uri): String? = null
         override fun insert(uri: Uri, values: ContentValues?): Uri? = null
@@ -151,7 +185,12 @@ class LiveFolderAutoRefreshTest {
         val startedPaths: MutableList<String> = Collections.synchronizedList(mutableListOf())
         val stoppedPaths: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
-        override fun watch(dir: File, onEvent: (fileName: String?, isSelfChange: Boolean) -> Unit): DirWatchHandle? {
+        override fun watch(
+            dir: File,
+            knownRoots: List<String>,
+            privateDirs: List<String>,
+            onEvent: (fileName: String?, isSelfChange: Boolean) -> Unit,
+        ): DirWatchHandle? {
             if (!dir.isDirectory) return null
             val path = dir.path
             callbacks[path] = onEvent
@@ -224,6 +263,11 @@ class LiveFolderAutoRefreshTest {
         FakeMediaStoreProvider.queryCount.set(0)
         h.app.contentResolver.notifyChange(shotUri, null)
         h.until(what = "pending query completed") { FakeMediaStoreProvider.queryCount.get() >= 1 }
+        assertEquals(
+            "queryMediaStoreRow must request MATCH_INCLUDE so IS_PENDING=1 rows owned by other apps are visible",
+            MediaStore.MATCH_INCLUDE,
+            FakeMediaStoreProvider.lastItemMatchPendingMode.get(),
+        )
         Thread.sleep(60L)
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(listOf("Screenshot_old.png"), h.names())
@@ -337,7 +381,9 @@ class LiveFolderAutoRefreshTest {
         h.navigate(downloadDir.path)
         h.vm.liveWatchDebounceMs = 40L
         h.vm.setLiveWatchActive(true)
-        h.until(what = "Download watched") { downloadDir.path in fakeFactory.activePaths() }
+        h.until(what = "Download watched") {
+            downloadDir.path in h.vm.activeLiveWatchedDirs() && downloadDir.path in fakeFactory.activePaths()
+        }
 
         FakeMediaStoreProvider.queryCount.set(0)
         h.file("Download/batch_final.zip", "zip")
@@ -487,18 +533,17 @@ class LiveFolderAutoRefreshTest {
                 seenNames += name
                 if (name == "hello.txt") fired.countDown()
             }
-            if (handle != null) {
-                try {
-                    File(tmpDir, "hello.txt").writeText("world")
-                    assertTrue("Expected FileObserver callback for created file", fired.await(2, TimeUnit.SECONDS))
-                } finally {
-                    handle.stop()
-                }
-                val countAfterStop = seenNames.size
-                File(tmpDir, "after_stop.txt").writeText("ignored")
-                Thread.sleep(100L)
-                assertEquals("Stopped FileObserver must not deliver further events", countAfterStop, seenNames.size)
+            assertNotNull("Expected non-null FileObserver handle even if java.io.tmpdir sits under a host symlink", handle)
+            try {
+                File(tmpDir, "hello.txt").writeText("world")
+                assertTrue("Expected FileObserver callback for created file", fired.await(2, TimeUnit.SECONDS))
+            } finally {
+                handle!!.stop()
             }
+            val countAfterStop = seenNames.size
+            File(tmpDir, "after_stop.txt").writeText("ignored")
+            Thread.sleep(100L)
+            assertEquals("Stopped FileObserver must not deliver further events", countAfterStop, seenNames.size)
         } finally {
             tmpDir.deleteRecursively()
         }
@@ -579,10 +624,20 @@ class LiveFolderAutoRefreshTest {
             FakeMediaStoreProvider.Row(dlUri, dl.path, "Download/", dl.name, 3L, 1_700_000_001L, "application/pdf", 0),
         )
 
-        // Fire first notification, wait for debounce to start flushing, then fire second notification immediately.
+        // Coordinate deterministically via CountDownLatch so dlUri arrives strictly while shotUri is mid-query on IO.
+        val shotQueryEntered = CountDownLatch(1)
+        val allowShotQueryFinish = CountDownLatch(1)
+        FakeMediaStoreProvider.queryInterceptor = { uri, _, _ ->
+            if (uri == shotUri) {
+                shotQueryEntered.countDown()
+                allowShotQueryFinish.await(3, TimeUnit.SECONDS)
+            }
+        }
+
         h.app.contentResolver.notifyChange(shotUri, null)
-        Thread.sleep(25L)
+        h.until(timeoutMs = 3_000L, what = "first item URI query started on IO") { shotQueryEntered.count == 0L }
         h.app.contentResolver.notifyChange(dlUri, null)
+        allowShotQueryFinish.countDown()
 
         h.until(what = "both sequential events delivered without losing first batch") {
             val leftNames = h.s.mainTab.visible(h.s.showHidden).map { it.name }
@@ -600,7 +655,7 @@ class LiveFolderAutoRefreshTest {
         val watcher = com.droid.wayfinder.data.LiveFolderWatcher(
             context = h.app,
             scope = scope,
-            dirObserverFactory = { _, _ -> null },
+            dirObserverFactory = { _, _, _, _ -> null },
             debounceMsProvider = { 60L },
             maxCoalesceMsProvider = { 100L },
             clockMs = { fakeClock.get() },
@@ -613,7 +668,6 @@ class LiveFolderAutoRefreshTest {
                     markedPaths = emptySet(),
                     privateDirs = emptyList(),
                     showHidden = false,
-                    hasWarmRecentsCache = false,
                 )
             },
             onRefreshPlan = { plans += it },
@@ -631,9 +685,328 @@ class LiveFolderAutoRefreshTest {
                 plans.isNotEmpty()
             }
             assertEquals(setOf(1L), plans.first().reloadVisibleLocalTabIds)
+
+            // Nullable Uri element inside Collection<Uri?> (from AOSP dispatchChange(false, (Uri) null, flags))
+            plans.clear()
+            watcher.onMediaStoreNotification(Collections.singletonList<Uri?>(null), 0)
+            fakeClock.addAndGet(120L)
+            h.until(timeoutMs = 2_000L, what = "nullable Uri element handled as broad Files collection") {
+                plans.isNotEmpty()
+            }
+            assertEquals(setOf(1L), plans.first().reloadVisibleLocalTabIds)
         } finally {
             watcher.close()
             scope.cancel()
         }
+    }
+
+    @Test
+    fun virtualTabsWithEverywhereSearch_neverEmitDuplicateKeysOnLiveRefresh() {
+        val (h, _) = newHarness()
+        val downloadDir = h.dir("Download")
+        val docsDir = h.dir("Documents")
+        val starredPdf = h.file("Download/report_main.pdf", "pdf-1")
+        val taggedDoc = h.file("Documents/report_notes.txt", "notes")
+        val otherPdf = h.file("Documents/report_unstarred.pdf", "pdf-2")
+
+        h.navigate(downloadDir.path)
+        h.vm.setSelection(setOf(starredPdf.path))
+        h.vm.toggleStar()
+        h.navigate(docsDir.path)
+        h.vm.setSelection(setOf(taggedDoc.path))
+        h.vm.toggleTag(ColorTag.Urgent)
+
+        for (virtualPath in listOf(FsPath.STARRED_ROOT, FsPath.tagPath(ColorTag.Urgent), FsPath.TRASH_ROOT)) {
+            h.navigate(virtualPath)
+            h.vm.setSearchFilter(SearchFilter(scope = SearchScope.Everywhere))
+            h.vm.setQuery("report")
+            h.settle()
+
+            val beforePaths = h.s.active.visible(h.s.showHidden).map { it.path }
+            assertTrue("Expected Everywhere search hits on $virtualPath: $beforePaths", otherPdf.path in beforePaths)
+            assertEquals("Initial search keys must be unique on $virtualPath", beforePaths.distinct().size, beforePaths.size)
+
+            h.vm.setLiveWatchActive(true)
+            h.app.contentResolver.notifyChange(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), null)
+            Thread.sleep(60L)
+            h.settle()
+
+            val afterPaths = h.s.active.visible(h.s.showHidden).map { it.path }
+            assertEquals(
+                "Live refresh on virtual tab $virtualPath must never emit duplicate FileEntry.path keys: $afterPaths",
+                afterPaths.distinct().size,
+                afterPaths.size,
+            )
+            h.vm.setQuery("")
+            h.settle()
+        }
+    }
+
+    @Test
+    fun cancellationSignal_abortsInFlightMediaStoreQueryWhenWatcherStops() {
+        val (h, _) = newHarness()
+        val downloadDir = h.dir("Download")
+        h.navigate(downloadDir.path)
+        h.vm.setLiveWatchActive(true)
+        h.settle()
+
+        val uri = Uri.parse("content://media/external_primary/downloads/808")
+        val queryStarted = CountDownLatch(1)
+        val signalCanceled = CountDownLatch(1)
+        FakeMediaStoreProvider.queryInterceptor = { targetUri, _, sig ->
+            if (targetUri == uri) {
+                sig?.setOnCancelListener { signalCanceled.countDown() }
+                queryStarted.countDown()
+                signalCanceled.await(3, TimeUnit.SECONDS)
+            }
+        }
+
+        h.app.contentResolver.notifyChange(uri, null)
+        h.until(timeoutMs = 3_000L, what = "MediaStore item query entered on IO") { queryStarted.count == 0L }
+
+        // Stopping live watch while query is in flight must propagate CancellationSignal.cancel() immediately.
+        h.vm.setLiveWatchActive(false)
+        h.until(timeoutMs = 2_000L, what = "CancellationSignal.cancel() invoked on watcher stop") { signalCanceled.count == 0L }
+    }
+
+    @Test
+    fun desktopMultiWindowStopToStartCatchUp_refreshesVisibleMarksBackgroundStaleAndInvalidatesRecentsCache() {
+        val (h, fakeFactory) = newHarness()
+        val downloadDir = h.dir("Download")
+        val picsDir = h.dir("Pictures")
+        h.file("Download/before_stop.txt", "1")
+        h.file("Pictures/pic_before.png", "1")
+
+        // Tab 1 (background): Pictures; Tab 2 (visible): Download
+        h.navigate(picsDir.path)
+        val bgPicsTabId = h.s.active.id
+        h.vm.newTab(downloadDir.path, activate = true)
+        h.settle()
+
+        // Warm recentsCache before ON_STOP
+        h.vm.putRecentsCacheForTest(System.currentTimeMillis(), listOf(FileEntry("${downloadDir.path}/before_stop.txt", "before_stop.txt", false)))
+        assertTrue(h.vm.hasCachedRecents())
+
+        h.vm.setLiveWatchActive(true)
+        h.until(what = "Download watched") {
+            downloadDir.path in h.vm.activeLiveWatchedDirs() && downloadDir.path in fakeFactory.activePaths()
+        }
+
+        // Window occluded/minimized -> ON_STOP tears down watchers
+        h.vm.setLiveWatchActive(false)
+        assertTrue(fakeFactory.activePaths().isEmpty())
+
+        // Files arrive while window is STOPPED (no watchers active)
+        h.file("Download/arrived_while_stopped.pdf", "pdf")
+        h.file("Pictures/arrived_bg_stopped.png", "png")
+        assertFalse("arrived_while_stopped.pdf" in h.names())
+
+        // Window becomes visible in desktop multi-window without focus (ON_START fires WITHOUT ON_RESUME)
+        h.vm.setLiveWatchActive(true)
+        assertFalse("ON_STOP -> ON_START catch-up must invalidate stale recentsCache", h.vm.hasCachedRecents())
+        h.until(what = "visible Download tab silently caught up on ON_START") {
+            "arrived_while_stopped.pdf" in h.names()
+        }
+
+        // Background Pictures tab was marked stale and refreshes automatically when selected
+        h.vm.selectTab(bgPicsTabId)
+        h.settle()
+        assertTrue("arrived_bg_stopped.png" in h.names())
+
+        // Also verify recentsCache stays invalidated if silentRefreshRecents is cancelled mid-flight:
+        h.navigate(FsPath.RECENTS_ROOT)
+        assertTrue(h.vm.hasCachedRecents())
+        val blockRecentsQuery = CountDownLatch(1)
+        val unblockRecentsQuery = CountDownLatch(1)
+        FakeMediaStoreProvider.queryInterceptor = { _, _, _ ->
+            blockRecentsQuery.countDown()
+            unblockRecentsQuery.await(2, TimeUnit.SECONDS)
+        }
+        val shotUri = Uri.parse("content://media/external_primary/images/media/950")
+        val shotFile = h.file("Pictures/cancel_mid_recents.png", "png")
+        FakeMediaStoreProvider.put(
+            FakeMediaStoreProvider.Row(shotUri, shotFile.path, "Pictures/", shotFile.name, 3L, System.currentTimeMillis() / 1000L, "image/png", 0),
+        )
+        h.app.contentResolver.notifyChange(shotUri, null)
+        h.until(timeoutMs = 3_000L, what = "silentRefreshRecents query started") { blockRecentsQuery.count == 0L }
+        // Switch away to Download mid-refresh (cancelling silentRefreshRecents)
+        h.vm.navigate(downloadDir.path)
+        unblockRecentsQuery.countDown()
+        h.settle()
+        assertFalse("Cancelled silentRefreshRecents must leave recentsCache invalidated rather than stale", h.vm.hasCachedRecents())
+    }
+
+    @Test
+    fun dualPaneRecents_isolatesQueuedDirsPerTabAndSkipsTrailingSilentRefreshOnExplicitFailure() {
+        val (h, fakeFactory) = newHarness()
+        val downloadDir = h.dir("Download")
+        h.file("Download/init_recent.pdf", "init")
+
+        h.navigate(FsPath.RECENTS_ROOT)
+        val leftTabId = h.s.mainTab.id
+        h.vm.toggleDualPane()
+        h.settle()
+        h.vm.activatePane(right = true)
+        h.navigate(FsPath.RECENTS_ROOT)
+        val rightTabId = h.s.secondary!!.id
+        h.vm.activatePane(right = false)
+        h.settle()
+
+        h.vm.setLiveWatchActive(true)
+
+        // Block left pane's explicit loadRecents mid-flight while right pane also runs an explicit loadRecents:
+        // right pane's clearQueuedSilentRecentsDirs(rightTabId) must NOT wipe left pane's queued changedLocalDirs!
+        val leftExplicitEntered = CountDownLatch(1)
+        val releaseLeftExplicit = CountDownLatch(1)
+        val interceptFirstOnly = AtomicBoolean(true)
+        FakeMediaStoreProvider.queryInterceptor = { _, _, _ ->
+            if (interceptFirstOnly.compareAndSet(true, false)) {
+                leftExplicitEntered.countDown()
+                releaseLeftExplicit.await(3, TimeUnit.SECONDS)
+            }
+        }
+
+        // Trigger explicit refresh on left Recents pane
+        h.vm.refresh()
+        assertTrue("Expected left explicit loadRecents to enter IO", leftExplicitEntered.await(3, TimeUnit.SECONDS))
+
+        // While left explicit loadRecents is in-flight, drop an UNINDEXED POSIX file (not in FakeMediaStoreProvider)
+        // and notify a resolved item URI in Download so Download/ is queued in pendingSilentRecentsDirsByTab[leftTabId].
+        val indexedTrigger = h.file("Download/indexed_trigger.txt", "idx")
+        val unindexedPosix = h.file("Download/unindexed_posix_only.txt", "posix")
+        val triggerUri = Uri.parse("content://media/external_primary/downloads/961")
+        FakeMediaStoreProvider.put(
+            FakeMediaStoreProvider.Row(
+                uri = triggerUri,
+                dataPath = indexedTrigger.path,
+                relativePath = "Download/",
+                displayName = indexedTrigger.name,
+                size = indexedTrigger.length(),
+                dateModifiedSec = System.currentTimeMillis() / 1000L,
+                mimeType = "text/plain",
+                isPending = 0,
+            ),
+        )
+        h.app.contentResolver.notifyChange(triggerUri, null)
+        // Wait for watcher flush to queue Download/ on leftTabId and refresh rightTabId
+        h.until(what = "right Recents pane picked up unindexed_posix_only.txt") {
+            "unindexed_posix_only.txt" in h.s.secondary!!.visible(h.s.showHidden).map { it.name }
+        }
+
+        // Now trigger an explicit refresh on the RIGHT Recents pane while leftTabId is STILL blocked:
+        // this must only clear rightTabId's queue, preserving leftTabId's queued Download/ dir!
+        h.vm.activatePane(right = true)
+        h.vm.refresh()
+        h.vm.activatePane(right = false)
+
+        // When leftTabId's explicit loadRecents finishes its full scan and launches its trailing
+        // silentRefreshRecents(leftTabId, dirs), write an unindexed POSIX file inside that trailing
+        // query hook so ONLY scanSingleDirectories(dirs = [Download]) can discover it!
+        val trailingFileCreated = AtomicBoolean(false)
+        FakeMediaStoreProvider.queryInterceptor = { _, _, _ ->
+            // Once releaseLeftExplicit has counted down and leftTabId is no longer loading (explicit scan finished),
+            // the next MediaStore query on IO is leftTabId's trailing silentRefreshRecents!
+            if (leftExplicitEntered.count == 0L && releaseLeftExplicit.count == 0L &&
+                !h.s.tabById(leftTabId)!!.loading && trailingFileCreated.compareAndSet(false, true)
+            ) {
+                h.file("Download/trailing_single_dir_only.txt", "trailing")
+            }
+        }
+        releaseLeftExplicit.countDown()
+
+        h.until(what = "left Recents pane's trailing silent refresh scanned preserved Download/ queue") {
+            val leftNames = h.s.tabById(leftTabId)!!.visible(h.s.showHidden).map { it.name }
+            val rightNames = h.s.tabById(rightTabId)!!.visible(h.s.showHidden).map { it.name }
+            "unindexed_posix_only.txt" in leftNames &&
+                "trailing_single_dir_only.txt" in leftNames &&
+                "unindexed_posix_only.txt" in rightNames
+        }
+        FakeMediaStoreProvider.queryInterceptor = null
+        assertTrue(fakeFactory.activePaths().isEmpty())
+    }
+
+    @Test
+    fun manualRefreshRebindsDroppedObserver_deletedSearchedFolderClearsResultsAndActiveOpsDeferLiveReloads() {
+        val (h, fakeFactory) = newHarness()
+        val subDir = h.dir("Download/SubProject")
+        val subFile = h.file("Download/SubProject/spec_doc.md", "spec")
+        val downloadDir = h.dir("Download")
+        h.navigate(downloadDir.path)
+        h.vm.setLiveWatchActive(true)
+        h.until(what = "Download watched") {
+            downloadDir.path in h.vm.activeLiveWatchedDirs() && downloadDir.path in fakeFactory.activePaths()
+        }
+
+        // 1. Watched directory inode dropped (DELETE_SELF); manual refresh() (silent=false) must re-bind FileObserver!
+        fakeFactory.emit(downloadDir.path, fileName = null, isSelfChange = true)
+        assertFalse(downloadDir.path in fakeFactory.activePaths())
+        h.vm.refresh()
+        h.settle()
+        h.until(what = "manual refresh re-bound dropped FileObserver") { downloadDir.path in fakeFactory.activePaths() }
+
+        // 2. Active ThisFolder search + QuickLook on a subfolder that gets deleted externally must clear searchResults & close QuickLook
+        h.navigate(subDir.path)
+        h.until(what = "SubProject watched") { subDir.path in fakeFactory.activePaths() }
+        h.vm.setSearchFilter(SearchFilter(scope = SearchScope.Folder))
+        h.vm.setQuery("spec")
+        h.settle()
+        assertEquals(listOf("spec_doc.md"), h.names())
+        h.vm.setSelection(setOf(subFile.path))
+        h.vm.toggleQuickLook()
+        assertEquals(subFile.path, h.s.quickLook)
+
+        subFile.delete()
+        subDir.delete()
+        fakeFactory.emit(subDir.path, fileName = null, isSelfChange = true)
+        h.until(what = "deleted searched folder cleared searchResults, closed QuickLook, and set error") {
+            h.s.active.error != null &&
+                h.s.active.searchResults == null &&
+                h.s.quickLook == null &&
+                h.s.active.visible(h.s.showHidden).isEmpty()
+        }
+        h.vm.setQuery("")
+        h.navigate(downloadDir.path)
+        h.until(what = "Download watched again") { downloadDir.path in fakeFactory.activePaths() }
+
+        // 3. While an internal file operation (paste) is running (ops.isNotEmpty()), live reloads are deferred until op completes
+        val srcDir = h.dir("SourceCopy")
+        val toCopy = h.file("SourceCopy/large_copy.bin", "payload")
+        val copyEntered = CountDownLatch(1)
+        val allowCopyFinish = CountDownLatch(1)
+        val realLocal = LocalFileSystem()
+        FileRepository.localTestOverride = object : FileSystem by realLocal {
+            override fun openInput(path: String): InputStream {
+                if (path == toCopy.path) {
+                    copyEntered.countDown()
+                    allowCopyFinish.await(3, TimeUnit.SECONDS)
+                }
+                return realLocal.openInput(path)
+            }
+        }
+
+        h.navigate(srcDir.path)
+        h.vm.setSelection(setOf(toCopy.path))
+        h.vm.copy()
+        h.navigate(downloadDir.path)
+        h.until(what = "Download watched before paste") { downloadDir.path in fakeFactory.activePaths() }
+
+        h.vm.paste()
+        h.until(timeoutMs = 3_000L, what = "paste operation started on IO") { copyEntered.count == 0L }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue("Expected active op in state.ops", h.s.ops.isNotEmpty())
+
+        // External file arrives mid-operation -> live reload is deferred while ops.isNotEmpty()
+        h.file("Download/external_during_op.txt", "ext")
+        fakeFactory.emit(downloadDir.path, fileName = "external_during_op.txt", isSelfChange = false)
+        Thread.sleep(60L)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse("Live reload must be deferred while internal file op is active", "external_during_op.txt" in h.names())
+
+        // Allow paste to complete -> launchOp's finally runs refreshAll(), revealing both copied and external files
+        allowCopyFinish.countDown()
+        FileRepository.localTestOverride = null
+        h.settle()
+        assertTrue("large_copy.bin" in h.names())
+        assertTrue("external_during_op.txt" in h.names())
     }
 }

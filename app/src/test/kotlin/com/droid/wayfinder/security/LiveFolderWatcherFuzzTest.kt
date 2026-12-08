@@ -154,9 +154,17 @@ class LiveFolderWatcherFuzzTest {
                 trashDir = trashDir,
                 markedPaths = emptySet(),
                 showHidden = rng.nextBoolean(),
+                privateDirs = privateDirs,
             )
             assertTrue("Remote/archive/virtual tabs must never be scheduled for local reload", plan.reloadVisibleLocalTabIds.isEmpty())
             assertTrue("Remote/archive/virtual tabs must never be marked stale", plan.staleBackgroundTabIds.isEmpty())
+            assertTrue(
+                "changedLocalDirs must stay strictly confined within localRoots and outside privateDirs",
+                plan.changedLocalDirs.all { d ->
+                    (d == primary || d.startsWith("$primary/")) &&
+                        privateDirs.none { p -> d == p || d.startsWith("$p/") }
+                },
+            )
         }
     }
 }

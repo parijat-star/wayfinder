@@ -7,6 +7,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.database.ContentObserver
 import android.net.Uri
+import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.FileObserver
 import android.os.Handler
@@ -15,8 +16,11 @@ import android.provider.MediaStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -110,7 +114,6 @@ data class LiveWatchContext(
     val markedPaths: Set<String>,
     val privateDirs: List<String>,
     val showHidden: Boolean,
-    val hasWarmRecentsCache: Boolean,
 )
 
 private inline fun <T> tryOrNullNonFatal(block: () -> T): T? =
@@ -248,8 +251,8 @@ object LiveFolderWatchPlanner {
         volumeName: String = MediaStore.VOLUME_EXTERNAL,
     ): MediaRowResolution {
         val normRoots = sanitizeLocalRoots(knownRoots)
-        val normPrimary = FsPath.normalize(primaryRoot)
-        val normPrivate = privateDirs.filter { !hasControlChars(it) }.map { FsPath.normalize(it) }
+        val normPrimary = normalizeLocalSlashes(primaryRoot)
+        val normPrivate = privateDirs.filter { !hasControlChars(it) }.map { normalizeLocalSlashes(it) }
 
         val hasData = !dataPath.isNullOrBlank()
         val hasRelative = !relativePath.isNullOrBlank()
@@ -296,11 +299,18 @@ object LiveFolderWatchPlanner {
     private fun hasControlChars(s: String): Boolean =
         s.any { it < ' ' || it == '\u007f' }
 
+    /** Normalizes a local path while collapsing consecutive internal `/` characters (unlike [FsPath.normalize]). */
+    internal fun normalizeLocalSlashes(path: String): String {
+        if (!FsPath.isLocal(path)) return FsPath.normalize(path)
+        val segs = path.split('/').filter { it.isNotEmpty() }
+        return if (segs.isEmpty()) "/" else "/" + segs.joinToString("/")
+    }
+
     private fun sanitizeLocalRoots(roots: List<String>): List<String> =
         roots
             .filter { FsPath.isLocalFile(it) && !hasControlChars(it) }
-            .map { FsPath.normalize(it) }
-            .filter { it != "/" }
+            .map { normalizeLocalSlashes(it) }
+            .filter { it != "/" && FsPath.isLocalFile(it) }
             .distinct()
 
     private fun rewritePrimaryStorageAlias(rawData: String, normPrimary: String): String {
@@ -325,16 +335,17 @@ object LiveFolderWatchPlanner {
         if (rawSegments.isEmpty() || rawSegments.size > FsPath.MAX_DEPTH) return null
         if (rawSegments.any { it == "." || it == ".." || it.contains('\\') }) return null
 
-        val candidateData = if (normRoots.any { FsPath.isWithin(it, FsPath.normalize(rawData)) }) {
-            rawData
+        val rawCollapsed = "/" + rawSegments.joinToString("/")
+        val candidateData = if (normRoots.any { FsPath.isWithin(it, rawCollapsed) }) {
+            rawCollapsed
         } else {
-            rewritePrimaryStorageAlias(rawData, normPrimary)
+            rewritePrimaryStorageAlias(rawCollapsed, normPrimary)
         }
         val segments = candidateData.split('/').filter { it.isNotEmpty() }
         if (segments.isEmpty() || segments.size > FsPath.MAX_DEPTH) return null
         if (segments.any { it == "." || it == ".." || it.contains('\\') }) return null
 
-        val clean = FsPath.normalize(candidateData)
+        val clean = "/" + segments.joinToString("/")
         if (!FsPath.isLocalFile(clean) || isForbiddenPath(clean, normPrivate)) return null
         val parent = FsPath.parent(clean) ?: return null
         if (!FsPath.isLocalFile(parent) || isForbiddenPath(parent, normPrivate)) return null
@@ -385,13 +396,14 @@ object LiveFolderWatchPlanner {
         privateDirs: List<String> = emptyList(),
     ): Boolean {
         if (!FsPath.isLocalFile(dirPath) || dirPath.length > MAX_PATH_CHARS || hasControlChars(dirPath)) return false
-        val normDir = FsPath.normalize(dirPath)
+        val normDir = normalizeLocalSlashes(dirPath)
+        if (!FsPath.isLocalFile(normDir)) return false
         val normPrivate = buildList {
             for (p in privateDirs) {
                 if (!hasControlChars(p)) {
-                    val np = FsPath.normalize(p)
+                    val np = normalizeLocalSlashes(p)
                     add(np)
-                    tryOrNullNonFatal { File(np).canonicalPath }?.let { add(FsPath.normalize(it)) }
+                    tryOrNullNonFatal { File(np).canonicalPath }?.let { add(normalizeLocalSlashes(it)) }
                 }
             }
         }.distinct()
@@ -401,7 +413,7 @@ object LiveFolderWatchPlanner {
         val isRealDir = tryOrNullNonFatal {
             Files.isDirectory(nioPath, LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(nioPath)
         } ?: false
-        if (!isRealDir) return false
+        if (!isRealDir || FileInfo.isSymlink(normDir)) return false
 
         val normRoots = sanitizeLocalRoots(knownRoots)
         val matchedRoot = normRoots
@@ -409,21 +421,31 @@ object LiveFolderWatchPlanner {
             .maxByOrNull { it.length }
         if (normRoots.isNotEmpty() && matchedRoot == null) return false
 
-        // Walk every ancestor up to matchedRoot (or temp/root boundary) to reject intermediate symlinks.
-        var cur: File? = File(normDir)
-        var steps = 0
-        while (cur != null && steps++ <= FsPath.MAX_DEPTH) {
-            val curNorm = FsPath.normalize(cur.path)
-            if (FileInfo.isSymlink(curNorm)) return false
-            if (matchedRoot != null && curNorm == matchedRoot) break
-            cur = cur.parentFile
+        // When knownRoots are supplied, walk every intermediate segment between normDir and matchedRoot
+        // (stopping at matchedRoot so host/OEM mount symlinks above the storage root do not reject valid roots)
+        // and fail closed if depth exceeds FsPath.MAX_DEPTH or matchedRoot is not reached.
+        if (matchedRoot != null) {
+            var cur: File? = File(normDir)
+            var steps = 0
+            var reachedRoot = false
+            while (cur != null) {
+                if (++steps > FsPath.MAX_DEPTH) return false
+                val curNorm = normalizeLocalSlashes(cur.path)
+                if (curNorm == matchedRoot) {
+                    reachedRoot = true
+                    break
+                }
+                if (FileInfo.isSymlink(curNorm)) return false
+                cur = cur.parentFile
+            }
+            if (!reachedRoot) return false
         }
 
-        val canonicalDir = tryOrNullNonFatal { FsPath.normalize(File(normDir).canonicalPath) } ?: return false
+        val canonicalDir = tryOrNullNonFatal { normalizeLocalSlashes(File(normDir).canonicalPath) } ?: return false
         if (isForbiddenPath(canonicalDir, normPrivate)) return false
         if (normRoots.isNotEmpty()) {
             val canonicalRoots = normRoots.mapNotNull { r ->
-                tryOrNullNonFatal { FsPath.normalize(File(r).canonicalPath) }
+                tryOrNullNonFatal { normalizeLocalSlashes(File(r).canonicalPath) }
             }
             if (canonicalRoots.none { FsPath.isWithin(it, canonicalDir) }) return false
         }
@@ -431,7 +453,10 @@ object LiveFolderWatchPlanner {
     }
 
     /**
-     * Queries a single `MediaStore` item URI for `_data`, `relative_path`, and `is_pending`.
+     * Queries a single `MediaStore` item URI for `_data`, `relative_path`, and `is_pending`
+     * with [MediaStore.QUERY_ARG_MATCH_PENDING] = [MediaStore.MATCH_INCLUDE] so pending rows
+     * owned by other apps (SystemUI screenshots, browser downloads) are observed instead of
+     * returning an empty cursor under Android 11+'s default `MATCH_EXCLUDE` filter.
      * Must only be called on a background I/O thread.
      */
     fun queryMediaStoreRow(
@@ -450,8 +475,11 @@ object LiveFolderWatchPlanner {
             MediaStore.MediaColumns.RELATIVE_PATH,
             MediaStore.MediaColumns.IS_PENDING,
         )
+        val queryArgs = Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+        }
         val lexical = try {
-            context.contentResolver.query(uri, projection, null, cancellationSignal)?.use { c ->
+            context.contentResolver.query(uri, projection, queryArgs, cancellationSignal)?.use { c ->
                 if (!c.moveToFirst()) return@use MediaRowResolution.Fallback(collection)
                 val dataIdx = c.getColumnIndex(MediaStore.MediaColumns.DATA)
                 val relIdx = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
@@ -499,8 +527,8 @@ object LiveFolderWatchPlanner {
     fun hasAnyLocalOrCollectionInterest(tabs: List<WatchedTabSnapshot>): Boolean =
         tabs.any { isLocalOrCollectionPath(it.path) }
 
-    private fun isLocalOrCollectionPath(path: String): Boolean {
-        val norm = FsPath.normalize(path)
+    fun isLocalOrCollectionPath(path: String): Boolean {
+        val norm = normalizeLocalSlashes(path)
         return FsPath.isLocalFile(norm) ||
             norm == FsPath.RECENTS_ROOT ||
             norm == FsPath.STARRED_ROOT ||
@@ -518,12 +546,12 @@ object LiveFolderWatchPlanner {
         privateDirs: List<String>,
     ): Set<String> {
         val normRoots = sanitizeLocalRoots(localRoots)
-        val normPrivate = privateDirs.filter { !hasControlChars(it) }.map { FsPath.normalize(it) }
+        val normPrivate = privateDirs.filter { !hasControlChars(it) }.map { normalizeLocalSlashes(it) }
         val out = LinkedHashSet<String>(2)
         for (t in tabs) {
             if (!t.isVisible) continue
             if (hasControlChars(t.path)) continue
-            val norm = FsPath.normalize(t.path)
+            val norm = normalizeLocalSlashes(t.path)
             if (!FsPath.isLocalFile(norm)) continue
             if (isForbiddenPath(norm, normPrivate)) continue
             if (normRoots.isNotEmpty() && normRoots.none { FsPath.isWithin(it, norm) }) continue
@@ -596,12 +624,14 @@ object LiveFolderWatchPlanner {
         trashDir: String,
         markedPaths: Set<String>,
         showHidden: Boolean,
+        privateDirs: List<String> = emptyList(),
     ): LiveRefreshPlan {
         if (signals.isEmpty()) return LiveRefreshPlan()
 
         val normRoots = sanitizeLocalRoots(localRoots)
-        val normTrash = FsPath.normalize(trashDir)
-        val normMarked = markedPaths.map { FsPath.normalize(it) }
+        val normTrash = normalizeLocalSlashes(trashDir)
+        val normPrivate = privateDirs.filter { !hasControlChars(it) }.map { normalizeLocalSlashes(it) }
+        val normMarked = markedPaths.filter { !hasControlChars(it) }.map { normalizeLocalSlashes(it) }
         val reloadLocal = LinkedHashSet<Long>()
         val reloadRecents = LinkedHashSet<Long>()
         val reloadMarked = LinkedHashSet<Long>()
@@ -612,16 +642,21 @@ object LiveFolderWatchPlanner {
         for (signal in signals) {
             when (signal) {
                 is WatchSignal.DirectoryChanged -> {
-                    if (hasControlChars(signal.dirPath)) continue
+                    if (hasControlChars(signal.dirPath) || signal.dirPath.contains('\\')) continue
+                    if (!FsPath.isLocalFile(signal.dirPath)) continue
+                    val dirSegs = signal.dirPath.split('/').filter { it.isNotEmpty() }
+                    if (dirSegs.isEmpty() || dirSegs.size > FsPath.MAX_DEPTH) continue
+                    if (dirSegs.any { it == "." || it == ".." }) continue
                     val fileName = signal.fileName
                     if (fileName != null && hasControlChars(fileName)) continue
                     if (!signal.isSelfChange && !showHidden && fileName != null && fileName.startsWith(".")) {
                         continue
                     }
-                    val dir = FsPath.normalize(signal.dirPath)
+                    val dir = "/" + dirSegs.joinToString("/")
                     if (!FsPath.isLocalFile(dir)) continue
-                    if (DirectoryIndex.hasRestrictedAndroidAppSegment(dir)) continue
-                    val inTrash = normTrash.isNotEmpty() && FsPath.isWithin(normTrash, dir)
+                    if (isForbiddenPath(dir, normPrivate)) continue
+                    if (normRoots.isEmpty() || normRoots.none { FsPath.isWithin(it, dir) }) continue
+                    val inTrash = normTrash.isNotEmpty() && normTrash != "/" && FsPath.isWithin(normTrash, dir)
                     val hiddenDir = hasHiddenSegmentRelativeToRoots(dir, normRoots)
                     val affectsRecents = !inTrash && !hiddenDir && (fileName == null || !fileName.startsWith("."))
                     if (affectsRecents) {
@@ -635,7 +670,7 @@ object LiveFolderWatchPlanner {
                     }
 
                     for (tab in tabs) {
-                        val tabPath = FsPath.normalize(tab.path)
+                        val tabPath = normalizeLocalSlashes(tab.path)
                         when {
                             FsPath.isLocalFile(tabPath) -> {
                                 val directMatch = tabPath == dir
@@ -673,7 +708,7 @@ object LiveFolderWatchPlanner {
                         matchesMediaCollection(parent, col, normRoots, normTrash)
                     }
                     for (tab in tabs) {
-                        val tabPath = FsPath.normalize(tab.path)
+                        val tabPath = normalizeLocalSlashes(tab.path)
                         when {
                             FsPath.isLocalFile(tabPath) -> {
                                 if (matchesMediaCollection(tabPath, col, normRoots, normTrash)) {
@@ -750,7 +785,15 @@ interface DirWatchHandle {
 
 /** Factory wrapping [FileObserver] creation so unit/integration tests can inject deterministic fakes. */
 fun interface LocalDirObserverFactory {
-    fun watch(dir: File, onEvent: (fileName: String?, isSelfChange: Boolean) -> Unit): DirWatchHandle?
+    fun watch(
+        dir: File,
+        knownRoots: List<String>,
+        privateDirs: List<String>,
+        onEvent: (fileName: String?, isSelfChange: Boolean) -> Unit,
+    ): DirWatchHandle?
+
+    fun watch(dir: File, onEvent: (fileName: String?, isSelfChange: Boolean) -> Unit): DirWatchHandle? =
+        watch(dir, emptyList(), emptyList(), onEvent)
 }
 
 /**
@@ -769,8 +812,13 @@ object AndroidFileObserverFactory : LocalDirObserverFactory {
             FileObserver.DELETE_SELF or
             FileObserver.MOVE_SELF
 
-    override fun watch(dir: File, onEvent: (fileName: String?, isSelfChange: Boolean) -> Unit): DirWatchHandle? {
-        if (!LiveFolderWatchPlanner.isSafeExistingWatchDir(dir.path)) return null
+    override fun watch(
+        dir: File,
+        knownRoots: List<String>,
+        privateDirs: List<String>,
+        onEvent: (fileName: String?, isSelfChange: Boolean) -> Unit,
+    ): DirWatchHandle? {
+        if (!LiveFolderWatchPlanner.isSafeExistingWatchDir(dir.path, knownRoots, privateDirs)) return null
         return tryOrNullNonFatal {
             val observer = object : FileObserver(dir, WATCH_MASK) {
                 override fun onEvent(event: Int, path: String?) {
@@ -818,6 +866,10 @@ class LiveFolderWatcher(
     private val maxCoalesceMsProvider: () -> Long = { DEFAULT_MAX_COALESCE_MS },
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val snapshotProvider: () -> LiveWatchContext,
+    private val rootsAndPrivateDirsProvider: () -> Pair<List<String>, List<String>> = {
+        val snap = snapshotProvider()
+        snap.localRoots to snap.privateDirs
+    },
     private val onRefreshPlan: (LiveRefreshPlan) -> Unit,
 ) {
     companion object {
@@ -831,6 +883,18 @@ class LiveFolderWatcher(
         val collection: MediaWatchCollection,
         val volumeName: String,
     )
+
+    private data class DirSyncTransition(
+        val handlesToStop: List<DirWatchHandle> = emptyList(),
+        val jobToCancel: Job? = null,
+        val jobToStart: Job? = null,
+    ) {
+        fun applyOutsideLock() {
+            jobToCancel?.cancel()
+            handlesToStop.forEach { it.stop() }
+            jobToStart?.start()
+        }
+    }
 
     private val lock = Any()
     private var active = false
@@ -858,16 +922,27 @@ class LiveFolderWatcher(
 
     /** Enables or disables all observers (driven by Activity `ON_START` / `ON_STOP`). */
     fun setActive(enabled: Boolean, visibleLocalDirs: Set<String>) {
+        val normalizedVisible = visibleLocalDirs.mapTo(LinkedHashSet(visibleLocalDirs.size)) {
+            LiveFolderWatchPlanner.normalizeLocalSlashes(it)
+        }
+        val (localRoots, privateDirs) = if (enabled && normalizedVisible.isNotEmpty()) {
+            rootsAndPrivateDirsProvider()
+        } else {
+            emptyList<String>() to emptyList()
+        }
         var shouldStart = false
+        var syncTransition = DirSyncTransition()
+        var workerToCancel: Job? = null
+        var dirJobToCancel: Job? = null
         var toStop: List<DirWatchHandle> = emptyList()
         var obsToUnregister: ContentObserver? = null
         var gen = 0L
         synchronized(lock) {
             if (closed) return
-            desiredDirs = visibleLocalDirs
+            desiredDirs = normalizedVisible
             if (active == enabled) {
                 if (enabled) {
-                    toStop = syncDirHandlesLocked(visibleLocalDirs)
+                    syncTransition = syncDirHandlesLocked(normalizedVisible, localRoots, privateDirs)
                 }
             } else {
                 active = enabled
@@ -877,9 +952,9 @@ class LiveFolderWatcher(
                 if (enabled) {
                     shouldStart = true
                 } else {
-                    workerJob?.cancel()
+                    workerToCancel = workerJob
                     workerJob = null
-                    dirSyncJob?.cancel()
+                    dirJobToCancel = dirSyncJob
                     dirSyncJob = null
                     clearPendingLocked()
                     toStop = activeHandles.values.toList()
@@ -890,17 +965,21 @@ class LiveFolderWatcher(
             }
         }
 
+        syncTransition.applyOutsideLock()
         if (shouldStart) {
             registerMediaObserver(gen)
-            val syncStopped = synchronized(lock) {
+            val (latestRoots, latestPrivate) = rootsAndPrivateDirsProvider()
+            val startTransition = synchronized(lock) {
                 if (active && !closed && sessionGeneration == gen) {
-                    syncDirHandlesLocked(desiredDirs)
+                    syncDirHandlesLocked(desiredDirs, latestRoots, latestPrivate)
                 } else {
-                    emptyList()
+                    DirSyncTransition()
                 }
             }
-            syncStopped.forEach { it.stop() }
+            startTransition.applyOutsideLock()
         } else {
+            workerToCancel?.cancel()
+            dirJobToCancel?.cancel()
             obsToUnregister?.let { obs -> tryIgnoreNonFatal { context.contentResolver.unregisterContentObserver(obs) } }
             toStop.forEach { it.stop() }
         }
@@ -908,14 +987,29 @@ class LiveFolderWatcher(
 
     /** Updates the set of currently visible local directories (at most 1–2) while active. */
     fun updateVisibleLocalDirs(visibleLocalDirs: Set<String>) {
-        val toStop = synchronized(lock) {
-            if (closed) return
-            if (desiredDirs == visibleLocalDirs && activeHandles.keys == visibleLocalDirs) return
-            desiredDirs = visibleLocalDirs
-            if (!active) return
-            syncDirHandlesLocked(visibleLocalDirs)
+        val normalizedVisible = visibleLocalDirs.mapTo(LinkedHashSet(visibleLocalDirs.size)) {
+            LiveFolderWatchPlanner.normalizeLocalSlashes(it)
         }
-        toStop.forEach { it.stop() }
+        val fastSkip = synchronized(lock) {
+            if (closed) true
+            else if (desiredDirs == normalizedVisible && activeHandles.keys == normalizedVisible) true
+            else if (!active) {
+                desiredDirs = normalizedVisible
+                true
+            } else {
+                false
+            }
+        }
+        if (fastSkip) return
+
+        val (localRoots, privateDirs) = rootsAndPrivateDirsProvider()
+        val transition = synchronized(lock) {
+            if (closed) return
+            desiredDirs = normalizedVisible
+            if (!active) return
+            syncDirHandlesLocked(normalizedVisible, localRoots, privateDirs)
+        }
+        transition.applyOutsideLock()
     }
 
     /**
@@ -923,16 +1017,24 @@ class LiveFolderWatcher(
      * (e.g. after a watched directory was deleted and recreated at the same path with a new inode).
      */
     fun ensureWatchingIfDesired(dirPath: String) {
-        val norm = FsPath.normalize(dirPath)
-        val toStop = synchronized(lock) {
-            if (closed || !active || norm !in desiredDirs || norm in activeHandles) return
-            syncDirHandlesLocked(desiredDirs)
+        val norm = LiveFolderWatchPlanner.normalizeLocalSlashes(dirPath)
+        val needsRebind = synchronized(lock) {
+            !closed && active && norm in desiredDirs && norm !in activeHandles
         }
-        toStop.forEach { it.stop() }
+        if (!needsRebind) return
+
+        val (localRoots, privateDirs) = rootsAndPrivateDirsProvider()
+        val transition = synchronized(lock) {
+            if (closed || !active || norm !in desiredDirs || norm in activeHandles) return
+            syncDirHandlesLocked(desiredDirs, localRoots, privateDirs)
+        }
+        transition.applyOutsideLock()
     }
 
     /** Permanently shuts down all observers and cancels pending coroutines. */
     fun close() {
+        val workerToCancel: Job?
+        val dirJobToCancel: Job?
         val toStop: List<DirWatchHandle>
         val obsToUnregister: ContentObserver?
         synchronized(lock) {
@@ -941,9 +1043,9 @@ class LiveFolderWatcher(
             active = false
             sessionGeneration++
             dirSyncGeneration++
-            workerJob?.cancel()
+            workerToCancel = workerJob
             workerJob = null
-            dirSyncJob?.cancel()
+            dirJobToCancel = dirSyncJob
             dirSyncJob = null
             clearPendingLocked()
             toStop = activeHandles.values.toList()
@@ -951,6 +1053,8 @@ class LiveFolderWatcher(
             obsToUnregister = mediaObserver
             mediaObserver = null
         }
+        workerToCancel?.cancel()
+        dirJobToCancel?.cancel()
         obsToUnregister?.let { obs -> tryIgnoreNonFatal { context.contentResolver.unregisterContentObserver(obs) } }
         toStop.forEach { it.stop() }
     }
@@ -970,7 +1074,7 @@ class LiveFolderWatcher(
     private fun registerMediaObserver(expectedGen: Long) {
         val handler = Handler(Looper.getMainLooper())
         val obs = object : ContentObserver(handler) {
-            override fun onChange(selfChange: Boolean, uris: Collection<Uri>, flags: Int) {
+            override fun onChange(selfChange: Boolean, uris: Collection<Uri?>, flags: Int) {
                 onMediaStoreNotification(uris, flags)
             }
 
@@ -1001,27 +1105,32 @@ class LiveFolderWatcher(
         }
     }
 
-    /** Returns handles removed immediately so caller can stop them outside [lock]. */
-    private fun syncDirHandlesLocked(targetDirs: Set<String>): List<DirWatchHandle> {
+    /**
+     * Prepares directory handle removals and a lazy background sync job without allocating snapshots
+     * or starting coroutines inside [lock].
+     */
+    private fun syncDirHandlesLocked(
+        targetDirs: Set<String>,
+        localRoots: List<String>,
+        privateDirs: List<String>,
+    ): DirSyncTransition {
         val removedKeys = activeHandles.keys.filter { it !in targetDirs }
         val removedHandles = removedKeys.mapNotNull { activeHandles.remove(it) }
         val toAdd = targetDirs.filter { it !in activeHandles }
         val gen = ++dirSyncGeneration
+        val prevJob = dirSyncJob
         if (toAdd.isEmpty()) {
-            dirSyncJob?.cancel()
             dirSyncJob = null
-            return removedHandles
+            return DirSyncTransition(handlesToStop = removedHandles, jobToCancel = prevJob)
         }
-        val ctxSnap = snapshotProvider()
-        dirSyncJob?.cancel()
-        dirSyncJob = scope.launch(ioDispatcher) {
+        val lazyJob = scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
             for (dirPath in toAdd) {
                 val stillWanted = synchronized(lock) { active && !closed && dirSyncGeneration == gen && dirPath in desiredDirs }
                 if (!stillWanted) return@launch
-                if (!LiveFolderWatchPlanner.isSafeExistingWatchDir(dirPath, ctxSnap.localRoots, ctxSnap.privateDirs)) {
+                if (!LiveFolderWatchPlanner.isSafeExistingWatchDir(dirPath, localRoots, privateDirs)) {
                     continue
                 }
-                val handle = dirObserverFactory.watch(File(dirPath)) { fileName, isSelfChange ->
+                val handle = dirObserverFactory.watch(File(dirPath), localRoots, privateDirs) { fileName, isSelfChange ->
                     onLocalDirectoryEvent(dirPath, fileName, isSelfChange)
                 } ?: continue
                 val accepted = synchronized(lock) {
@@ -1035,87 +1144,102 @@ class LiveFolderWatcher(
                 if (!accepted) handle.stop()
             }
         }
-        return removedHandles
+        dirSyncJob = lazyJob
+        return DirSyncTransition(handlesToStop = removedHandles, jobToCancel = prevJob, jobToStart = lazyJob)
     }
 
     internal fun onLocalDirectoryEvent(dirPath: String, fileName: String?, isSelfChange: Boolean) {
+        val normDir = LiveFolderWatchPlanner.normalizeLocalSlashes(dirPath)
         var deadHandleToStop: DirWatchHandle? = null
+        var workerToStart: Job? = null
         synchronized(lock) {
             if (!active || closed) return
             if (isSelfChange) {
                 // Watched inode was deleted or moved; drop the dead handle so a recreated directory can re-bind.
-                deadHandleToStop = activeHandles.remove(dirPath)
+                deadHandleToStop = activeHandles.remove(normDir)
             }
-            if (dirPath !in pendingDirSignals && pendingDirSignals.size >= MAX_PENDING_DIR_SIGNALS) {
+            if (normDir !in pendingDirSignals && pendingDirSignals.size >= MAX_PENDING_DIR_SIGNALS) {
                 pendingBroadCollections.add(MediaWatchCollection.Files)
             } else {
-                val existing = pendingDirSignals[dirPath]
+                val existing = pendingDirSignals[normDir]
                 // Preserve non-hidden / self-change signals when coalescing multiple events on the same directory.
                 val merged = when {
-                    existing == null -> WatchSignal.DirectoryChanged(dirPath, fileName, isSelfChange)
-                    isSelfChange || existing.isSelfChange -> WatchSignal.DirectoryChanged(dirPath, null, isSelfChange = true)
+                    existing == null -> WatchSignal.DirectoryChanged(normDir, fileName, isSelfChange)
+                    isSelfChange || existing.isSelfChange -> WatchSignal.DirectoryChanged(normDir, null, isSelfChange = true)
                     existing.fileName == null -> existing
-                    fileName == null -> WatchSignal.DirectoryChanged(dirPath, null, isSelfChange = false)
+                    fileName == null -> WatchSignal.DirectoryChanged(normDir, null, isSelfChange = false)
                     existing.fileName.startsWith(".") && !fileName.startsWith(".") ->
-                        WatchSignal.DirectoryChanged(dirPath, fileName, isSelfChange = false)
+                        WatchSignal.DirectoryChanged(normDir, fileName, isSelfChange = false)
                     else -> existing
                 }
-                pendingDirSignals[dirPath] = merged
+                pendingDirSignals[normDir] = merged
             }
-            noteEventAndEnsureWorkerLocked()
+            workerToStart = noteEventAndEnsureWorkerLocked()
         }
         deadHandleToStop?.stop()
+        workerToStart?.start()
     }
 
-    internal fun onMediaStoreNotification(uris: Collection<Uri>, flags: Int) {
+    internal fun onMediaStoreNotification(uris: Collection<Uri?>, flags: Int) {
+        var workerToStart: Job? = null
         synchronized(lock) {
             if (!active || closed) return
             val isDelete = (flags and ContentResolver.NOTIFY_DELETE) != 0
             if (uris.isEmpty()) {
                 pendingBroadCollections.add(MediaWatchCollection.Files)
-                noteEventAndEnsureWorkerLocked()
-                return
-            }
-            var acceptedAny = false
-            for (uri in uris) {
-                when (val classified = LiveFolderWatchPlanner.classifyMediaUri(uri)) {
-                    ClassifiedMediaUriParts.Ignore -> continue
-                    is ClassifiedMediaUriParts.Collection -> {
-                        pendingBroadCollections.add(classified.collection)
-                        acceptedAny = true
-                    }
-                    is ClassifiedMediaUriParts.Item -> {
-                        acceptedAny = true
-                        if (isDelete || classified.collection in pendingBroadCollections) {
+                workerToStart = noteEventAndEnsureWorkerLocked()
+            } else {
+                var acceptedAny = false
+                for (uri in uris) {
+                    when (val classified = LiveFolderWatchPlanner.classifyMediaUri(uri)) {
+                        ClassifiedMediaUriParts.Ignore -> continue
+                        is ClassifiedMediaUriParts.Collection -> {
                             pendingBroadCollections.add(classified.collection)
-                        } else if (uri in pendingItemUris || pendingItemUris.size < MAX_INDIVIDUAL_URI_RESOLVES) {
-                            pendingItemUris[uri] = PendingMediaItem(classified.collection, classified.volumeName)
-                        } else {
-                            // Burst exceeded cap: collapse into collection-level notifications to avoid query storms.
-                            pendingItemUris.values.forEach { pendingBroadCollections.add(it.collection) }
-                            pendingBroadCollections.add(classified.collection)
-                            pendingItemUris.clear()
+                            acceptedAny = true
+                        }
+                        is ClassifiedMediaUriParts.Item -> {
+                            if (uri == null) {
+                                pendingBroadCollections.add(classified.collection)
+                                acceptedAny = true
+                            } else {
+                                acceptedAny = true
+                                if (isDelete || classified.collection in pendingBroadCollections) {
+                                    pendingBroadCollections.add(classified.collection)
+                                } else if (uri in pendingItemUris || pendingItemUris.size < MAX_INDIVIDUAL_URI_RESOLVES) {
+                                    pendingItemUris[uri] = PendingMediaItem(classified.collection, classified.volumeName)
+                                } else {
+                                    // Burst exceeded cap: collapse into collection-level notifications to avoid query storms.
+                                    pendingItemUris.values.forEach { pendingBroadCollections.add(it.collection) }
+                                    pendingBroadCollections.add(classified.collection)
+                                    pendingItemUris.clear()
+                                }
+                            }
                         }
                     }
                 }
+                if (acceptedAny) {
+                    workerToStart = noteEventAndEnsureWorkerLocked()
+                }
             }
-            if (acceptedAny) noteEventAndEnsureWorkerLocked()
         }
+        workerToStart?.start()
     }
 
-    private fun noteEventAndEnsureWorkerLocked() {
+    private fun noteEventAndEnsureWorkerLocked(): Job? {
         val now = clockMs()
         if (!hasPendingTimestamp) {
             hasPendingTimestamp = true
             firstPendingAtMs = now
         }
         lastEventAtMs = now
-        if (workerJob?.isActive != true) {
-            val expectedGen = sessionGeneration
-            workerJob = scope.launch {
-                runFlushLoop(expectedGen)
-            }
+        val current = workerJob
+        if (current != null && !current.isCompleted && !current.isCancelled) return null
+        val expectedGen = sessionGeneration
+        val lazyWorker = scope.launch(start = CoroutineStart.LAZY) {
+            runFlushLoop(expectedGen)
         }
+        workerJob = lazyWorker
+        return lazyWorker
     }
 
     private suspend fun runFlushLoop(expectedGen: Long) {
@@ -1218,6 +1342,7 @@ class LiveFolderWatcher(
             trashDir = latestCtx.trashDir,
             markedPaths = latestCtx.markedPaths,
             showHidden = latestCtx.showHidden,
+            privateDirs = latestCtx.privateDirs,
         )
         if (!plan.isEmpty) {
             onRefreshPlan(plan)
@@ -1227,17 +1352,25 @@ class LiveFolderWatcher(
     private suspend fun resolveItemUrisCancellable(
         itemUris: List<Pair<Uri, PendingMediaItem>>,
         ctxSnapshot: LiveWatchContext,
-    ): List<MediaRowResolution> {
-        val coroCtx = currentCoroutineContext()
+    ): List<MediaRowResolution> = coroutineScope {
+        val outerScope = this
         val signal = CancellationSignal()
-        val handle = coroCtx[Job]?.invokeOnCompletion { err ->
-            if (err != null) signal.cancel()
+        // Job.invokeOnCompletion only runs after children finish (Completed), whereas awaitCancellation on
+        // Dispatchers.Unconfined fires synchronously on Entering Cancelling so in-flight Binder/SQLite queries abort immediately.
+        val cancelRelay = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (!outerScope.isActive) {
+                    signal.cancel()
+                }
+            }
         }
-        if (!coroCtx.isActive) signal.cancel()
-        return try {
+        if (!outerScope.isActive) signal.cancel()
+        try {
             withContext(ioDispatcher) {
                 itemUris.map { (uri, item) ->
-                    if (!coroCtx.isActive || signal.isCanceled) {
+                    if (!outerScope.isActive || signal.isCanceled) {
                         MediaRowResolution.Ignored
                     } else {
                         mediaRowResolver(
@@ -1253,7 +1386,7 @@ class LiveFolderWatcher(
                 }
             }
         } finally {
-            handle?.dispose()
+            cancelRelay.cancel()
         }
     }
 }

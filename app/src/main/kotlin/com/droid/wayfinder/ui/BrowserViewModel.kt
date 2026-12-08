@@ -146,6 +146,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         private const val STATE_SECONDARY_TABS = "com.droid.wayfinder.state.SECONDARY_TABS"
         private const val RECENT_DAYS = 30
         internal const val RECENTS_CACHE_TTL_MS = 60_000L
+        private const val MAX_PENDING_RECENTS_DIRS_PER_TAB = 16
         internal const val THUMBS_DIR = "thumbs"
         internal const val REMOTE_THUMB_MAX_IMAGE_BYTES = 40L * 1024 * 1024
         internal const val REMOTE_THUMB_VIDEO_PREFIX_BYTES = 16L * 1024 * 1024
@@ -217,7 +218,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private val loadJobs = HashMap<Long, Job>()
     private val activeExplicitLoadTokens = HashMap<Long, Long>()
     private val pendingSilentReloadAfterExplicit = HashSet<Long>()
-    private val pendingSilentRecentsDirs = HashSet<String>()
+    private val pendingSilentRecentsDirsByTab = HashMap<Long, LinkedHashSet<String>>()
+    private val pendingSilentRecentsOverflowTabs = HashSet<Long>()
+    private var liveWatchEverStarted = false
+    private var liveWatchNeedsCatchUpOnStart = false
     private var searchJob: Job? = null
     private var searchTabId: Long = -1L
     private val pendingPinOpens = java.util.concurrent.atomic.AtomicInteger(0)
@@ -237,7 +241,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     @Volatile private var stagedRemoteZip: Pair<String, File>? = null
     private val encryptedStagedDirs = java.util.Collections.synchronizedSet(LinkedHashSet<File>())
     private val encryptedStagedUris = java.util.Collections.synchronizedSet(LinkedHashSet<Uri>())
-    private var recentsCache: Pair<Long, List<FileEntry>>? = null
+    @Volatile private var recentsCache: Pair<Long, List<FileEntry>>? = null
     private val recentsGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private var phoneReceiver: BroadcastReceiver? = null
     private var packageReceiver: BroadcastReceiver? = null
@@ -545,9 +549,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             context = app,
             scope = viewModelScope,
             ioDispatcher = Dispatchers.IO,
-            dirObserverFactory = LocalDirObserverFactory { dir, cb -> liveWatchDirObserverFactory.watch(dir, cb) },
+            dirObserverFactory = LocalDirObserverFactory { dir, roots, priv, cb ->
+                liveWatchDirObserverFactory.watch(dir, roots, priv, cb)
+            },
             debounceMsProvider = { liveWatchDebounceMs },
             snapshotProvider = { buildLiveWatchContext() },
+            rootsAndPrivateDirsProvider = {
+                _state.value.roots.map { it.path }.filter { FsPath.isLocalFile(it) } to privateLocalDataDirs
+            },
             onRefreshPlan = { plan -> applyLiveRefreshPlan(plan) },
         )
         viewModelScope.launch {
@@ -561,10 +570,55 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     /**
      * Starts or stops lightweight live folder watching (MediaStore [android.database.ContentObserver] plus
      * targeted [android.os.FileObserver]s on the 1–2 currently visible local folders). Driven by
-     * `MainActivity` `ON_START` / `ON_STOP` so backgrounded windows hold zero active watchers.
+     * `MainActivity` `ON_START` / `ON_STOP` so backgrounded windows hold zero active watchers, and performs
+     * a silent catch-up refresh when returning from `ON_STOP -> ON_START` (e.g. desktop multi-window where
+     * another window retains focus and `ON_RESUME` does not fire).
      */
     fun setLiveWatchActive(active: Boolean) {
+        val shouldCatchUp = if (active) {
+            val catchUp = liveWatchNeedsCatchUpOnStart
+            liveWatchEverStarted = true
+            liveWatchNeedsCatchUpOnStart = false
+            catchUp
+        } else {
+            if (liveWatchEverStarted) {
+                liveWatchNeedsCatchUpOnStart = true
+            }
+            false
+        }
         liveWatcher.setActive(active, visibleWatchableLocalDirs(_state.value))
+        if (shouldCatchUp) {
+            catchUpAfterLiveWatchStopped()
+        }
+    }
+
+    private fun catchUpAfterLiveWatchStopped() {
+        invalidateRecentsCache()
+        val s = _state.value
+        val vis = visibleTabIds(s)
+        val allOpenTabs = buildList(s.tabs.size + 1) {
+            addAll(s.tabs)
+            s.secondary?.let { sec -> if (s.tabs.none { it.id == sec.id }) add(sec) }
+        }
+        val deferReloads = s.ops.isNotEmpty()
+        for (t in allOpenTabs) {
+            if (!LiveFolderWatchPlanner.isLocalOrCollectionPath(t.path)) continue
+            if (t.id !in vis) {
+                stale += t.id
+            } else if (!deferReloads) {
+                if (t.id in activeExplicitLoadTokens) {
+                    pendingSilentReloadAfterExplicit += t.id
+                    if (t.path == FsPath.RECENTS_ROOT) {
+                        pendingSilentRecentsDirsByTab.remove(t.id)
+                        pendingSilentRecentsOverflowTabs += t.id
+                    }
+                } else if (t.path == FsPath.RECENTS_ROOT) {
+                    silentRefreshRecents(t.id, emptySet(), includeFullScan = true)
+                } else {
+                    load(t.id, keepSelection = true, silent = true)
+                }
+            }
+        }
     }
 
     private fun visibleTabIds(s: AppState): Set<Long> = buildSet(2) {
@@ -619,8 +673,25 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             markedPaths = markedPaths,
             privateDirs = privateLocalDataDirs,
             showHidden = s.showHidden,
-            hasWarmRecentsCache = hasCachedRecents(),
         )
+    }
+
+    private fun queuePendingSilentRecentsDirs(tabId: Long, dirs: Set<String>) {
+        if (tabId in pendingSilentRecentsOverflowTabs || dirs.isEmpty()) return
+        val bucket = pendingSilentRecentsDirsByTab.getOrPut(tabId) { LinkedHashSet() }
+        for (d in dirs) {
+            if (d !in bucket && bucket.size >= MAX_PENDING_RECENTS_DIRS_PER_TAB) {
+                pendingSilentRecentsDirsByTab.remove(tabId)
+                pendingSilentRecentsOverflowTabs += tabId
+                return
+            }
+            bucket += d
+        }
+    }
+
+    private fun clearQueuedSilentRecentsDirs(tabId: Long) {
+        pendingSilentRecentsDirsByTab.remove(tabId)
+        pendingSilentRecentsOverflowTabs.remove(tabId)
     }
 
     private fun applyLiveRefreshPlan(plan: LiveRefreshPlan) {
@@ -628,6 +699,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             for (id in plan.staleBackgroundTabIds) {
                 if (_state.value.tabById(id) != null) stale += id
             }
+        }
+        if (plan.invalidateRecentsCache) {
+            invalidateRecentsCache()
+        }
+        if (_state.value.ops.isNotEmpty()) {
+            // Defer mid-operation UI reloads while internal file operations are in flight;
+            // launchOp's finally block runs refreshAll() once the operation completes.
+            return
         }
         for (id in plan.reloadVisibleLocalTabIds) {
             if (id in activeExplicitLoadTokens) {
@@ -643,18 +722,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             }
             load(id, keepSelection = true, silent = true)
         }
-        var launchedVisibleRecents = false
         for (id in plan.reloadVisibleRecentsTabIds) {
             if (id in activeExplicitLoadTokens) {
                 pendingSilentReloadAfterExplicit += id
-                pendingSilentRecentsDirs += plan.changedLocalDirs
+                queuePendingSilentRecentsDirs(id, plan.changedLocalDirs)
                 continue
             }
             silentRefreshRecents(id, plan.changedLocalDirs)
-            launchedVisibleRecents = true
-        }
-        if (plan.invalidateRecentsCache && !launchedVisibleRecents) {
-            invalidateRecentsCache()
         }
     }
 
@@ -662,43 +736,57 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         loadJobs.remove(id)?.cancel()
         activeExplicitLoadTokens.remove(id)
         pendingSilentReloadAfterExplicit.remove(id)
+        clearQueuedSilentRecentsDirs(id)
         stale.remove(id)
     }
 
-    private fun reconcileDirectSearchResults(
+    internal fun reconcileDirectSearchResults(
         cur: TabState,
         dirPath: String,
         freshDirectEntries: List<FileEntry>,
         nowMs: Long,
     ): List<FileEntry>? {
         val prevResults = cur.searchResults ?: return null
-        if (cur.searching || cur.query.isBlank()) return prevResults
-        val normDir = FsPath.normalize(dirPath)
-        val freshByPath = freshDirectEntries.associateBy { FsPath.normalize(it.path) }
-        val seenDirect = HashSet<String>(freshDirectEntries.size)
+        if (cur.searching || cur.query.isBlank() || !FsPath.isLocalFile(dirPath)) return prevResults
+        val normDir = LiveFolderWatchPlanner.normalizeLocalSlashes(dirPath)
+        val freshByPath = freshDirectEntries.associateBy { LiveFolderWatchPlanner.normalizeLocalSlashes(it.path) }
+        val seenPaths = HashSet<String>(prevResults.size + freshDirectEntries.size)
         val reconciled = ArrayList<FileEntry>(prevResults.size + 4)
         for (item in prevResults) {
-            val normItem = FsPath.normalize(item.path)
+            val normItem = LiveFolderWatchPlanner.normalizeLocalSlashes(item.path)
             if (FsPath.parent(normItem) == normDir) {
                 val updated = freshByPath[normItem]
-                if (updated != null && seenDirect.add(normItem)) {
+                if (updated != null && seenPaths.add(normItem)) {
                     reconciled += updated
                 }
-            } else {
+            } else if (seenPaths.add(normItem)) {
                 reconciled += item
             }
         }
         val needle = foldForSearch(cur.query.trim())
         for (entry in freshDirectEntries) {
-            val normEntry = FsPath.normalize(entry.path)
-            if (normEntry !in seenDirect &&
+            val normEntry = LiveFolderWatchPlanner.normalizeLocalSlashes(entry.path)
+            if (normEntry !in seenPaths &&
                 GooglebookEcosystem.matchesSearchQuery(entry, needle) &&
-                cur.searchFilter.matches(entry, nowMs)
+                cur.searchFilter.matches(entry, nowMs) &&
+                seenPaths.add(normEntry)
             ) {
                 reconciled += entry
             }
         }
         return reconciled
+    }
+
+    private fun pruneSearchResultsForMissingFolder(cur: TabState, missingDirPath: String): List<FileEntry>? {
+        val prev = cur.searchResults ?: return null
+        if (!FsPath.isLocalFile(missingDirPath) || cur.searchFilter.scope == SearchScope.Folder) {
+            return null
+        }
+        val normMissing = LiveFolderWatchPlanner.normalizeLocalSlashes(missingDirPath)
+        return prev.filterNot { item ->
+            FsPath.isLocal(item.path) &&
+                FsPath.isWithin(normMissing, LiveFolderWatchPlanner.normalizeLocalSlashes(item.path))
+        }.takeIf { it.isNotEmpty() }
     }
 
     /** Registers [rootsObserver] on persisted phone tree URIs so 3P installs receive live Cross-Device / MTP updates. */
@@ -762,7 +850,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         liveWatcher.close()
         activeExplicitLoadTokens.clear()
         pendingSilentReloadAfterExplicit.clear()
-        pendingSilentRecentsDirs.clear()
+        pendingSilentRecentsDirsByTab.clear()
+        pendingSilentRecentsOverflowTabs.clear()
         stale.clear()
         discovery.stop()
         zipVerifyJob?.cancel()
@@ -1235,6 +1324,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val path = _state.value.tabById(id)?.path ?: return
         loadJobs[id]?.cancel()
         pendingSilentReloadAfterExplicit.remove(id)
+        clearQueuedSilentRecentsDirs(id)
         stale.remove(id)
         if (path == FsPath.RECENTS_ROOT) {
             if (silent) {
@@ -1262,7 +1352,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     }
                     listAny(path)
                 }
-                if (silent && FsPath.isLocalFile(path)) {
+                if (FsPath.isLocalFile(path)) {
                     liveWatcher.ensureWatchingIfDesired(path)
                 }
                 if (recordRecent && _state.value.tabById(id)?.path == path) {
@@ -1319,12 +1409,42 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 }
             } catch (e: Exception) {
                 if (!silent) {
-                    updateTab(id) { if (it.path == path) it.copy(loading = false, entries = emptyList(), error = TabError(e.message ?: "Couldn't open this folder")) else it }
+                    if (searchTabId == id && _state.value.tabById(id)?.searchFilter?.scope == SearchScope.Folder) {
+                        searchJob?.cancel()
+                    }
+                    updateTabPruningVisible(id) { cur, _ ->
+                        if (cur.path == path) {
+                            val nextSearch = pruneSearchResultsForMissingFolder(cur, path)
+                            cur.copy(
+                                loading = false,
+                                entries = emptyList(),
+                                searching = if (cur.searchFilter.scope == SearchScope.Folder) false else cur.searching,
+                                searchResults = nextSearch,
+                                error = TabError(e.message ?: "Couldn't open this folder"),
+                            )
+                        } else {
+                            cur
+                        }
+                    }
                 } else if (FsPath.isLocalFile(path)) {
                     val stillExists = withContext(Dispatchers.IO) { File(path).exists() }
                     if (!stillExists) {
+                        if (searchTabId == id && _state.value.tabById(id)?.searchFilter?.scope == SearchScope.Folder) {
+                            searchJob?.cancel()
+                        }
                         updateTabPruningVisible(id) { cur, _ ->
-                            if (cur.path == path) cur.copy(loading = false, entries = emptyList(), error = TabError(e.message ?: "This folder no longer exists")) else cur
+                            if (cur.path == path) {
+                                val nextSearch = pruneSearchResultsForMissingFolder(cur, path)
+                                cur.copy(
+                                    loading = false,
+                                    entries = emptyList(),
+                                    searching = if (cur.searchFilter.scope == SearchScope.Folder) false else cur.searching,
+                                    searchResults = nextSearch,
+                                    error = TabError(e.message ?: "This folder no longer exists"),
+                                )
+                            } else {
+                                cur
+                            }
                         }
                     }
                 }
@@ -1397,25 +1517,31 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         roots: List<String>,
         since: Long,
         skip: (File) -> Boolean,
-    ): List<FileEntry> {
-        val ctx = currentCoroutineContext()
+    ): List<FileEntry> = kotlinx.coroutines.coroutineScope {
+        val outerScope = this
         val signal = android.os.CancellationSignal()
-        val handle = ctx[Job]?.invokeOnCompletion { err ->
-            if (err != null) signal.cancel()
+        val cancelRelay = launch(Dispatchers.Unconfined, start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try {
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                if (!outerScope.isActive) {
+                    signal.cancel()
+                }
+            }
         }
-        if (!ctx.isActive) signal.cancel()
-        return try {
+        if (!outerScope.isActive) signal.cancel()
+        try {
             RecentFiles.queryMediaStore(
                 context = app,
                 roots = roots,
                 since = since,
                 limit = 200,
                 skip = skip,
-                isActive = { ctx.isActive },
+                isActive = { outerScope.isActive },
                 cancellationSignal = signal,
             )
         } finally {
-            handle?.dispose()
+            cancelRelay.cancel()
         }
     }
 
@@ -1431,7 +1557,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val gen = recentsGeneration.get()
         val explicitToken = ++loadSeq
         activeExplicitLoadTokens[id] = explicitToken
-        pendingSilentRecentsDirs.clear()
+        clearQueuedSilentRecentsDirs(id)
         updateTab(id) { cur ->
             if (cached != null && cur.entries.isEmpty()) {
                 applyLoadedEntries(cur, FsPath.RECENTS_ROOT, cached, stillLoading = true, keepSelection = keepSelection, select = select, nowMs = initialNow)
@@ -1441,6 +1567,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 cur.copy(loading = true, error = null, selection = emptySet(), focused = null, anchor = null, recentsNowMs = initialNow)
             }
         }
+        var completedNormally = false
         loadJobs[id] = viewModelScope.launch {
             try {
                 val now = System.currentTimeMillis()
@@ -1504,6 +1631,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                         nowMs = endNow,
                     )
                 }
+                completedNormally = true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1511,10 +1639,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             } finally {
                 if (activeExplicitLoadTokens[id] == explicitToken) {
                     activeExplicitLoadTokens.remove(id)
-                    if (pendingSilentReloadAfterExplicit.remove(id)) {
-                        val dirs = pendingSilentRecentsDirs.toSet()
-                        pendingSilentRecentsDirs.clear()
-                        silentRefreshRecents(id, dirs)
+                    val queuedSilent = pendingSilentReloadAfterExplicit.remove(id)
+                    val dirs = pendingSilentRecentsDirsByTab.remove(id)?.toSet().orEmpty()
+                    val overflowed = pendingSilentRecentsOverflowTabs.remove(id)
+                    if (queuedSilent && completedNormally) {
+                        silentRefreshRecents(id, dirs, includeFullScan = overflowed)
                     }
                 }
             }
@@ -1523,14 +1652,21 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     /**
      * Lightweight, silent live refresh for a visible `recents://` tab: queries [android.provider.MediaStore]
-     * (plus a single-directory non-recursive check of [changedLocalDirs] when known) and prunes deleted
-     * entries without running a full multi-thousand-directory storage walk or flashing a loading spinner.
+     * (plus a single-directory non-recursive check of [changedLocalDirs] when known, or a full NIO scan when
+     * [includeFullScan] is requested for `ON_STOP -> ON_START` catch-up / burst overflow) and prunes deleted
+     * entries without flashing a loading spinner.
      */
-    private fun silentRefreshRecents(id: Long, changedLocalDirs: Set<String>) {
+    private fun silentRefreshRecents(
+        id: Long,
+        changedLocalDirs: Set<String>,
+        includeFullScan: Boolean = false,
+    ) {
         val prevTab = _state.value.tabById(id) ?: return
         if (prevTab.path != FsPath.RECENTS_ROOT) return
         loadJobs[id]?.cancel()
         activeExplicitLoadTokens.remove(id)
+        pendingSilentReloadAfterExplicit.remove(id)
+        clearQueuedSilentRecentsDirs(id)
         stale.remove(id)
         val gen = recentsGeneration.get()
         val prevEntries = prevTab.entries
@@ -1544,18 +1680,27 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
                 val merged = withContext(Dispatchers.IO) {
                     val ctx = kotlin.coroutines.coroutineContext
+                    val privateDirs = RecentFiles.privateAppDirs(app)
                     val media = queryMediaStoreCancellable(rootPaths, since, skipFn)
-                    val directNew = if (changedLocalDirs.isNotEmpty()) {
-                        RecentFiles.scanSingleDirectories(
-                            dirs = changedLocalDirs,
+                    val directNew = when {
+                        includeFullScan -> RecentFiles.scan(
                             roots = rootPaths,
                             since = since,
-                            privateDirs = RecentFiles.privateAppDirs(app),
+                            limit = 200,
+                            perCategory = true,
+                            privateDirs = privateDirs,
                             skip = skipFn,
                             isActive = { ctx.isActive },
                         )
-                    } else {
-                        emptyList()
+                        changedLocalDirs.isNotEmpty() -> RecentFiles.scanSingleDirectories(
+                            dirs = changedLocalDirs,
+                            roots = rootPaths,
+                            since = since,
+                            privateDirs = privateDirs,
+                            skip = skipFn,
+                            isActive = { ctx.isActive },
+                        )
+                        else -> emptyList()
                     }
                     val surviving = if (prevEntries.isEmpty()) {
                         emptyList()
@@ -1767,6 +1912,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         s.tabs.filter { it.id != s.activeId && (!s.dualPane || it.id != s.secondary?.id) }.forEach {
             loadJobs.remove(it.id)?.cancel()
             activeExplicitLoadTokens.remove(it.id)
+            pendingSilentReloadAfterExplicit.remove(it.id)
+            clearQueuedSilentRecentsDirs(it.id)
             stale += it.id
         }
         load(s.activeId, keepSelection = true)

@@ -422,6 +422,64 @@ class LiveFolderWatcherTest {
                 ),
             )
         }
+            //Legacy /sdcard and /storage/self/primary aliases and redundant internal slashes collapse cleanly
+            assertEquals(
+                MediaRowResolution.Resolved("$primary/Download"),
+                LiveFolderWatchPlanner.resolveMediaRowParentDir(
+                    dataPath = "$primary//Download///nested_item.pdf",
+                    relativePath = null,
+                    isPending = false,
+                    collection = MediaWatchCollection.Downloads,
+                    primaryRoot = primary,
+                    knownRoots = roots,
+                ),
+            )
+            assertEquals(
+                MediaRowResolution.Resolved("$primary/Pictures/Screenshots"),
+                LiveFolderWatchPlanner.resolveMediaRowParentDir(
+                    dataPath = "/sdcard//Pictures///Screenshots/shot.png",
+                    relativePath = null,
+                    isPending = false,
+                    collection = MediaWatchCollection.Images,
+                    primaryRoot = primary,
+                    knownRoots = roots,
+                ),
+            )
+
+            // Defense-in-depth in plan(): out-of-root, system, and privateDirs DirectoryChanged signals are ignored
+            val privateAppDir = "/data/user/0/com.droid.wayfinder"
+            val guardedPlan = LiveFolderWatchPlanner.plan(
+                signals = listOf(
+                    WatchSignal.DirectoryChanged("/outside/Download", "leak.pdf"),
+                    WatchSignal.DirectoryChanged("/proc/1", "maps"),
+                    WatchSignal.DirectoryChanged("$privateAppDir/files", "secret.txt"),
+                    WatchSignal.DirectoryChanged("$primary/Android/data/com.other/files", "priv.txt"),
+                ),
+                tabs = listOf(
+                    WatchedTabSnapshot(1L, FsPath.RECENTS_ROOT, isVisible = true),
+                    WatchedTabSnapshot(2L, "/outside/Download", isVisible = true),
+                ),
+                localRoots = roots,
+                trashDir = trashDir,
+                markedPaths = emptySet(),
+                showHidden = true,
+                privateDirs = listOf(privateAppDir),
+            )
+            assertTrue(guardedPlan.isEmpty)
+            assertTrue(guardedPlan.changedLocalDirs.isEmpty())
+            assertFalse(guardedPlan.invalidateRecentsCache)
+
+            // Consecutive slashes in DirectoryChanged and tab paths still match cleanly
+            val slashPlan = LiveFolderWatchPlanner.plan(
+                signals = listOf(WatchSignal.DirectoryChanged("$primary//Download", "ok.pdf")),
+                tabs = listOf(WatchedTabSnapshot(1L, "$primary///Download/", isVisible = true)),
+                localRoots = roots,
+                trashDir = trashDir,
+                markedPaths = emptySet(),
+                showHidden = false,
+            )
+            assertEquals(setOf(1L), slashPlan.reloadVisibleLocalTabIds)
+            assertEquals(setOf("$primary/Download"), slashPlan.changedLocalDirs)
     }
 
     @Test
@@ -441,10 +499,25 @@ class LiveFolderWatcherTest {
             val symToPrivate = java.io.File(mountedRoot, "SymPrivate")
             java.nio.file.Files.createSymbolicLink(symToPrivate.toPath(), privateDir.toPath())
 
+            // Simulated OEM / macOS (/var -> /private/var) host symlink ABOVE the mounted storage root:
+            val realMountContainer = java.io.File(sandbox, "mnt_real").apply { mkdirs() }
+            val hostSymlinkContainer = java.io.File(sandbox, "mnt_link")
+            java.nio.file.Files.createSymbolicLink(hostSymlinkContainer.toPath(), realMountContainer.toPath())
+            val rootUnderHostSymlink = java.io.File(hostSymlinkContainer, "0").apply { mkdirs() }
+            val downloadUnderHostSymlink = java.io.File(rootUnderHostSymlink, "Download").apply { mkdirs() }
+
             assertTrue(
                 LiveFolderWatchPlanner.isSafeExistingWatchDir(
                     dirPath = realDownload.path,
                     knownRoots = listOf(mountedRoot.path),
+                    privateDirs = listOf(privateDir.path),
+                ),
+            )
+            assertTrue(
+                "Host/OEM symlink above matchedRoot must not reject valid subdirectories inside matchedRoot",
+                LiveFolderWatchPlanner.isSafeExistingWatchDir(
+                    dirPath = downloadUnderHostSymlink.path,
+                    knownRoots = listOf(rootUnderHostSymlink.path),
                     privateDirs = listOf(privateDir.path),
                 ),
             )
@@ -456,7 +529,7 @@ class LiveFolderWatcherTest {
                     privateDirs = listOf(privateDir.path),
                 ),
             )
-            // Real subdirectory reached THROUGH an intermediate symlink segment!
+            // Real subdirectory reached THROUGH an intermediate symlink segment inside mountedRoot!
             assertFalse(
                 LiveFolderWatchPlanner.isSafeExistingWatchDir(
                     dirPath = java.io.File(symToOutside, "nested").path,
@@ -480,8 +553,70 @@ class LiveFolderWatcherTest {
                     privateDirs = listOf(privateDir.path),
                 ),
             )
+            // Fail-closed depth check (> FsPath.MAX_DEPTH)
+            val tooDeep = java.io.File(mountedRoot, List(FsPath.MAX_DEPTH + 2) { "d$it" }.joinToString("/")).apply { mkdirs() }
+            assertFalse(
+                LiveFolderWatchPlanner.isSafeExistingWatchDir(
+                    dirPath = tooDeep.path,
+                    knownRoots = listOf(mountedRoot.path),
+                ),
+            )
             // AndroidFileObserverFactory also refuses to watch symlink directories
             assertEquals(null, AndroidFileObserverFactory.watch(symToOutside) { _, _ -> })
+        } finally {
+            FileInfo.deleteTree(sandbox)
+        }
+    }
+
+    @Test
+    fun recentFilesScanSingleDirectories_boundsTopKRespectsNomediaAndEnforcesCanonicalConfinement() {
+        val sandbox = java.nio.file.Files.createTempDirectory("wf-single-scan").toFile().canonicalFile
+        try {
+            val root = java.io.File(sandbox, "storage").apply { mkdirs() }
+            val outside = java.io.File(sandbox, "outside").apply { mkdirs() }
+            val privateDir = java.io.File(sandbox, "priv").apply { mkdirs() }
+            val download = java.io.File(root, "Download").apply { mkdirs() }
+            val nomediaDir = java.io.File(root, "Muted").apply { mkdirs() }
+            val now = 1_700_000_000_000L
+
+            // Create 15 PDFs in Download with increasing timestamps, cap limit = 4
+            for (i in 1..15) {
+                java.io.File(download, "doc_%02d.pdf".format(i)).apply {
+                    writeText("pdf-$i")
+                    setLastModified(now - (20 - i) * 1_000L)
+                }
+            }
+            // Symlink inside Download pointing outside root must be excluded
+            val outsideSecret = java.io.File(outside, "secret.pdf").apply {
+                writeText("secret")
+                setLastModified(now)
+            }
+            java.nio.file.Files.createSymbolicLink(
+                java.io.File(download, "sym_secret.pdf").toPath(),
+                outsideSecret.toPath(),
+            )
+            // Symlinked directory pointing outside root must be excluded
+            val symDir = java.io.File(root, "SymDir")
+            java.nio.file.Files.createSymbolicLink(symDir.toPath(), outside.toPath())
+
+            // Directory with .nomedia must produce 0 entries even with newer files
+            java.io.File(nomediaDir, "fresh.pdf").apply {
+                writeText("fresh")
+                setLastModified(now)
+            }
+            java.io.File(nomediaDir, ".nomedia").writeText("")
+
+            val scanned = RecentFiles.scanSingleDirectories(
+                dirs = listOf(download.path, nomediaDir.path, symDir.path, outside.path),
+                roots = listOf(root.path),
+                since = now - 86_400_000L,
+                limit = 4,
+                privateDirs = listOf(privateDir.path),
+            )
+            assertEquals(
+                listOf("doc_15.pdf", "doc_14.pdf", "doc_13.pdf", "doc_12.pdf"),
+                scanned.map { it.name },
+            )
         } finally {
             FileInfo.deleteTree(sandbox)
         }

@@ -497,12 +497,21 @@ object RecentFiles {
         return collected.sortedByDescending { it.modified }
     }
 
+    private data class SingleDirCandidate(
+        val cleanPath: String,
+        val name: String,
+        val nioPath: Path,
+        val size: Long,
+        val modified: Long,
+    )
+
     /**
      * Non-recursive, single-directory fast scan used by live folder auto-refresh to pick up newly written
      * local files (e.g. screenshots or downloads in a specific changed folder) without walking the entire
-     * storage tree. Streams directory entries with bounded per-category priority queues and a per-directory
-     * entry cap, while enforcing the same `.nomedia`, hidden, symlink, build-dir, and private-path exclusions
-     * as [scan] and [queryMediaStore].
+     * storage tree. Streams directory entries into per-directory, per-category bounded top-K priority queues
+     * so `canonicalPath` (with canonical root confinement) and `posixModeNoFollow` only run on surviving
+     * top-K entries, while enforcing the same `.nomedia`, hidden, symlink, build-dir, and private-path
+     * exclusions as [scan] and [queryMediaStore].
      */
     fun scanSingleDirectories(
         dirs: Collection<String>,
@@ -520,22 +529,43 @@ object RecentFiles {
         }.distinct()
         if (normalizedRoots.isEmpty()) return emptyList()
 
+        val canonicalPrivateDirs = buildList {
+            for (p in privateDirs) {
+                if (p.none { it < ' ' || it == '\u007f' }) {
+                    val np = LiveFolderWatchPlanner.normalizeLocalSlashes(p)
+                    add(np)
+                    tryOrNull { File(np).canonicalPath }?.let { add(LiveFolderWatchPlanner.normalizeLocalSlashes(it)) }
+                }
+            }
+        }.distinct()
+        val canonicalRoots = normalizedRoots.mapNotNull { r ->
+            tryOrNull { LiveFolderWatchPlanner.normalizeLocalSlashes(File(r).canonicalPath) }?.takeIf { it != "/" }
+        }.distinct()
+        if (canonicalRoots.isEmpty()) return emptyList()
+
         val buckets = newCategoryBuckets()
         val dirExcludedMemo = HashMap<String, Boolean>()
         val seen = HashSet<String>()
+        val candidateOrder = compareBy<SingleDirCandidate> { it.modified }
+
         for (rawDir in dirs) {
             if (!isActive()) break
             if (!FsPath.isLocalFile(rawDir) || rawDir.any { it < ' ' || it == '\u007f' }) continue
-            val cleanDir = FsPath.normalize(rawDir)
-            if (isForbiddenOrPrivate(cleanDir, privateDirs)) continue
+            val cleanDir = LiveFolderWatchPlanner.normalizeLocalSlashes(rawDir)
+            if (isForbiddenOrPrivate(cleanDir, canonicalPrivateDirs) || FileInfo.isSymlink(cleanDir)) continue
             val matchedRoot = normalizedRoots
                 .sortedByDescending { it.length }
                 .firstOrNull { root -> root != "/" && FsPath.isWithin(root, cleanDir) }
                 ?: continue
             if (isAncestorExcluded(cleanDir, matchedRoot, skip, dirExcludedMemo)) continue
             val dirFile = File(cleanDir)
+            val canonicalDir = tryOrNull { LiveFolderWatchPlanner.normalizeLocalSlashes(dirFile.canonicalPath) } ?: continue
+            if (isForbiddenOrPrivate(canonicalDir, canonicalPrivateDirs)) continue
+            if (canonicalRoots.none { FsPath.isWithin(it, canonicalDir) }) continue
             if (hasDirExclusionMarkerFast(dirFile)) continue
-            val dirCandidates = ArrayList<FileEntry>()
+
+            val dirBuckets = EnumMap<SearchCategory, PriorityQueue<SingleDirCandidate>>(SearchCategory::class.java)
+            val dirSeen = HashSet<String>()
             var excludedMidStream = false
             try {
                 Files.newDirectoryStream(dirFile.toPath()).use { stream ->
@@ -550,7 +580,7 @@ object RecentFiles {
                         }
                         val fullPath = childPath.toString()
                         val (cleanPath, _) = isSafeMediaStorePath(fullPath, normalizedRoots) ?: continue
-                        if (isForbiddenOrPrivate(cleanPath, privateDirs)) continue
+                        if (cleanPath in seen || isForbiddenOrPrivate(cleanPath, canonicalPrivateDirs)) continue
                         val attrs = try {
                             Files.readAttributes(childPath, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
                         } catch (_: Exception) {
@@ -560,29 +590,54 @@ object RecentFiles {
                         val m = attrs.lastModifiedTime().toMillis()
                         if (m <= 0L || m < since) continue
                         val name = cleanPath.substringAfterLast('/')
-                        val bucket = buckets[SearchCategory.bucketOf(name)]!!
-                        if (bucket.size >= limit && m <= bucket.peek()!!.modified) continue
+                        val cat = SearchCategory.bucketOf(name)
+                        val globalBucket = buckets[cat]!!
+                        if (globalBucket.size >= limit && m <= globalBucket.peek()!!.modified) continue
+                        val dirBucket = dirBuckets.getOrPut(cat) { PriorityQueue(minOf(limit, 32) + 1, candidateOrder) }
+                        if (dirBucket.size >= limit && m <= dirBucket.peek()!!.modified) continue
                         val f = File(cleanPath)
-                        if (skip(f) || cleanPath in seen) continue
-                        val canonical = tryOrNull { f.canonicalPath }
-                        if (canonical != null && isForbiddenOrPrivate(canonical, privateDirs)) continue
-                        dirCandidates += FileEntry(
-                            path = cleanPath,
-                            name = name,
-                            isDir = false,
-                            size = attrs.size().coerceAtLeast(0L),
-                            modified = m,
-                            mode = posixModeNoFollow(cleanPath, childPath),
+                        if (skip(f) || !dirSeen.add(cleanPath)) continue
+                        dirBucket.add(
+                            SingleDirCandidate(
+                                cleanPath = cleanPath,
+                                name = name,
+                                nioPath = childPath,
+                                size = attrs.size().coerceAtLeast(0L),
+                                modified = m,
+                            ),
                         )
+                        if (dirBucket.size > limit) dirBucket.poll()
                     }
                 }
             } catch (_: Exception) {
                 continue
             }
+
             if (!excludedMidStream) {
-                for (entry in dirCandidates) {
-                    if (seen.add(entry.path)) {
-                        pushBounded(buckets[SearchCategory.bucketOf(entry.name)]!!, entry, limit)
+                for ((cat, dirBucket) in dirBuckets) {
+                    val globalBucket = buckets[cat]!!
+                    for (cand in dirBucket) {
+                        if (!isActive()) break
+                        if (globalBucket.size >= limit && cand.modified <= globalBucket.peek()!!.modified) continue
+                        val canonical = tryOrNull {
+                            LiveFolderWatchPlanner.normalizeLocalSlashes(File(cand.cleanPath).canonicalPath)
+                        } ?: continue
+                        if (isForbiddenOrPrivate(canonical, canonicalPrivateDirs)) continue
+                        if (canonicalRoots.none { FsPath.isWithin(it, canonical) }) continue
+                        if (seen.add(cand.cleanPath)) {
+                            pushBounded(
+                                globalBucket,
+                                FileEntry(
+                                    path = cand.cleanPath,
+                                    name = cand.name,
+                                    isDir = false,
+                                    size = cand.size,
+                                    modified = cand.modified,
+                                    mode = posixModeNoFollow(cand.cleanPath, cand.nioPath),
+                                ),
+                                limit,
+                            )
+                        }
                     }
                 }
             }
