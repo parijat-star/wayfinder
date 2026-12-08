@@ -71,6 +71,9 @@ import java.util.zip.ZipOutputStream
  * - Trash & trashed subfolders: delegates to `TrashManager.isInTrash`, guards compression, and surfaces
  *   Restore + Delete permanently instead of disabled Cut/Copy/Compress/Share buttons.
  * - Accessibility & localization: `Icon` `contentDescription` uses plain localized labels without shortcut hints.
+ *
+ * All of this applies with the file operations row switched off (it replaces these actions while on);
+ * the row itself is covered by [FileOpsBarUiTest].
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -80,6 +83,8 @@ class SelectionToolbarUiTest {
     private lateinit var h: VmHarness
 
     @After fun tearDown() { if (::h.isInitialized) h.close() }
+
+    private fun harness() = VmHarness().also { it.vm.setFileOpsBar(false) }
 
     private val viewButtonDescs = listOf(
         "Details view",
@@ -98,7 +103,7 @@ class SelectionToolbarUiTest {
     )
 
     private fun launch(dark: Boolean = false, setup: VmHarness.() -> Unit = {}) {
-        h = VmHarness()
+        h = harness()
         h.setup()
         h.settle()
         rule.setContent { WayfinderTheme(dark) { AppRoot(h.vm) } }
@@ -406,7 +411,7 @@ class SelectionToolbarUiTest {
 
     @Test
     fun landscapePhoneAndMediumWindowsReplaceToolbarInPlaceWithoutVerticalShift() {
-        h = VmHarness()
+        h = harness()
         h.dir("SubFolder")
         h.file("first.txt", "1")
         h.file("second.txt", "2")
@@ -482,7 +487,7 @@ class SelectionToolbarUiTest {
 
     @Test
     fun portraitPhone360dpLongPressEntersSelectionModeWithoutContextMenuAndMoreOpensFullMenu() {
-        h = VmHarness()
+        h = harness()
         h.file("a.txt", "a")
         h.file("b.txt", "b")
         h.file("c.txt", "c")
@@ -573,7 +578,7 @@ class SelectionToolbarUiTest {
 
     @Test
     fun narrowWindowKeyboardShortcutsForAddressAndSearchTakePrecedenceOverSelectionBar() {
-        h = VmHarness()
+        h = harness()
         h.file("alpha.txt", "a")
         h.file("beta.txt", "b")
         h.navigate(h.root.path)
@@ -644,7 +649,7 @@ class SelectionToolbarUiTest {
 
     @Test
     fun portraitPhoneSearchResultsKeepSearchBarAndLongPressOpensContextMenu() {
-        h = VmHarness()
+        h = harness()
         h.file("alpha.txt", "a")
         h.file("beta.txt", "b")
         h.navigate(h.root.path)

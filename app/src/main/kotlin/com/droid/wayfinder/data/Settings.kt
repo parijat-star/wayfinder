@@ -60,6 +60,11 @@ class Settings(context: Context) {
         get() = runCatching { ThemeMode.valueOf(p.getString("theme", null) ?: "") }.getOrDefault(ThemeMode.System)
         set(v) = p.edit().putString("theme", v.name).apply()
 
+    /** Whether the always-visible file operations row (Cut, Copy, Paste, ...) shows above the file list. */
+    var fileOpsBar: Boolean
+        get() = p.getBoolean("fileOpsBar", true)
+        set(v) = p.edit().putBoolean("fileOpsBar", v).apply()
+
     /** Interface zoom factor (1.0 = 100%). */
     var zoom: Float
         get() = p.getFloat("zoom", 1f)

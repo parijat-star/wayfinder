@@ -187,6 +187,8 @@ data class AppState(
     /** Interface zoom factor (0.7–1.6). */
     val zoom: Float = 1f,
     val theme: ThemeMode = ThemeMode.System,
+    /** Always-visible file operations row above the file list (Settings switch). */
+    val fileOpsBar: Boolean = true,
     /** Optional Details-view columns. */
     val modifiedColumn: Boolean = true,
     val typeColumn: Boolean = true,

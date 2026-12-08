@@ -147,16 +147,17 @@ class KeyboardFocusNavigationTest {
         }
         idle(harness)
 
-        // 1. Shift+Tab from Grid FileList moves counter-clockwise into Toolbar ("More") rather than looping into Sidebar
+        // 1. Shift+Tab from Grid FileList moves counter-clockwise rather than looping into Sidebar.
+        //    The file operations row (on by default) sits right above the list, so its last button is the first stop.
         rule.onNode(isFocused()).performKeyInput {
             withKeyDown(Key.ShiftLeft) { pressKey(Key.Tab) }
         }
         idle(harness)
         val focusedAfterShiftTab = rule.onNode(isFocused()).fetchSemanticsNode()
         val desc = focusedAfterShiftTab.config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString().orEmpty()
-        assertEquals("Shift+Tab from Grid FileList should focus Toolbar 'More' button (node=${focusedAfterShiftTab.config})", "More", desc)
+        assertEquals("Shift+Tab from Grid FileList should focus the file operations row's 'Select all' button (node=${focusedAfterShiftTab.config})", "Select all", desc)
 
-        // Pressing Tab forward from Toolbar 'More' returns focus cleanly to FileList
+        // Pressing Tab forward from 'Select all' returns focus cleanly to FileList
         rule.onNode(isFocused()).performKeyInput { pressKey(Key.Tab) }
         idle(harness)
 
