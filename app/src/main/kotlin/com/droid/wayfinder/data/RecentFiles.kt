@@ -498,6 +498,99 @@ object RecentFiles {
     }
 
     /**
+     * Non-recursive, single-directory fast scan used by live folder auto-refresh to pick up newly written
+     * local files (e.g. screenshots or downloads in a specific changed folder) without walking the entire
+     * storage tree. Streams directory entries with bounded per-category priority queues and a per-directory
+     * entry cap, while enforcing the same `.nomedia`, hidden, symlink, build-dir, and private-path exclusions
+     * as [scan] and [queryMediaStore].
+     */
+    fun scanSingleDirectories(
+        dirs: Collection<String>,
+        roots: List<String>,
+        since: Long,
+        limit: Int = 200,
+        maxEntriesPerDir: Int = 10_000,
+        privateDirs: List<String> = emptyList(),
+        skip: (File) -> Boolean = { false },
+        isActive: () -> Boolean = { true },
+    ): List<FileEntry> {
+        if (limit <= 0 || maxEntriesPerDir <= 0 || dirs.isEmpty() || roots.isEmpty() || !isActive()) return emptyList()
+        val normalizedRoots = roots.mapNotNull { r ->
+            validateLocalRootDir(r, skip, privateDirs)?.path
+        }.distinct()
+        if (normalizedRoots.isEmpty()) return emptyList()
+
+        val buckets = newCategoryBuckets()
+        val dirExcludedMemo = HashMap<String, Boolean>()
+        val seen = HashSet<String>()
+        for (rawDir in dirs) {
+            if (!isActive()) break
+            if (!FsPath.isLocalFile(rawDir) || rawDir.any { it < ' ' || it == '\u007f' }) continue
+            val cleanDir = FsPath.normalize(rawDir)
+            if (isForbiddenOrPrivate(cleanDir, privateDirs)) continue
+            val matchedRoot = normalizedRoots
+                .sortedByDescending { it.length }
+                .firstOrNull { root -> root != "/" && FsPath.isWithin(root, cleanDir) }
+                ?: continue
+            if (isAncestorExcluded(cleanDir, matchedRoot, skip, dirExcludedMemo)) continue
+            val dirFile = File(cleanDir)
+            if (hasDirExclusionMarkerFast(dirFile)) continue
+            val dirCandidates = ArrayList<FileEntry>()
+            var excludedMidStream = false
+            try {
+                Files.newDirectoryStream(dirFile.toPath()).use { stream ->
+                    var inspected = 0
+                    for (childPath in stream) {
+                        if (!isActive() || inspected >= maxEntriesPerDir) break
+                        inspected++
+                        val childName = childPath.fileName?.toString() ?: continue
+                        if (childName.equals(".nomedia", ignoreCase = true) || childName == "pyvenv.cfg") {
+                            excludedMidStream = true
+                            break
+                        }
+                        val fullPath = childPath.toString()
+                        val (cleanPath, _) = isSafeMediaStorePath(fullPath, normalizedRoots) ?: continue
+                        if (isForbiddenOrPrivate(cleanPath, privateDirs)) continue
+                        val attrs = try {
+                            Files.readAttributes(childPath, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                        } catch (_: Exception) {
+                            continue
+                        }
+                        if (!attrs.isRegularFile || attrs.isSymbolicLink) continue
+                        val m = attrs.lastModifiedTime().toMillis()
+                        if (m <= 0L || m < since) continue
+                        val name = cleanPath.substringAfterLast('/')
+                        val bucket = buckets[SearchCategory.bucketOf(name)]!!
+                        if (bucket.size >= limit && m <= bucket.peek()!!.modified) continue
+                        val f = File(cleanPath)
+                        if (skip(f) || cleanPath in seen) continue
+                        val canonical = tryOrNull { f.canonicalPath }
+                        if (canonical != null && isForbiddenOrPrivate(canonical, privateDirs)) continue
+                        dirCandidates += FileEntry(
+                            path = cleanPath,
+                            name = name,
+                            isDir = false,
+                            size = attrs.size().coerceAtLeast(0L),
+                            modified = m,
+                            mode = posixModeNoFollow(cleanPath, childPath),
+                        )
+                    }
+                }
+            } catch (_: Exception) {
+                continue
+            }
+            if (!excludedMidStream) {
+                for (entry in dirCandidates) {
+                    if (seen.add(entry.path)) {
+                        pushBounded(buckets[SearchCategory.bucketOf(entry.name)]!!, entry, limit)
+                    }
+                }
+            }
+        }
+        return buckets.values.asSequence().flatten().sortedByDescending { it.modified }.toList()
+    }
+
+    /**
      * Reads all child [Path]s of [dir] in a single directory stream pass, returning `null` immediately
      * if [dir] cannot be read or contains a `.nomedia` or `pyvenv.cfg` marker.
      */
