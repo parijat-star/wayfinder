@@ -737,6 +737,13 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
             checked = s.showHidden,
             onCheckedChange = { if (s.showHidden != it) vm.toggleHidden() },
         )
+        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+        SettingsToggleRow(
+            title = "File operation buttons",
+            subtitle = "Show New folder, Cut, Copy, Paste, Delete, Properties and other file actions in a row above the file list",
+            checked = s.fileOpsBar,
+            onCheckedChange = { vm.setFileOpsBar(it) },
+        )
     }
 
     SettingsCard(

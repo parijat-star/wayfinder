@@ -583,6 +583,14 @@
     <string name="tooltip_cut" description="Hover tooltip for the selection toolbar Cut button showing its keyboard shortcut. [CHAR_LIMIT=28]">Cut (Ctrl+X)</string>
     <string name="tooltip_copy" description="Hover tooltip for the selection toolbar Copy button showing its keyboard shortcut. [CHAR_LIMIT=28]">Copy (Ctrl+C)</string>
     <string name="tooltip_delete" description="Hover tooltip for the selection toolbar Delete button showing its keyboard shortcut. [CHAR_LIMIT=28]">Delete (Del)</string>
+    <string name="tooltip_paste" description="Hover tooltip for the file operations row Paste button showing its keyboard shortcut. [CHAR_LIMIT=28]">Paste (Ctrl+V)</string>
+    <string name="tooltip_rename" description="Hover tooltip for the file operations row Rename button showing its keyboard shortcut. [CHAR_LIMIT=28]">Rename (F2)</string>
+    <string name="tooltip_new_folder" description="Hover tooltip for the file operations row New folder button showing its keyboard shortcut. [CHAR_LIMIT=28]">New folder (Ctrl+Shift+N)</string>
+    <string name="tooltip_select_all" description="Hover tooltip for the file operations row Select all button showing its keyboard shortcut. [CHAR_LIMIT=28]">Select all (Ctrl+A)</string>
+    <string name="tooltip_new_text_file" description="Hover tooltip for the file operations row New text file button showing its keyboard shortcut. [CHAR_LIMIT=36]">New text file (Ctrl+Shift+M)</string>
+    <string name="tooltip_duplicate" description="Hover tooltip for the file operations row Duplicate button showing its keyboard shortcut. [CHAR_LIMIT=28]">Duplicate (Ctrl+D)</string>
+    <string name="tooltip_copy_path" description="Hover tooltip for the file operations row Copy path button showing its keyboard shortcut. [CHAR_LIMIT=36]">Copy path (Ctrl+Shift+C)</string>
+    <string name="tooltip_properties" description="Hover tooltip for the file operations row Properties button showing its keyboard shortcut. [CHAR_LIMIT=28]">Properties (Ctrl+I)</string>
     <string name="tooltip_delete_permanently" description="Hover tooltip for the Trash selection toolbar Delete permanently button showing its keyboard shortcut. [CHAR_LIMIT=40]">Delete permanently (Del)</string>
     <string name="tooltip_clear_selection" description="Hover tooltip for the compact selection bar Clear selection button showing its keyboard shortcut. [CHAR_LIMIT=44]">Clear selection (Ctrl+Shift+A)</string>
     <string name="tooltip_details_view" description="Hover tooltip for the toolbar Details view toggle showing its keyboard shortcut. [CHAR_LIMIT=32]">Details (Ctrl+1)</string>

@@ -1000,7 +1000,11 @@ fun AppRoot(vm: BrowserViewModel) {
                             }
                             SidebarHandle(s.sidebarWidth) { vm.setSidebarWidth(it) }
                         } else Box(Modifier.width(8.dp))
-                        ContentCard(vm, s, Modifier.weight(1f).fillMaxSize().onFocusChanged { contentZoneFocused = it.hasFocus })
+                        // The file operations row spans only the file list, so the sidebar runs up beside it.
+                        Column(Modifier.weight(1f).fillMaxSize()) {
+                            if (s.fileOpsBar) FileOpsBar(vm, s)
+                            ContentCard(vm, s, Modifier.weight(1f).fillMaxWidth().onFocusChanged { contentZoneFocused = it.hasFocus })
+                        }
                         if (showPreview) {
                             Box(Modifier.width(8.dp))
                             Box(Modifier.onFocusChanged { previewZoneFocused = it.hasFocus }) {

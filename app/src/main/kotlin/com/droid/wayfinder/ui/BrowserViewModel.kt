@@ -357,6 +357,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             columnOrder = settings.columnOrder,
             columnWidths = settings.columnWidths,
             statusBarVisible = settings.statusBarVisible,
+            fileOpsBar = settings.fileOpsBar,
             hideStatusBar = SharedUi.hideStatusBar.value,
             secondaryWindow = secondaryWindow,
             picker = picker,
@@ -2836,6 +2837,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         settings.zoom = z
         _state.update { it.copy(zoom = z) }
     }
+
+    fun setFileOpsBar(show: Boolean) { settings.fileOpsBar = show; _state.update { it.copy(fileOpsBar = show) } }
 
     fun setThemeMode(mode: ThemeMode) {
         if (_state.value.theme == mode) return
