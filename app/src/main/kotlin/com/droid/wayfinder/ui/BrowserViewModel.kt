@@ -80,6 +80,7 @@ import com.droid.wayfinder.data.SidebarModule
 import com.droid.wayfinder.data.SidebarVisibility
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.ThemeMode
+import com.droid.wayfinder.data.TouchHold
 import com.droid.wayfinder.data.Transfer
 import com.droid.wayfinder.data.Trashed
 import com.droid.wayfinder.data.TrashManager
@@ -357,6 +358,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             columnOrder = settings.columnOrder,
             columnWidths = settings.columnWidths,
             statusBarVisible = settings.statusBarVisible,
+            touchHold = settings.touchHold,
             hideStatusBar = SharedUi.hideStatusBar.value,
             secondaryWindow = secondaryWindow,
             picker = picker,
@@ -2836,6 +2838,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         settings.zoom = z
         _state.update { it.copy(zoom = z) }
     }
+
+    fun setTouchHold(mode: TouchHold) { settings.touchHold = mode; _state.update { it.copy(touchHold = mode) } }
 
     fun setThemeMode(mode: ThemeMode) {
         if (_state.value.theme == mode) return

@@ -48,6 +48,9 @@ val SortKey.headerLabel: String
 
 enum class ThemeMode(val label: String) { System("System"), Light("Light"), Dark("Dark") }
 
+/** What a touch tap-and-hold on a file does. Auto: select on compact (< 600.dp) screens, open the menu elsewhere. */
+enum class TouchHold(val label: String) { Auto("Auto"), Menu("Menu"), Select("Select") }
+
 enum class SidebarModule {
     GoogleDrive,
     OneDrive,

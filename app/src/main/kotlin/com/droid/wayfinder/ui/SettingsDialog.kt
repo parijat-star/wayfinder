@@ -94,6 +94,7 @@ import com.droid.wayfinder.data.SettingsSection
 import com.droid.wayfinder.data.SidebarModule
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.ThemeMode
+import com.droid.wayfinder.data.TouchHold
 import com.droid.wayfinder.data.headerLabel
 import com.droid.wayfinder.data.normalizeColumnOrder
 import kotlinx.coroutines.Dispatchers
@@ -737,6 +738,25 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
             checked = s.showHidden,
             onCheckedChange = { if (s.showHidden != it) vm.toggleHidden() },
         )
+    }
+
+    SettingsCard(
+        title = "Tap and hold on a file",
+        subtitle = "Menu opens the right-click menu; Select only selects the file. Auto uses Select on screens narrower than 600 dp and Menu on wider ones.",
+    ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            TouchHold.entries.forEach { mode ->
+                FilterChip(
+                    selected = s.touchHold == mode,
+                    onClick = { vm.setTouchHold(mode) },
+                    modifier = btnMod,
+                    label = { Text(mode.label) },
+                )
+            }
+        }
     }
 
     SettingsCard(

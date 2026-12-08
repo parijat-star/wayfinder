@@ -116,9 +116,9 @@ object PointerSource {
 fun PointerInputChange.isPrecise(): Boolean = type == PointerType.Mouse || PointerSource.precise
 
 /**
- * When true (narrow/phone viewports `<= 960.dp`), touch long-press on a file or folder enters
- * selection mode and reveals the replacement contextual action bar instead of immediately opening
- * the floating context menu (which remains accessible via the selection bar's `More` menu).
+ * When true, touch long-press on a file or folder only selects it instead of opening the floating
+ * context menu (still reachable via the selection bar's `More` menu). Set from the "Tap and hold"
+ * setting; Auto means compact (`< 600.dp`) viewports without a desktop caption bar.
  */
 internal val LocalTouchLongPressSelectsOnly = staticCompositionLocalOf { false }
 

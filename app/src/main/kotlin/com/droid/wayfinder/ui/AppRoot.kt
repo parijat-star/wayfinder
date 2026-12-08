@@ -128,6 +128,7 @@ import androidx.compose.ui.unit.dp
 import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.FsPath
+import com.droid.wayfinder.data.TouchHold
 import com.droid.wayfinder.data.ViewMode
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -989,7 +990,11 @@ fun AppRoot(vm: BrowserViewModel) {
                     val showSidebar = s.sidebarVisible && !compact
                     val showPreview = s.previewVisible && previewFits
                     val hasDesktopCaption = WindowInsets.captionBar.getTop(LocalDensity.current) > 0
-                    val touchLongPressSelectsOnly = compact && !hasDesktopCaption
+                    val touchLongPressSelectsOnly = when (s.touchHold) {
+                        TouchHold.Menu -> false
+                        TouchHold.Select -> true
+                        TouchHold.Auto -> compact && !hasDesktopCaption
+                    }
                     LaunchedEffect(showSidebar) { if (!showSidebar) sidebarZoneFocused = false }
                     LaunchedEffect(showPreview) { if (!showPreview) previewZoneFocused = false }
                     CompositionLocalProvider(LocalTouchLongPressSelectsOnly provides touchLongPressSelectsOnly) {
