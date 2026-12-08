@@ -63,6 +63,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -737,6 +738,28 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
             checked = s.showHidden,
             onCheckedChange = { if (s.showHidden != it) vm.toggleHidden() },
         )
+        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+        var confirmRoot by remember { mutableStateOf(false) }
+        SettingsToggleRow(
+            title = "Root access",
+            subtitle = "Open folders Android blocks, such as Android/data, /data and /system. Needs a rooted device (Magisk, KernelSU or APatch).",
+            checked = s.rootAccess,
+            onCheckedChange = { if (it) confirmRoot = true else vm.setRootAccess(false) },
+        )
+        if (confirmRoot) {
+            AlertDialog(
+                onDismissRequest = { confirmRoot = false },
+                title = { Text("Turn on root access?") },
+                text = {
+                    Text(
+                        "Wayfinder will be able to read, change and delete any file on this device, including system files and other apps' data. " +
+                            "A wrong change there can break apps or stop the device from starting. Files deleted there skip the Trash.",
+                    )
+                },
+                confirmButton = { TextButton({ confirmRoot = false; vm.setRootAccess(true) }) { Text("Turn on") } },
+                dismissButton = { TextButton({ confirmRoot = false }) { Text(stringResource(R.string.action_cancel)) } },
+            )
+        }
     }
 
     SettingsCard(

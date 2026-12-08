@@ -35,3 +35,8 @@
 -keep class org.apache.commons.compress.archivers.zip.* implements org.apache.commons.compress.archivers.zip.ZipExtraField {
     public <init>();
 }
+
+# Root mode starts RootHelper.main by class name through `su` + app_process (see data/RootFileSystem.kt).
+-keep class com.droid.wayfinder.data.RootHelper {
+    public static void main(java.lang.String[]);
+}
