@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<booklight version="1">
+    <scope
+        id="search"
+        keywords="wf,files"
+        name="@string/booklight_scope_search"
+        hint="@string/booklight_scope_search_hint">
+        <open
+            action="com.droid.wayfinder.action.BOOKLIGHT_SEARCH"
+            class=".MainActivity">
+            <extra name="query" value="{argument}" />
+        </open>
+    </scope>
+
+    <command
+        id="new_window"
+        title="@string/action_open_in_new_window"
+        keywords="@string/booklight_cmd_new_window_keywords">
+        <open
+            action="com.droid.wayfinder.action.BOOKLIGHT_COMMAND"
+            class=".MainActivity">
+            <extra name="target" value="new_window" />
+        </open>
+    </command>
+
+    <command
+        id="recents"
+        title="@string/nav_recents"
+        keywords="@string/booklight_cmd_recents_keywords">
+        <open
+            action="com.droid.wayfinder.action.BOOKLIGHT_COMMAND"
+            class=".MainActivity">
+            <extra name="target" value="recents" />
+        </open>
+    </command>
+
+    <command
+        id="downloads"
+        title="@string/shortcut_downloads"
+        keywords="@string/booklight_cmd_downloads_keywords">
+        <open
+            action="com.droid.wayfinder.action.BOOKLIGHT_COMMAND"
+            class=".MainActivity">
+            <extra name="target" value="downloads" />
+        </open>
+    </command>
+
+    <command
+        id="documents"
+        title="@string/shortcut_documents"
+        keywords="@string/booklight_cmd_documents_keywords">
+        <open
+            action="com.droid.wayfinder.action.BOOKLIGHT_COMMAND"
+            class=".MainActivity">
+            <extra name="target" value="documents" />
+        </open>
+    </command>
+
+    <command
+        id="starred"
+        title="@string/nav_starred"
+        keywords="@string/booklight_cmd_starred_keywords">
+        <open
+            action="com.droid.wayfinder.action.BOOKLIGHT_COMMAND"
+            class=".MainActivity">
+            <extra name="target" value="starred" />
+        </open>
+    </command>
+</booklight>

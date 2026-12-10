@@ -26,10 +26,12 @@ object SharedUi {
     private val _theme = MutableStateFlow(ThemeMode.System)
     private val _hideStatusBar = MutableStateFlow(false)
     private val _sidebarVisibility = MutableStateFlow(SidebarVisibility())
+    private val _booklightSearchEnabled = MutableStateFlow(false)
     val marks: StateFlow<Marks> = _marks.asStateFlow()
     val theme: StateFlow<ThemeMode> = _theme.asStateFlow()
     val hideStatusBar: StateFlow<Boolean> = _hideStatusBar.asStateFlow()
     val sidebarVisibility: StateFlow<SidebarVisibility> = _sidebarVisibility.asStateFlow()
+    val booklightSearchEnabled: StateFlow<Boolean> = _booklightSearchEnabled.asStateFlow()
 
     @Synchronized
     fun init(context: Context) {
@@ -37,6 +39,7 @@ object SharedUi {
         if (settings != null && appContext === ctx) {
             val s = settings!!
             _sidebarVisibility.value = s.sidebarVisibility
+            _booklightSearchEnabled.value = s.booklightSearchEnabled
             return
         }
         appContext = ctx
@@ -47,6 +50,7 @@ object SharedUi {
         _theme.value = s.themeMode
         _hideStatusBar.value = s.hideStatusBar
         _sidebarVisibility.value = s.sidebarVisibility
+        _booklightSearchEnabled.value = s.booklightSearchEnabled
     }
 
     fun updateMarks(f: (Marks) -> Marks) {
@@ -77,5 +81,17 @@ object SharedUi {
         val next = _sidebarVisibility.updateAndGet { it.withVisible(module, visible) }
         settings?.sidebarVisibility = next
         return next
+    }
+
+    fun setBooklightSearchEnabled(enabled: Boolean) {
+        _booklightSearchEnabled.value = enabled
+        settings?.booklightSearchEnabled = enabled
+    }
+
+    @Synchronized
+    internal fun isCurrentApp(context: Context): Boolean {
+        val current = appContext ?: return true
+        val candidate = context.applicationContext ?: context
+        return current === candidate
     }
 }

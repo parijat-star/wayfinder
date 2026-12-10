@@ -11,6 +11,7 @@
         <exclude domain="sharedpref" path="onedrive_accounts.xml" />
         <exclude domain="sharedpref" path="dropbox_accounts.xml" />
         <exclude domain="sharedpref" path="intent_guard.xml" />
+        <exclude domain="sharedpref" path="booklight_appsearch.xml" />
         <exclude domain="sharedpref" path="settings.xml" />
         <exclude domain="sharedpref" path="collection_widgets.xml" />
         <exclude domain="sharedpref" path="shortcut_widgets.xml" />
@@ -22,6 +23,7 @@
         <exclude domain="sharedpref" path="onedrive_accounts.xml" />
         <exclude domain="sharedpref" path="dropbox_accounts.xml" />
         <exclude domain="sharedpref" path="intent_guard.xml" />
+        <exclude domain="sharedpref" path="booklight_appsearch.xml" />
         <exclude domain="sharedpref" path="settings.xml" />
         <exclude domain="sharedpref" path="collection_widgets.xml" />
         <exclude domain="sharedpref" path="shortcut_widgets.xml" />

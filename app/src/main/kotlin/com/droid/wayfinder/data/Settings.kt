@@ -250,6 +250,24 @@ class Settings(context: Context) {
     var sidebarVisibility: SidebarVisibility
         get() = SidebarVisibility.parse(p.getString("hiddenSidebarModules", null))
         set(v) = p.edit().putString("hiddenSidebarModules", v.serialize()).apply()
+
+    /** Whether Wayfinder shares an on-device AppSearch file & folder index with Booklight (`com.meridian11.books.booklight`). */
+    var booklightSearchEnabled: Boolean
+        get() = p.getBoolean("booklightSearchEnabled", false)
+        set(v) = p.edit().putBoolean("booklightSearchEnabled", v).apply()
+
+    /** Lowercase hex SHA-256 certificate digests paired for Booklight AppSearch visibility. */
+    var booklightTrustedCerts: Set<String>
+        get() = p.getString("booklightTrustedCerts", null)
+            ?.split(',')
+            ?.map { it.trim().lowercase() }
+            ?.filter { it.length == 64 }
+            ?.toSet()
+            .orEmpty()
+        set(v) {
+            if (v.isEmpty()) p.edit().remove("booklightTrustedCerts").apply()
+            else p.edit().putString("booklightTrustedCerts", v.joinToString(",")).apply()
+        }
 }
 
 fun normalizeColumnOrder(order: List<SortKey>): List<SortKey> {

@@ -37,6 +37,8 @@ class DriveRestFileSystem(
 
     private val tokenCache = ConcurrentHashMap<String, String>()
     private val idToParent = ConcurrentHashMap<String, String>()
+
+    internal fun parentOf(path: String): String? = idToParent[FsPath.normalize(path)]
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     fun setToken(email: String, token: String) {
