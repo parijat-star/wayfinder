@@ -138,6 +138,10 @@
       <strong>Cloud &amp; Storage Access Framework (<code>ACTION_OPEN_DOCUMENT_TREE</code>):</strong>
       When you mount a cloud storage provider (such as Google Drive) or a connected phone folder through Android's system document picker, Android grants Wayfinder scoped URI access strictly to the folder trees you select. You can unmount or sign out of connected cloud accounts at any time from Wayfinder's sidebar.
     </li>
+    <li>
+      <strong>Optional Booklight On-Device Search Index (Android <code>AppSearchManager</code>):</strong>
+      Disabled by default. Only when you explicitly enable <em>Booklight search</em> in Settings &rarr; Integrations, Wayfinder publishes privacy-scrubbed file and folder metadata to Android's local on-device AppSearch service restricted exclusively to the verified signing certificate of Booklight (<code>com.meridian11.books.booklight</code>). Disabling the setting immediately wipes the index and private target ledger (<code>booklight_appsearch.xml</code>).
+    </li>
   </ul>
 
   <h2>3. Credential &amp; Session Storage</h2>
