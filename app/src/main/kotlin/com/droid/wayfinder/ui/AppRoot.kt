@@ -931,7 +931,13 @@ fun AppRoot(vm: BrowserViewModel) {
     // Interface zoom (Ctrl+= / Ctrl+- / Ctrl+0) scales everything by overriding the density.
     val baseDensity = LocalDensity.current
     val zoomed = remember(baseDensity, s.zoom) { Density(baseDensity.density * s.zoom, baseDensity.fontScale) }
-    CompositionLocalProvider(LocalMenu provides menu, LocalDrag provides drag, LocalFocusCoordinator provides focusCoord, LocalDensity provides zoomed) {
+    CompositionLocalProvider(
+        LocalMenu provides menu,
+        LocalDrag provides drag,
+        LocalFocusCoordinator provides focusCoord,
+        LocalPhysicalDensity provides baseDensity,
+        LocalDensity provides zoomed,
+    ) {
         Box(
             Modifier.fillMaxSize().background(cs.surfaceContainerLow)
                 .onPreviewKeyEvent(::onKey)
