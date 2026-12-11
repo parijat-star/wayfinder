@@ -122,6 +122,23 @@ class MainActivity : ComponentActivity() {
                     androidx.compose.runtime.LaunchedEffect(vm, activeLocaleTag) {
                         vm.onLocaleChanged(activeLocaleTag)
                     }
+                    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                    androidx.compose.runtime.DisposableEffect(vm, lifecycleOwner) {
+                        val lifecycle = lifecycleOwner.lifecycle
+                        vm.setLiveWatchActive(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+                        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                            when (event) {
+                                Lifecycle.Event.ON_START -> vm.setLiveWatchActive(true)
+                                Lifecycle.Event.ON_STOP -> vm.setLiveWatchActive(false)
+                                else -> {}
+                            }
+                        }
+                        lifecycle.addObserver(observer)
+                        onDispose {
+                            lifecycle.removeObserver(observer)
+                            vm.setLiveWatchActive(false)
+                        }
+                    }
                     androidx.compose.runtime.LaunchedEffect(vm) {
                         if (intent?.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT) {
                             intent?.removeExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB)
