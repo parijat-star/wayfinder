@@ -675,53 +675,6 @@ private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () ->
                                 }
                             },
                     ) {
-<<<<<<< HEAD
-                        if (e.size == 1) {
-                            Row2(stringResource(R.string.properties_name_label), e[0].name)
-                            Row2(stringResource(R.string.properties_kind_label), e[0].localizedTypeLabel())
-                            Row2(stringResource(R.string.properties_modified_label), formatDateFull(e[0].modified, locale))
-                        }
-                        Row2(stringResource(R.string.properties_size_label), d.bytes?.let { "${formatSize(it, locale)} (${icuStringResource(R.string.byte_count_plural, it)})" } ?: stringResource(R.string.properties_calculating))
-                        d.items?.let { if (e.size > 1 || e[0].isDir) Row2(stringResource(R.string.properties_files_label), formatLocalizedNumber(it.toLong(), locale)) }
-                        if (e.size > 1) Row2(
-                            stringResource(R.string.properties_contains_label),
-                            stringResource(
-                                R.string.properties_contains_format,
-                                icuStringResource(R.string.folder_count_plural, e.count { it.isDir }),
-                                icuStringResource(R.string.file_count_plural, e.count { !it.isDir }),
-                            ),
-                        )
-                        d.space?.let { sp ->
-                            Row2(stringResource(R.string.properties_volume_label), stringResource(R.string.properties_volume_free_of_total, formatSize(sp.free, locale), formatSize(sp.total, locale)))
-                        }
-                        if (e.size == 1) {
-                            val shownPath = if (FsPath.isDoc(e[0].path) || FsPath.isPhone(e[0].path)) s.displayPath(e[0].path, "/") else e[0].path
-                            val pathLabel = stringResource(R.string.properties_path_label)
-                            Row2(pathLabel, shownPath, mono = true) { onCopy(shownPath, pathLabel) }
-                        }
-                        d.posix?.let { p ->
-                            PropertiesSectionHeader(stringResource(R.string.properties_posix_section))
-                            Row2(stringResource(R.string.properties_permissions_label), "${FileInfo.posixString(p.mode)}  (${FileInfo.octal(p.mode)})", mono = true)
-                            Row2(stringResource(R.string.properties_inode_label), p.inode.toString(), mono = true)
-                            Row2(stringResource(R.string.properties_links_label), p.links.toString(), mono = true)
-                            Row2(stringResource(R.string.properties_owner_label), "uid ${p.uid}  •  gid ${p.gid}", mono = true)
-                        }
-                        if (d.mediaLoading || d.mediaInfo != null || d.mediaError != null) {
-                            MediaPropertiesSection(d.mediaInfo, d.mediaLoading, d.mediaError, onCopy)
-                        }
-                        if (d.imageLoading || d.imageInfo != null || d.imageError != null) {
-                            ImagePropertiesSection(d.imageInfo, d.imageLoading, d.imageError, onCopy)
-                        }
-                        if (d.apkLoading || d.apkInfo != null || d.apkError != null) {
-                            ApkPropertiesSection(d.apkInfo, d.apkLoading, d.apkError, onCopy)
-                        }
-                        if (d.checksums != null || d.hashProgress != null) {
-                            PropertiesSectionHeader(stringResource(R.string.properties_checksums_section))
-                            d.hashProgress?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                            d.checksums?.let { c ->
-                                Row2("SHA-256", c.sha256, mono = true) { onCopy(c.sha256, "SHA-256") }
-                                Row2("CRC32", c.crc32, mono = true) { onCopy(c.crc32, "CRC32") }
-=======
                         val stacked = shouldStackPropertiesRows(maxWidth.value, fontScale)
                         CompositionLocalProvider(LocalPropertiesStacked provides stacked) {
                             Column(
@@ -730,11 +683,17 @@ private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () ->
                             ) {
                                 if (e.size == 1) {
                                     Row2(stringResource(R.string.properties_name_label), e[0].name)
-                                    Row2(stringResource(R.string.properties_kind_label), e[0].typeLabel)
-                                    Row2(stringResource(R.string.properties_modified_label), formatDateFull(e[0].modified))
+                                    Row2(stringResource(R.string.properties_kind_label), e[0].localizedTypeLabel())
+                                    Row2(stringResource(R.string.properties_modified_label), formatDateFull(e[0].modified, locale))
                                 }
-                                Row2(stringResource(R.string.properties_size_label), d.bytes?.let { "${formatSize(it)} (${icuStringResource(R.string.byte_count_plural, it)})" } ?: stringResource(R.string.properties_calculating))
-                                d.items?.let { if (e.size > 1 || e[0].isDir) Row2(stringResource(R.string.properties_files_label), formatLocalizedNumber(it.toLong())) }
+                                Row2(
+                                    stringResource(R.string.properties_size_label),
+                                    d.bytes?.let { rawBytes ->
+                                        val safeBytes = rawBytes.coerceAtLeast(0L)
+                                        "${formatLocalizedSize(safeBytes)} (${icuStringResource(R.string.byte_count_plural, safeBytes)})"
+                                    } ?: stringResource(R.string.properties_calculating),
+                                )
+                                d.items?.let { if (e.size > 1 || e[0].isDir) Row2(stringResource(R.string.properties_files_label), formatLocalizedNumber(it.toLong(), locale)) }
                                 if (e.size > 1) Row2(
                                     stringResource(R.string.properties_contains_label),
                                     stringResource(
@@ -744,7 +703,7 @@ private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () ->
                                     ),
                                 )
                                 d.space?.let { sp ->
-                                    Row2(stringResource(R.string.properties_volume_label), stringResource(R.string.properties_volume_free_of_total, formatSize(sp.free), formatSize(sp.total)))
+                                    Row2(stringResource(R.string.properties_volume_label), stringResource(R.string.properties_volume_free_of_total, formatLocalizedSize(sp.free), formatLocalizedSize(sp.total)))
                                 }
                                 if (e.size == 1) {
                                     val shownPath = if (FsPath.isDoc(e[0].path) || FsPath.isPhone(e[0].path)) s.displayPath(e[0].path, "/") else e[0].path
@@ -775,7 +734,6 @@ private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () ->
                                         Row2("CRC32", c.crc32, mono = true) { onCopy(c.crc32, "CRC32") }
                                     }
                                 }
->>>>>>> pr-100
                             }
                             VerticalScrollbar(propScroll, Modifier.align(Alignment.TopEnd), tag = "propertiesDialog")
                         }

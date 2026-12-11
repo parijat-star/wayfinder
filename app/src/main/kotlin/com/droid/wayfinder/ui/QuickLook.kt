@@ -87,7 +87,6 @@ import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FileKind
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.MediaPreviewSupport
-import com.droid.wayfinder.data.formatSize
 import com.droid.wayfinder.data.sortEntries
 import com.droid.wayfinder.data.SortKey
 import kotlinx.coroutines.Dispatchers
@@ -173,7 +172,7 @@ private fun Header(vm: BrowserViewModel, e: FileEntry) {
     val typeLabel = e.localizedTypeLabel()
     val facts = buildList {
         add(typeLabel)
-        if (!e.isDir) add(formatSize(e.size, locale))
+        if (!e.isDir) add(formatLocalizedSize(e.size))
         if (e.modified > 0) add(formatDateFull(e.modified, locale))
     }
     val closeTooltip = stringResource(R.string.tooltip_quicklook_close)
@@ -391,7 +390,7 @@ private fun FolderPreview(vm: BrowserViewModel, e: FileEntry) {
                     )
                     val locale = activeLocale()
                     LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
-                        items(k.take(2000)) { c -> ListingRow(c.icon(), c.tint(), c.name, if (c.isDir) "—" else formatSize(c.size, locale)) }
+                        items(k.take(2000)) { c -> ListingRow(c.icon(), c.tint(), c.name, if (c.isDir) "—" else formatLocalizedSize(c.size)) }
                     }
                 }
             }
@@ -426,7 +425,7 @@ private fun ZipPreview(e: FileEntry) {
                 androidx.compose.ui.res.stringResource(
                     R.string.quicklook_archive_summary,
                     icuStringResource(R.string.archive_entry_count_plural, l.total),
-                    formatSize(l.bytes, locale),
+                    formatLocalizedSize(l.bytes),
                 ),
                 style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant,
             )
@@ -441,7 +440,7 @@ private fun ZipPreview(e: FileEntry) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp)) {
             items(l.entries) { (name, size, dir) ->
                 val k = if (dir) FileKind.Folder else FileKind.fromName(name)
-                ListingRow(k.icon(), k.tint(), name, if (dir) "—" else formatSize(size.coerceAtLeast(0), locale))
+                ListingRow(k.icon(), k.tint(), name, if (dir) "—" else formatLocalizedSize(size))
             }
         }
     }
@@ -466,17 +465,21 @@ private fun BinaryPreview(e: FileEntry, message: String? = null) {
     val sums by produceState<Result<Checksums>?>(null, e.path) {
         value = withContext(Dispatchers.IO) { runCatching { FileInfo.checksums(File(e.path).inputStream()) { done = it } } }
     }
+    val safeSize = e.size.coerceAtLeast(0L)
     Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Icon(e.icon(), null, Modifier.size(96.dp), tint = e.tint())
         Text(shownMessage, style = MaterialTheme.typography.bodyLarge, color = cs.onSurfaceVariant)
-        Text("${formatSize(e.size, locale)}  (${icuStringResource(R.string.byte_count_plural, e.size)})", style = MaterialTheme.typography.bodyMedium)
+        Text("${formatLocalizedSize(safeSize)}  (${icuStringResource(R.string.byte_count_plural, safeSize)})", style = MaterialTheme.typography.bodyMedium)
         val r = sums
         when {
-            r == null -> Text(
-                if (e.size > 0) stringResource(R.string.quicklook_computing_hashes_pct, (done * 100 / e.size).coerceIn(0, 100).toInt())
-                else stringResource(R.string.quicklook_computing_hashes),
-                style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
-            )
+            r == null -> {
+                val pct = ((done.coerceAtLeast(0L).toDouble() / safeSize.coerceAtLeast(1L).toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                Text(
+                    if (safeSize > 0L) stringResource(R.string.quicklook_computing_hashes_pct, pct)
+                    else stringResource(R.string.quicklook_computing_hashes),
+                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
+                )
+            }
             r.isFailure -> Text(stringResource(R.string.quicklook_cant_read_file, r.exceptionOrNull()?.message.orEmpty()), style = MaterialTheme.typography.bodySmall, color = cs.error)
             else -> SelectionContainer {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {

@@ -148,8 +148,8 @@ import com.droid.wayfinder.data.MIN_COLUMN_WIDTH_DP
 import com.droid.wayfinder.data.MIN_NAME_COLUMN_WIDTH_DP
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.ViewMode
-import com.droid.wayfinder.data.formatSize
 import com.droid.wayfinder.data.headerLabel
+import com.droid.wayfinder.data.saturatingTotalBytes
 import android.view.PointerIcon as AndroidPointerIcon
 import java.io.File
 import kotlin.math.abs
@@ -1360,7 +1360,7 @@ private fun EntryRow(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEn
                         style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     SortKey.Size -> Text(
-                        if (e.isDir) "—" else formatSize(e.size, locale), cellMod,
+                        if (e.isDir) "—" else formatLocalizedSize(e.size), cellMod,
                         style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     SortKey.Tags -> Box(cellMod) { MarkBadges(s, e.path, showStar = false) }
@@ -1432,8 +1432,8 @@ private fun StatusBar(vm: BrowserViewModel, s: AppState) {
         append(itemCountLabel)
         if (sel.isNotEmpty()) {
             append("  •  $selectedCountLabel")
-            val bytes = sel.filter { !it.isDir }.sumOf { it.size }
-            if (sel.any { !it.isDir }) append(" (${formatSize(bytes, locale)})")
+            val bytes = sel.saturatingTotalBytes()
+            if (sel.any { !it.isDir }) append(" (${formatLocalizedSize(bytes)})")
         }
         if (tab.searching) append("  •  $searchingLabel")
     }
@@ -1790,7 +1790,7 @@ private fun MillerPreview(vm: BrowserViewModel, e: FileEntry) {
             EntryThumbnail(vm, e, sizePx = 560, iconSize = 64.dp, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
         }
         Text(e.name, Modifier.padding(top = 12.dp), style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
-        Text("${e.localizedTypeLabel()} • ${formatSize(e.size, locale)}", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text("${e.localizedTypeLabel()} • ${formatLocalizedSize(e.size)}", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
         Text(stringResource(R.string.file_modified_format, formatDate(e.modified, locale)), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
     }
 }

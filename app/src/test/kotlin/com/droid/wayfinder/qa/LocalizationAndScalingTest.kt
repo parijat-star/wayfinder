@@ -60,13 +60,38 @@ class LocalizationAndScalingTest {
     @After fun tearDown() { h?.close() }
 
     @Test fun formatSizeUsesLocaleDecimalAndGroupingSeparators() {
-        val onePointFiveMb = (1.5 * 1024 * 1024).toLong()
+        val onePointFiveMb = 1_500_000L
+        val sixPointFourEightGb = 6_480_000_000L
         assertEquals("512 B", formatSize(512L, Locale.US))
         assertEquals("512 o", formatSize(512L, Locale.FRANCE))
         assertEquals("1.5 MB", formatSize(onePointFiveMb, Locale.US))
         assertEquals("1,5 Mo", formatSize(onePointFiveMb, Locale.FRANCE))
         assertEquals("1,5 Mo", formatSize(onePointFiveMb, Locale.CANADA_FRENCH))
         assertEquals("1,5 MB", formatSize(onePointFiveMb, Locale.GERMANY))
+        assertEquals("6.48 GB", formatSize(sixPointFourEightGb, Locale.US))
+        assertEquals("6,48 Go", formatSize(sixPointFourEightGb, Locale.FRANCE))
+        assertEquals("6,48 GB", formatSize(sixPointFourEightGb, Locale.GERMANY))
+
+        // Verify Compose formatLocalizedSize honors LocalConfiguration per-app locale even when JVM Locale.getDefault() differs
+        val savedDefault = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.US)
+            val germanConfig = android.content.res.Configuration(
+                ApplicationProvider.getApplicationContext<Context>().resources.configuration,
+            ).apply {
+                setLocales(android.os.LocaleList(Locale.GERMANY))
+            }
+            var rendered = ""
+            rule.setContent {
+                CompositionLocalProvider(androidx.compose.ui.platform.LocalConfiguration provides germanConfig) {
+                    rendered = com.droid.wayfinder.ui.formatLocalizedSize(sixPointFourEightGb)
+                }
+            }
+            rule.waitForIdle()
+            assertEquals("6,48 GB", rendered)
+        } finally {
+            Locale.setDefault(savedDefault)
+        }
     }
 
     @Test fun icuPluralFormattingHandlesSingularAndPluralQuantities() {

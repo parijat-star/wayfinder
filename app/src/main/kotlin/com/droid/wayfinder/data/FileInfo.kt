@@ -75,7 +75,7 @@ object FileInfo {
 
     fun space(path: String): FsSpace? = runCatching {
         val st = android.system.Os.statvfs(path)
-        FsSpace(st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize)
+        FsSpace(saturatingMultiplyBytes(st.f_bavail, st.f_frsize), saturatingMultiplyBytes(st.f_blocks, st.f_frsize))
     }.getOrNull()
 
     /** Streams [input] once, computing SHA-256 and CRC32; [onProgress] receives bytes read so far. Cancellable. */

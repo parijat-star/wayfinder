@@ -155,7 +155,7 @@ class LocalizationSupportTest {
 
     @Test
     fun formatSizeUsesLocalizedUnitsPerLanguage() {
-        val twoKb = 2L * 1024L
+        val twoKb = 2_000L
         assertEquals("2 KB", formatSize(twoKb, Locale.US))
         assertEquals("2 ko", formatSize(twoKb, Locale.FRANCE))
         assertEquals("2 ko", formatSize(twoKb, Locale.CANADA_FRENCH))
@@ -213,11 +213,11 @@ class LocalizationSupportTest {
         assertTrue(naturalCompare("file०१", "file९", Locale.forLanguageTag("hi-IN")) < 0)
         assertTrue(naturalCompare("file१", "file2", Locale.forLanguageTag("hi-IN")) < 0)
 
-        // formatSize handles negative clamping and rounding boundaries cleanly
+        // formatSize handles negative clamping and SI rounding boundaries cleanly
         assertEquals("0 B", formatSize(-1L, Locale.US))
-        assertEquals("100 KB", formatSize(102_349L, Locale.US))
-        assertEquals("101 KB", formatSize(103_423L, Locale.US))
-        assertEquals("1 MB", formatSize(1_048_575L, Locale.US))
+        assertEquals("99.99 KB", formatSize(99_994L, Locale.US))
+        assertEquals("100 KB", formatSize(100_000L, Locale.US))
+        assertEquals("1 MB", formatSize(999_500L, Locale.US))
 
         // SortKey.Type respects localized type label provider
         val entries = listOf(

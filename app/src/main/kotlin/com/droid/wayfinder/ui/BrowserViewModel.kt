@@ -86,6 +86,7 @@ import com.droid.wayfinder.data.Trashed
 import com.droid.wayfinder.data.TrashManager
 import com.droid.wayfinder.data.ViewMode
 import com.droid.wayfinder.data.foldForSearch
+import com.droid.wayfinder.data.formatSize
 import com.droid.wayfinder.data.naturalCompare
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -795,7 +796,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val disallowPhysicalMedia = GooglebookEcosystem.isPhysicalMediaMountDisallowed(app)
         val primaryFree = runCatching {
             val stat = android.os.StatFs(primary)
-            str(com.droid.wayfinder.R.string.storage_free_format, com.droid.wayfinder.data.formatSize(stat.availableBytes, app.activeLocale()))
+            str(com.droid.wayfinder.R.string.storage_free_format, com.droid.wayfinder.data.formatSize(stat.availableBytes.coerceAtLeast(0L), app.activeLocale()))
         }.getOrNull()
         val vols = sm.storageVolumes
             .filter { it.state == Environment.MEDIA_MOUNTED && it.directory != null && (!disallowPhysicalMedia || it.isPrimary) }
@@ -4101,7 +4102,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     try {
                         val sums = withContext(Dispatchers.IO) {
                             FileInfo.checksums(repo.fs(single.path).openInput(single.path)) { done ->
-                                val progress = if (single.size > 0) str(com.droid.wayfinder.R.string.quicklook_computing_hashes_pct, (done * 100 / single.size).coerceIn(0, 100).toInt()) else str(com.droid.wayfinder.R.string.quicklook_computing_hashes)
+                                val pctVal = ((done.coerceAtLeast(0L).toDouble() / single.size.coerceAtLeast(1L).toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                                val progress = if (single.size > 0L) str(com.droid.wayfinder.R.string.quicklook_computing_hashes_pct, pctVal)
+                                else str(com.droid.wayfinder.R.string.quicklook_computing_hashes)
                                 patch { it.copy(hashProgress = progress) }
                             }
                         }

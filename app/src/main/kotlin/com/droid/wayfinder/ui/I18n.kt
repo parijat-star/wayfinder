@@ -25,6 +25,7 @@ import com.droid.wayfinder.data.SearchCategory
 import com.droid.wayfinder.data.SearchScope
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.ThemeMode
+import com.droid.wayfinder.data.formatSize
 import org.xmlpull.v1.XmlPullParser
 import java.util.Locale
 
@@ -75,6 +76,14 @@ fun icuStringResource(@StringRes id: Int, vararg args: Any): String {
     val locale = activeLocale()
     return formatIcu(stringResource(id), *args, locale = locale)
 }
+
+/**
+ * Formats [bytes] with [formatSize] using [activeLocale] so per-app Android 13+ language overrides
+ * stay consistent with [icuStringResource].
+ */
+@Composable
+@ReadOnlyComposable
+fun formatLocalizedSize(bytes: Long): String = formatSize(bytes, activeLocale())
 
 @StringRes
 fun SortKey.labelRes(): Int = when (this) {
@@ -344,3 +353,4 @@ fun com.droid.wayfinder.data.PickerRequest.localizedDescription(res: Resources):
             else -> m
         }
     }
+
