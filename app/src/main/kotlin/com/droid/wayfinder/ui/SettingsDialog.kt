@@ -954,6 +954,7 @@ private fun SystemAndAboutSettingsContent(vm: BrowserViewModel, s: AppState) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
+                                .focusRing(RoundedCornerShape(10.dp))
                                 .clip(RoundedCornerShape(10.dp))
                                 .selectable(
                                     selected = systemSelected,
@@ -981,6 +982,7 @@ private fun SystemAndAboutSettingsContent(vm: BrowserViewModel, s: AppState) {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
+                                    .focusRing(RoundedCornerShape(10.dp))
                                     .clip(RoundedCornerShape(10.dp))
                                     .selectable(
                                         selected = isSelected,
@@ -1005,7 +1007,10 @@ private fun SystemAndAboutSettingsContent(vm: BrowserViewModel, s: AppState) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showLanguagePicker = false }) {
+                TextButton(
+                    onClick = { showLanguagePicker = false },
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                ) {
                     Text(stringResource(R.string.action_close))
                 }
             },
