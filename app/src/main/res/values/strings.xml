@@ -823,9 +823,6 @@
     <string name="file_type_ext_format" description="File type label for an unrecognized extension. %1$s is the uppercase file extension (e.g. CSV, ISO). [CHAR_LIMIT=28]">%1$s file</string>
 
     <!-- MainActivity permission screen & defaults -->
-    <string name="perm_all_files_title" description="Headline on the full-screen storage permission gate requesting All files access. [CHAR_LIMIT=45]">Allow access to all files</string>
-    <string name="perm_all_files_body" description="Explanation paragraph on the storage permission gate clarifying why Wayfinder needs All files access and that files stay local unless copied to a network share. [CHAR_LIMIT=240]">Wayfinder needs “All files access” to browse, copy and organize folders on this device. Nothing leaves your device except files you explicitly copy to a network share.</string>
-    <string name="perm_open_settings" description="Primary button on the storage permission gate opening Android settings. [CHAR_LIMIT=30]">Open settings</string>
     <string name="untitled_file_default" description="Default suggested filename when another app launches Save As without a suggested title. [CHAR_LIMIT=24]">Untitled</string>
 
     <!-- Settings dialog & Language selector -->
@@ -884,8 +881,6 @@
     <string name="preview_total_size_label" description="Metadata row label in the Details preview pane showing combined size of multi-selected files. [CHAR_LIMIT=24]">Total size</string>
     <string name="preview_folders_label" description="Metadata row label in the Details preview pane showing count of selected folders. [CHAR_LIMIT=20]">Folders</string>
     <string name="preview_multiple_subtitle" description="Subtitle in the Details preview pane when multiple items are selected. [CHAR_LIMIT=24]">Multiple</string>
-    <string name="preview_mode_label" description="Metadata row label in the Details preview pane for POSIX file mode/permissions. [CHAR_LIMIT=20]">Mode</string>
-    <string name="preview_tags_label" description="Section heading in the Details preview pane above color tag toggles. [CHAR_LIMIT=20]">Tags</string>
     <string name="preview_section_heading" description="Section heading in the Details preview pane above an inline text snippet preview. [CHAR_LIMIT=24]">Preview</string>
     <string name="action_pin" description="Compact action button label in the Details preview pane to pin an item to the sidebar. [CHAR_LIMIT=18]">Pin</string>
     <string name="action_unpin" description="Compact action button label in the Details preview pane to unpin an item from the sidebar. [CHAR_LIMIT=18]">Unpin</string>
@@ -1197,8 +1192,6 @@
     <string name="import_error_nesting_too_deep" description="Error toast shown when a dropped folder hierarchy exceeds the maximum safe recursion depth. [CHAR_LIMIT=60]">Folder nesting too deep to import</string>
     <string name="import_error_too_many_items" description="Error toast shown when a dropped folder contains more items than the maximum safe import limit. [CHAR_LIMIT=55]">Too many items in dropped folder</string>
     <string name="import_error_cannot_read" description="Error toast shown when Android cannot open an input stream for a dropped external file. %1$s is the item display name. [CHAR_LIMIT=55]">Can\'t read %1$s</string>
-    <string name="toast_copied_single_here" description="Toast notification shown after importing a single dropped external item into the destination folder. %1$s is the imported item name. [CHAR_LIMIT=60]">Copied \"%1$s\" here</string>
-    <string name="toast_copied_many_here_plural" description="Toast notification shown after importing multiple dropped external items into the destination folder. {0} is the count of imported items (e.g. 3). [CHAR_LIMIT=50] applies across all plural branch variants.">{0, plural, =1 {Copied # item here} other {Copied # items here}}</string>
     <!-- Home-screen collection widgets -->
     <string name="widget_collection_label" description="Name of the configurable Wayfinder collection widget shown in the Android system widget picker. [CHAR_LIMIT=30]">Collection</string>
     <string name="widget_collection_description" description="Description of the Wayfinder collection widget in the Android system widget picker explaining that users choose Starred or a color tag. [CHAR_LIMIT=110]">Browse and open your Starred or color-tagged files right from your home screen.</string>

@@ -436,8 +436,6 @@ class LocalizationSupportTest {
         assertEquals("Accès rapide", frBe.getString(R.string.quick_access_section))
         assertEquals("Trackpad", frFr.getString(R.string.shortcuts_trackpad_heading))
         assertEquals("Pavé tactile", frCa.getString(R.string.shortcuts_trackpad_heading))
-        assertTrue(frFr.getString(R.string.default_handler_picker_note_body).contains("e-mail"))
-        assertTrue(frCa.getString(R.string.default_handler_picker_note_body).contains("courriel"))
         assertEquals("1 octet", frFr.icuString(R.string.byte_count_plural, 1L))
         assertEquals("0 octet", frFr.icuString(R.string.byte_count_plural, 0L))
         assertEquals("2 octets", frFr.icuString(R.string.byte_count_plural, 2L))

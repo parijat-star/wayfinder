@@ -30,9 +30,6 @@
     <string name="onedrive_tab_device_code">Iniciar sesión en teléfono / código</string>
     <string name="dropbox_add_account">Agregar cuenta de Dropbox</string>
     <string name="dropbox_beta_cap_note">Beta: El inicio de sesión compartido admite hasta 50 cuentas de prueba. Si Dropbox indica que se alcanzó el límite de usuarios, expande “Avanzado: Clave de app de Dropbox personalizada” abajo para conectarte con tu propia clave gratuita.</string>
-    <string name="default_handler_supported_title">Acciones que Wayfinder puede administrar</string>
-    <string name="default_handler_picker_note_body">Android reserva los cuadros predeterminados Abrir y Guardar como para la app Archivos del sistema, por lo que Wayfinder no puede reemplazar al selector predeterminado. Al adjuntar archivos en navegadores, correo y otras apps, puedes elegir desde Wayfinder mediante la entrada “Wayfinder” en la barra lateral izquierda del selector.</string>
-    <string name="default_handler_steps_body">1. Define valores predeterminados por acción y tipo de archivo: Android guarda las elecciones “Siempre” por separado para cada acción y formato. Toca “Probar aviso Abrir con” abajo para abrir el selector de “Ver descargas” (elige Wayfinder y toca “Siempre”); las carpetas y cada formato comprimido (.zip, .tar.gz, .tgz, .tar) preguntan la primera vez que abres uno desde otra app.\n\n2. Si la app Archivos del sistema abre una carpeta, descarga o archivo comprimido sin preguntar: ve a Configuración de Android → Apps → Ver todas las apps → Archivos → Abrir de forma predeterminada → Borrar preferencias predeterminadas.\n\n3. Cambia o restablece cuando quieras: puedes cambiar o quitar los valores predeterminados de Wayfinder en cualquier momento en Configuración de Android → Apps → Wayfinder → Abrir de forma predeterminada → Borrar preferencias predeterminadas (o reabrir esta guía desde ⋮ Más → Gestor de archivos predeterminado…).</string>
     <string name="default_handler_app_settings">Configuración predeterminada</string>
     <string name="action_settings">Configuración…</string>
     <string name="settings_title">Configuración</string>
@@ -54,7 +51,6 @@
     <string name="apk_install_restricted_by_admin">Tu administrador restringió la instalación de apps de fuentes desconocidas</string>
     <string name="file_kind_video">Video</string>
     <string name="file_kind_apk">App de Android</string>
-    <string name="perm_open_settings">Abrir configuración</string>
     <string name="settings_phone_title">Teléfono</string>
     <string name="settings_phone_default_subtitle">Integración con teléfono por Cross-Device y USB MTP</string>
     <string name="settings_zoom_subtitle" formatted="false">Ajusta texto, íconos y filas en el explorador (70%–160%).</string>

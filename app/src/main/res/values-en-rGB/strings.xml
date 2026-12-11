@@ -20,7 +20,6 @@
     <string name="dropbox_auth_code_label">Authorisation Code</string>
     <string name="action_customize_sidebar">Customise sidebar…</string>
     <string name="apk_install_restore_from_trash">Restore this APK from the bin before installing</string>
-    <string name="perm_all_files_body">Wayfinder needs “All files access” to browse, copy and organise folders on this device. Nothing leaves your device except files you explicitly copy to a network share.</string>
     <string name="settings_open_source_licenses">Open-source licences</string>
     <string name="settings_hide_open_source_licenses">Hide open-source licences</string>
     <string name="empty_tag_body">Right-click items and choose Colour tags to organise files.</string>

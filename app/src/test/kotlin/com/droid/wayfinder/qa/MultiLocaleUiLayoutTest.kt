@@ -58,13 +58,13 @@ class MultiLocaleUiLayoutTest {
         }
         rule.waitForIdle()
 
-        val openBounds = rule.onNodeWithText("Ouvrir").fetchSemanticsNode().boundsInRoot
-        val shareBounds = rule.onNodeWithText("Partager").fetchSemanticsNode().boundsInRoot
-        val renameBounds = rule.onNodeWithText("Renommer").fetchSemanticsNode().boundsInRoot
+        val openBounds = rule.onNodeWithContentDescription("Ouvrir").fetchSemanticsNode().boundsInRoot
+        val renameBounds = rule.onNodeWithContentDescription("Renommer").fetchSemanticsNode().boundsInRoot
+        val propsBounds = rule.onNodeWithContentDescription("Propriétés").fetchSemanticsNode().boundsInRoot
 
-        assertEquals(openBounds.top, shareBounds.top, 2f)
         assertEquals(openBounds.top, renameBounds.top, 2f)
-        assertEquals(openBounds.height, renameBounds.height, 2f)
+        assertEquals(openBounds.top, propsBounds.top, 2f)
+        assertEquals(openBounds.height, propsBounds.height, 2f)
     }
 
     @Test
@@ -143,13 +143,13 @@ class MultiLocaleUiLayoutTest {
         }
         rule.waitForIdle()
 
-        val openBounds = rule.onNodeWithText("Öffnen").fetchSemanticsNode().boundsInRoot
-        val shareBounds = rule.onNodeWithText("Teilen").fetchSemanticsNode().boundsInRoot
-        val renameBounds = rule.onNodeWithText("Umbenennen").fetchSemanticsNode().boundsInRoot
+        val openBounds = rule.onNodeWithContentDescription("Öffnen").fetchSemanticsNode().boundsInRoot
+        val renameBounds = rule.onNodeWithContentDescription("Umbenennen").fetchSemanticsNode().boundsInRoot
+        val propsBounds = rule.onNodeWithContentDescription("Eigenschaften").fetchSemanticsNode().boundsInRoot
 
-        assertEquals(openBounds.top, shareBounds.top, 2f)
         assertEquals(openBounds.top, renameBounds.top, 2f)
-        assertEquals(openBounds.height, renameBounds.height, 2f)
+        assertEquals(openBounds.top, propsBounds.top, 2f)
+        assertEquals(openBounds.height, propsBounds.height, 2f)
     }
 
     @Test
@@ -168,13 +168,13 @@ class MultiLocaleUiLayoutTest {
         }
         rule.waitForIdle()
 
-        val openBounds = rule.onNodeWithText("開く").fetchSemanticsNode().boundsInRoot
-        val shareBounds = rule.onNodeWithText("共有").fetchSemanticsNode().boundsInRoot
-        val renameBounds = rule.onNodeWithText("名前変更").fetchSemanticsNode().boundsInRoot
+        val openBounds = rule.onNodeWithContentDescription("開く").fetchSemanticsNode().boundsInRoot
+        val renameBounds = rule.onNodeWithContentDescription("名前変更").fetchSemanticsNode().boundsInRoot
+        val propsBounds = rule.onNodeWithContentDescription("プロパティ").fetchSemanticsNode().boundsInRoot
 
-        assertEquals(openBounds.top, shareBounds.top, 2f)
         assertEquals(openBounds.top, renameBounds.top, 2f)
-        assertEquals(openBounds.height, renameBounds.height, 2f)
+        assertEquals(openBounds.top, propsBounds.top, 2f)
+        assertEquals(openBounds.height, propsBounds.height, 2f)
     }
 
     @Test
