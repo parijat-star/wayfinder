@@ -40,8 +40,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -98,6 +102,8 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
 import com.droid.wayfinder.data.ApkFormatters
 import com.droid.wayfinder.data.ApkInfo
@@ -278,9 +284,9 @@ private fun CompressDialog(
             DialogSecureFlag(enabled = password.isNotEmpty() || showPassword)
             LaunchedEffect(Unit) { fr.requestFocus() }
             val compressScroll = rememberScrollState()
-            Box(Modifier.fillMaxWidth()) {
+            Box(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
             Column(
-                Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(compressScroll),
+                Modifier.fillMaxWidth().verticalScroll(compressScroll),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 OutlinedTextField(
@@ -451,7 +457,7 @@ private fun CompressDialog(
                     }
                 }
             }
-            VerticalScrollbar(compressScroll, Modifier.align(Alignment.CenterEnd), tag = "compressDialog")
+            VerticalScrollbar(compressScroll, Modifier.align(Alignment.TopEnd), tag = "compressDialog")
             }
         },
         confirmButton = {
@@ -611,25 +617,65 @@ private fun DialogSecureFlag(enabled: Boolean) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () -> Unit, onCopy: (text: String, what: String) -> Unit) {
     val e = d.entries
     val locale = activeLocale()
-    AlertDialog(
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+    BasicAlertDialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
-        title = { Text(if (e.size == 1) e[0].name else icuStringResource(R.string.item_count_plural, e.size)) },
-        text = {
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
+    ) {
+        Surface(
+            shape = AlertDialogDefaults.shape,
+            color = AlertDialogDefaults.containerColor,
+            tonalElevation = AlertDialogDefaults.TonalElevation,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             val fontScale = LocalDensity.current.fontScale
             val propScroll = rememberScrollState()
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val stacked = shouldStackPropertiesRows(maxWidth.value, fontScale)
-                CompositionLocalProvider(LocalPropertiesStacked provides stacked) {
-                    Column(
-                        Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(propScroll),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 6.dp),
+            ) {
+                Text(
+                    text = if (e.size == 1) e[0].name else icuStringResource(R.string.item_count_plural, e.size),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = AlertDialogDefaults.titleContentColor,
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+                CompositionLocalProvider(LocalContentColor provides AlertDialogDefaults.textContentColor) {
+                    BoxWithConstraints(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth()
+                            .heightIn(max = 560.dp)
+                            .drawWithContent {
+                                drawContent()
+                                val strokePx = 1.dp.toPx()
+                                if (propScroll.canScrollBackward) {
+                                    drawLine(
+                                        color = dividerColor,
+                                        start = Offset(0f, strokePx / 2f),
+                                        end = Offset(size.width, strokePx / 2f),
+                                        strokeWidth = strokePx,
+                                    )
+                                }
+                                if (propScroll.canScrollForward) {
+                                    val y = size.height - strokePx / 2f
+                                    drawLine(
+                                        color = dividerColor,
+                                        start = Offset(0f, y),
+                                        end = Offset(size.width, y),
+                                        strokeWidth = strokePx,
+                                    )
+                                }
+                            },
                     ) {
+<<<<<<< HEAD
                         if (e.size == 1) {
                             Row2(stringResource(R.string.properties_name_label), e[0].name)
                             Row2(stringResource(R.string.properties_kind_label), e[0].localizedTypeLabel())
@@ -675,15 +721,77 @@ private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () ->
                             d.checksums?.let { c ->
                                 Row2("SHA-256", c.sha256, mono = true) { onCopy(c.sha256, "SHA-256") }
                                 Row2("CRC32", c.crc32, mono = true) { onCopy(c.crc32, "CRC32") }
+=======
+                        val stacked = shouldStackPropertiesRows(maxWidth.value, fontScale)
+                        CompositionLocalProvider(LocalPropertiesStacked provides stacked) {
+                            Column(
+                                Modifier.fillMaxWidth().verticalScroll(propScroll).padding(bottom = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (e.size == 1) {
+                                    Row2(stringResource(R.string.properties_name_label), e[0].name)
+                                    Row2(stringResource(R.string.properties_kind_label), e[0].typeLabel)
+                                    Row2(stringResource(R.string.properties_modified_label), formatDateFull(e[0].modified))
+                                }
+                                Row2(stringResource(R.string.properties_size_label), d.bytes?.let { "${formatSize(it)} (${icuStringResource(R.string.byte_count_plural, it)})" } ?: stringResource(R.string.properties_calculating))
+                                d.items?.let { if (e.size > 1 || e[0].isDir) Row2(stringResource(R.string.properties_files_label), formatLocalizedNumber(it.toLong())) }
+                                if (e.size > 1) Row2(
+                                    stringResource(R.string.properties_contains_label),
+                                    stringResource(
+                                        R.string.properties_contains_format,
+                                        icuStringResource(R.string.folder_count_plural, e.count { it.isDir }),
+                                        icuStringResource(R.string.file_count_plural, e.count { !it.isDir }),
+                                    ),
+                                )
+                                d.space?.let { sp ->
+                                    Row2(stringResource(R.string.properties_volume_label), stringResource(R.string.properties_volume_free_of_total, formatSize(sp.free), formatSize(sp.total)))
+                                }
+                                if (e.size == 1) {
+                                    val shownPath = if (FsPath.isDoc(e[0].path) || FsPath.isPhone(e[0].path)) s.displayPath(e[0].path, "/") else e[0].path
+                                    val pathLabel = stringResource(R.string.properties_path_label)
+                                    Row2(pathLabel, shownPath, mono = true) { onCopy(shownPath, pathLabel) }
+                                }
+                                d.posix?.let { p ->
+                                    PropertiesSectionHeader(stringResource(R.string.properties_posix_section))
+                                    Row2(stringResource(R.string.properties_permissions_label), "${FileInfo.posixString(p.mode)}  (${FileInfo.octal(p.mode)})", mono = true)
+                                    Row2(stringResource(R.string.properties_inode_label), p.inode.toString(), mono = true)
+                                    Row2(stringResource(R.string.properties_links_label), p.links.toString(), mono = true)
+                                    Row2(stringResource(R.string.properties_owner_label), "uid ${p.uid}  •  gid ${p.gid}", mono = true)
+                                }
+                                if (d.mediaLoading || d.mediaInfo != null || d.mediaError != null) {
+                                    MediaPropertiesSection(d.mediaInfo, d.mediaLoading, d.mediaError, onCopy)
+                                }
+                                if (d.imageLoading || d.imageInfo != null || d.imageError != null) {
+                                    ImagePropertiesSection(d.imageInfo, d.imageLoading, d.imageError, onCopy)
+                                }
+                                if (d.apkLoading || d.apkInfo != null || d.apkError != null) {
+                                    ApkPropertiesSection(d.apkInfo, d.apkLoading, d.apkError, onCopy)
+                                }
+                                if (d.checksums != null || d.hashProgress != null) {
+                                    PropertiesSectionHeader(stringResource(R.string.properties_checksums_section))
+                                    d.hashProgress?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                    d.checksums?.let { c ->
+                                        Row2("SHA-256", c.sha256, mono = true) { onCopy(c.sha256, "SHA-256") }
+                                        Row2("CRC32", c.crc32, mono = true) { onCopy(c.crc32, "CRC32") }
+                                    }
+                                }
+>>>>>>> pr-100
                             }
+                            VerticalScrollbar(propScroll, Modifier.align(Alignment.TopEnd), tag = "propertiesDialog")
                         }
                     }
-                    VerticalScrollbar(propScroll, Modifier.align(Alignment.CenterEnd), tag = "propertiesDialog")
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.action_close))
+                    }
                 }
             }
-        },
-        confirmButton = { TextButton(onDismiss) { Text(stringResource(R.string.action_close)) } },
-    )
+        }
+    }
 }
 
 @Composable
