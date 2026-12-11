@@ -310,7 +310,7 @@ fun paletteCommands(
         s.workProfiles.forEach { wp ->
             add(c(wp.label, vm.str(R.string.palette_work_profile_desc, wp.label), null, Icons.Outlined.Folder) { vm.openWorkProfile(wp) })
         }
-        add(c(vm.str(R.string.palette_toggle_star), vm.str(R.string.palette_toggle_star_desc), null, Icons.Outlined.StarOutline) { vm.toggleStar() })
+        add(c(vm.str(R.string.palette_toggle_star), vm.str(R.string.palette_toggle_star_desc), "Ctrl+S", Icons.Outlined.StarOutline) { vm.toggleStar() })
         if (vis.colorTags) {
             ColorTag.entries.forEach { t ->
                 val tl = vm.str(t.labelRes())

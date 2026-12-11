@@ -837,6 +837,7 @@ fun AppRoot(vm: BrowserViewModel) {
                     if (targets.isNotEmpty()) vm.togglePins(targets) else vm.togglePin(tab.path)
                     return true
                 }
+                k == Key.S && !shift -> { vm.toggleStar(); return true }
                 k == Key.D && !shift -> { vm.duplicate(); return true }
                 k == Key.N && shift -> { vm.requestNewItem(true); return true }
                 k == Key.M && shift -> { vm.requestNewItem(false); return true }

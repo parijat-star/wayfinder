@@ -1169,6 +1169,7 @@ private fun shortcutGroups(): List<Pair<String, List<Pair<String, String>>>> {
             stringResource(R.string.shortcut_copy_path) to "Ctrl+Shift+C",
             stringResource(R.string.shortcut_row_delete_perm) to "Del / Shift+Del",
             stringResource(R.string.shortcut_row_new_folder_file) to "Ctrl+Shift+N / Ctrl+Shift+M",
+            stringResource(R.string.shortcut_row_starred) to "Ctrl+S",
             stringResource(R.string.shortcut_properties) to "Ctrl+I / Alt+Enter",
         ),
         stringResource(R.string.shortcut_group_view) to listOf(

@@ -143,6 +143,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         internal const val REMOTE_THUMB_MAX_IMAGE_BYTES = 40L * 1024 * 1024
         internal const val REMOTE_THUMB_VIDEO_PREFIX_BYTES = 16L * 1024 * 1024
         internal const val EPHEMERAL_TOAST_DURATION_MS = 1_500L
+        internal const val PREVIEW_ARCHIVE_DEBOUNCE_MS = 200L
+        private const val PREVIEW_META_CACHE_MAX = 64
         private val ADDRESS_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
     }
 
@@ -221,6 +223,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private var mediaJob: Job? = null
     private var imageJob: Job? = null
     private var apkJob: Job? = null
+    private val previewMetaCache = LinkedHashMap<String, com.droid.wayfinder.data.PreviewMetadata?>(PREVIEW_META_CACHE_MAX, 0.75f, true)
     private var zipVerifyJob: Job? = null
     private var pendingZipAction: (() -> Unit)? = null
     private var pendingZipCancel: (() -> Unit)? = null
@@ -3109,13 +3112,26 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     // ---------------------------------------------------------------- stars & color tags
 
-    private fun markTargets(): List<String> = selectionPaths().filter { !FsPath.isVirtual(it) && !trash.isInTrash(it) }.ifEmpty {
-        listOf(tab.path).filter { !FsPath.isVirtual(it) && !trash.isInTrash(it) }
+    private fun isMarkablePath(p: String): Boolean {
+        if (FsPath.isVirtual(p) || trash.isInTrash(p)) return false
+        if (FsPath.isSmb(p) && FsPath.parseSmb(p).share == null) return false
+        return true
+    }
+
+    private fun markTargets(): List<String> {
+        val selectedEntries = tab.selectedEntries(hidden)
+        if (selectedEntries.isNotEmpty()) {
+            return selectedEntries
+                .filter { !it.isServer && !it.isShare && isMarkablePath(it.path) }
+                .map { it.path }
+        }
+        return listOf(tab.path).filter { isMarkablePath(it) }
     }
 
     /** Stars (or unstars, if all are starred) the selection — the current folder when nothing is selected. */
     fun toggleStar(paths: List<String> = markTargets()) {
-        val valid = paths.filter { !FsPath.isVirtual(it) && !trash.isInTrash(it) }
+        val nonMarkableSelected = tab.selectedEntries(hidden).filter { it.isServer || it.isShare }.mapTo(HashSet()) { it.path }
+        val valid = paths.filter { it !in nonMarkableSelected && isMarkablePath(it) }
         if (valid.isEmpty()) return
         val starring = !valid.all { _state.value.marks.isStarred(it) }
         SharedUi.updateMarks { it.toggleStar(valid) }
@@ -3123,7 +3139,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
 
     fun toggleTag(tag: ColorTag, paths: List<String> = markTargets()) {
-        val valid = paths.filter { !FsPath.isVirtual(it) && !trash.isInTrash(it) }
+        val nonMarkableSelected = tab.selectedEntries(hidden).filter { it.isServer || it.isShare }.mapTo(HashSet()) { it.path }
+        val valid = paths.filter { it !in nonMarkableSelected && isMarkablePath(it) }
         if (valid.isNotEmpty()) SharedUi.updateMarks { it.toggleTag(valid, tag) }
     }
 
@@ -4137,7 +4154,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                             try {
                                 val (info, err) = withContext(Dispatchers.IO) {
                                     if (FsPath.isLocalFile(single.path)) {
-                                        if (isUnsafeToExpose(single.path)) {
+                                        if (!isSafeLocalRegularFile(single)) {
                                             null to str(com.droid.wayfinder.R.string.properties_apk_unavailable)
                                         } else {
                                             val parsed = com.droid.wayfinder.data.ApkInspector.inspectFile(app, File(single.path))
@@ -4168,14 +4185,26 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 hashJob = viewModelScope.launch {
                     try {
                         val sums = withContext(Dispatchers.IO) {
-                            FileInfo.checksums(repo.fs(single.path).openInput(single.path)) { done ->
-                                val pctVal = ((done.coerceAtLeast(0L).toDouble() / single.size.coerceAtLeast(1L).toDouble()) * 100.0).toInt().coerceIn(0, 100)
-                                val progress = if (single.size > 0L) str(com.droid.wayfinder.R.string.quicklook_computing_hashes_pct, pctVal)
-                                else str(com.droid.wayfinder.R.string.quicklook_computing_hashes)
-                                patch { it.copy(hashProgress = progress) }
+                            val unsafeLocalOrArchive = single.isLink ||
+                                (single.mode != 0 && FileInfo.typeChar(single.mode) != '-') ||
+                                (FsPath.isLocalFile(single.path) && !isSafeLocalRegularFile(single)) ||
+                                (FsPath.isZip(single.path) && !isSafeLocalArchiveEntry(single))
+                            if (unsafeLocalOrArchive) {
+                                null
+                            } else {
+                                FileInfo.checksums(repo.fs(single.path).openInput(single.path)) { done ->
+                                    val pctVal = ((done.coerceAtLeast(0L).toDouble() / single.size.coerceAtLeast(1L).toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                                    val progress = if (single.size > 0L) str(com.droid.wayfinder.R.string.quicklook_computing_hashes_pct, pctVal)
+                                    else str(com.droid.wayfinder.R.string.quicklook_computing_hashes)
+                                    patch { it.copy(hashProgress = progress) }
+                                }
                             }
                         }
-                        patch { it.copy(checksums = sums, hashProgress = null) }
+                        if (sums != null) {
+                            patch { it.copy(checksums = sums, hashProgress = null) }
+                        } else {
+                            patch { it.copy(checksums = null, hashProgress = "Unavailable for symbolic links or restricted files") }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -4192,10 +4221,83 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     fun copyValue(text: String, what: String) = emit(UiEvent.CopyText(text, what))
 
+    /**
+     * Loads compact preview-pane metadata off the main thread with an in-memory LRU cache:
+     * - Images: dimensions + optional EXIF GPS location
+     * - Videos: duration + resolution
+     * - Audio: duration
+     *
+     * Network/cloud shares (SMB, WebDAV, FTP, OneDrive, Dropbox, remote SAF, Cross-Device Phone)
+     * are intentionally skipped during passive Details-pane selection changes so arrow-keying
+     * never triggers multi-megabyte prefix downloads; full remote inspection runs on explicit
+     * Properties (`Ctrl+I`). Safe local archive entries are debounced before opening streams.
+     */
+    internal suspend fun inspectPreviewMetadata(entry: FileEntry): com.droid.wayfinder.data.PreviewMetadata? {
+        if (entry.isDir || entry.isServer || entry.isShare || entry.isLink) return null
+        if (entry.mode != 0 && FileInfo.typeChar(entry.mode) != '-') return null
+        val isMedia = entry.kind == FileKind.Video || entry.kind == FileKind.Audio
+        val isImage = !isMedia && com.droid.wayfinder.data.ImageInspector.isInspectableImage(entry)
+        if (!isMedia && !isImage) return null
+
+        val isLocal = FsPath.isLocalFile(entry.path)
+        val isArchive = !isLocal && FsPath.isZip(entry.path)
+        val isDocOrSaf = !isLocal && !isArchive && (FsPath.isSaf(entry.path) || FsPath.isDoc(entry.path))
+        if (!isLocal && !isArchive && !isDocOrSaf) return null
+
+        val key = "${entry.path}|${entry.size}|${entry.modified}|${entry.isLink}|${entry.mode}"
+        synchronized(previewMetaCache) {
+            if (previewMetaCache.containsKey(key)) return previewMetaCache[key]
+        }
+
+        if (isArchive) {
+            kotlinx.coroutines.delay(PREVIEW_ARCHIVE_DEBOUNCE_MS)
+        }
+
+        return withContext(Dispatchers.IO) {
+            val allowed = when {
+                isLocal -> isSafeLocalRegularFile(entry)
+                isArchive -> isSafeLocalArchiveEntry(entry)
+                isDocOrSaf -> isLocalDocumentEntry(entry)
+                else -> false
+            }
+            if (!allowed) {
+                synchronized(previewMetaCache) { putPreviewMetaCache(key, null) }
+                return@withContext null
+            }
+            try {
+                val meta = when {
+                    isMedia -> com.droid.wayfinder.data.PreviewMetadata.fromMediaInfo(inspectMediaEntry(entry), entry.kind)
+                    isImage -> com.droid.wayfinder.data.PreviewMetadata.fromImageInfo(inspectImageEntry(entry))
+                    else -> null
+                }
+                synchronized(previewMetaCache) { putPreviewMetaCache(key, meta) }
+                meta
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    private fun putPreviewMetaCache(key: String, value: com.droid.wayfinder.data.PreviewMetadata?) {
+        previewMetaCache[key] = value
+        while (previewMetaCache.size > PREVIEW_META_CACHE_MAX) {
+            val eldest = previewMetaCache.entries.iterator().next().key
+            previewMetaCache.remove(eldest)
+        }
+    }
+
     private suspend fun inspectMediaEntry(entry: FileEntry): com.droid.wayfinder.data.MediaInfo? {
+        if (entry.isDir || entry.isServer || entry.isShare || entry.isLink) return null
+        if (entry.mode != 0 && FileInfo.typeChar(entry.mode) != '-') return null
+        if (FsPath.isZip(entry.path) && !isSafeLocalArchiveEntry(entry)) return null
         val ext = entry.extension.takeIf { it.isNotBlank() }
         val directUri = when {
-            FsPath.isLocalFile(entry.path) -> Uri.fromFile(File(entry.path))
+            FsPath.isLocalFile(entry.path) -> {
+                if (!isSafeLocalRegularFile(entry)) return null
+                Uri.fromFile(File(entry.path))
+            }
             FsPath.isSaf(entry.path) -> saf.documentUriOf(entry.path)
                 ?.takeIf { com.droid.wayfinder.data.MediaInspector.isLocalSeekableContentUri(it) }
             FsPath.isDoc(entry.path) -> com.droid.wayfinder.data.SystemDocumentsBridge.toDocumentsContractUri(entry.path, tree = false)
@@ -4215,9 +4317,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
 
     private suspend fun inspectImageEntry(entry: FileEntry): com.droid.wayfinder.data.ImageInfo? {
+        if (entry.isDir || entry.isServer || entry.isShare || entry.isLink) return null
+        if (entry.mode != 0 && FileInfo.typeChar(entry.mode) != '-') return null
         if (FsPath.isLocalFile(entry.path)) {
+            if (!isSafeLocalRegularFile(entry)) return null
             return com.droid.wayfinder.data.ImageInspector.inspectFile(File(entry.path))
         }
+        if (FsPath.isZip(entry.path) && !isSafeLocalArchiveEntry(entry)) return null
         val contentUri = when {
             FsPath.isSaf(entry.path) -> saf.documentUriOf(entry.path)
             FsPath.isDoc(entry.path) -> com.droid.wayfinder.data.SystemDocumentsBridge.toDocumentsContractUri(entry.path, tree = false)
@@ -4244,7 +4350,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private suspend fun inspectApkEntry(entry: FileEntry): com.droid.wayfinder.data.ApkInfo? {
         if (entry.isLink) return null
         if (FsPath.isLocalFile(entry.path)) {
-            if (isUnsafeToExpose(entry.path)) return null
+            if (!isSafeLocalRegularFile(entry)) return null
             return com.droid.wayfinder.data.ApkInspector.inspectFile(app, File(entry.path))
         }
         if (isLocalDocumentEntry(entry)) {
@@ -6124,8 +6230,38 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     internal fun isSafeLocalRegularFile(entry: FileEntry): Boolean {
         if (entry.isDir || entry.isLink || !FsPath.isLocalFile(entry.path)) return false
         if (entry.mode != 0 && FileInfo.typeChar(entry.mode) != '-') return false
-        if (!FileInfo.isRegularFileNoFollow(entry.path)) return false
-        return !isUnsafeToExpose(entry.path)
+        val overrideFs = FileRepository.localTestOverride
+        if (overrideFs != null) {
+            val st = runCatching { overrideFs.stat(entry.path) }.getOrNull() ?: return false
+            if (st.isDir || st.isLink) return false
+        } else if (!FileInfo.isRegularFileNoFollow(entry.path)) {
+            return false
+        }
+        if (isUnsafeToExpose(entry.path)) return false
+        return !isUnsafeLocalLoadTarget(entry.path, allKnownRootPaths())
+    }
+
+    /**
+     * Verifies off-main-thread that [entry] is a safe non-symlink entry inside a real, non-symlink
+     * local archive (`a.zip!/photo.jpg`) outside Wayfinder's private app storage (except staged
+     * `view-archive` copies opened via `ACTION_VIEW`).
+     */
+    internal fun isSafeLocalArchiveEntry(entry: FileEntry): Boolean {
+        if (entry.isDir || entry.isServer || entry.isShare || entry.isLink) return false
+        if (entry.mode != 0 && FileInfo.typeChar(entry.mode) != '-') return false
+        val zipParts = FsPath.zipSplit(entry.path) ?: return false
+        if (zipParts.second.isEmpty()) return false
+        val archivePath = FsPath.normalize(zipParts.first)
+        if (!FsPath.isLocalFile(archivePath)) return false
+        val overrideFs = FileRepository.localTestOverride
+        if (overrideFs != null) {
+            val st = runCatching { overrideFs.stat(archivePath) }.getOrNull() ?: return false
+            if (st.isDir || st.isLink) return false
+        } else if (!FileInfo.isRegularFileNoFollow(archivePath)) {
+            return false
+        }
+        if (!isStagedViewArchiveZip(entry.path) && isUnsafeToExpose(archivePath)) return false
+        return !isUnsafeLocalLoadTarget(entry.path, allKnownRootPaths())
     }
 
     /**
