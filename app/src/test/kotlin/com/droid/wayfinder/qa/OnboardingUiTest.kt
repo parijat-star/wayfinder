@@ -193,7 +193,7 @@ class OnboardingUiTest {
             val gdriveBounds = rule.onNodeWithText("Google Drive").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             val onedriveBounds = rule.onNodeWithText("OneDrive").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             val dropboxBounds = rule.onNodeWithText("Dropbox").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            val connectServerBounds = rule.onNodeWithText("Connect to Server…").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val connectServerBounds = rule.onNodeWithText("Connect to server…").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
             val cardBounds = rule.onNodeWithTag(ONBOARDING_SPOTLIGHT_CARD_TAG).fetchSemanticsNode().boundsInRoot
             assertTrue("Google Drive sits above OneDrive", gdriveBounds.top < onedriveBounds.top)
             assertTrue("OneDrive sits above Dropbox", onedriveBounds.top < dropboxBounds.top)
