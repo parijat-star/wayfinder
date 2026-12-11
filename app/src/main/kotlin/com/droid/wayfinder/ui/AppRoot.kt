@@ -377,15 +377,18 @@ fun AppRoot(vm: BrowserViewModel) {
     }
 
     // "Mount Cloud / SAF…": the system document-tree picker; access is persisted by the view model.
-    val treeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let(vm::mountSaf) }
+    val treeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) vm.mountSaf(uri) else vm.onMountSafCancelled()
+    }
     val systemTreeLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
-        if (res.resultCode == Activity.RESULT_OK) {
-            res.data?.data?.let(vm::mountSaf)
-        }
+        val uri = if (res.resultCode == Activity.RESULT_OK) res.data?.data else null
+        if (uri != null) vm.mountSaf(uri) else vm.onMountSafCancelled()
     }
     val accountLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
             vm.onGoogleAccountPicked(res.data?.getStringExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME))
+        } else {
+            vm.onGoogleAccountPickCancelled()
         }
     }
     val phoneImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -475,13 +478,13 @@ fun AppRoot(vm: BrowserViewModel) {
                 } catch (_: ActivityNotFoundException) {
                     toasts.show(currentResources.getString(R.string.toast_no_document_provider))
                 }
-                UiEvent.PickGoogleAccount -> try {
-                    @Suppress("DEPRECATION")
+                is UiEvent.PickGoogleAccount -> try {
                     val intent = android.accounts.AccountManager.newChooseAccountIntent(
-                        null, null, arrayOf("com.google"), null, null, null, null,
+                        null, null, arrayOf("com.google"), e.promptText, null, null, null,
                     )
                     accountLauncher.launch(intent)
                 } catch (_: ActivityNotFoundException) {
+                    vm.onGoogleAccountPickCancelled()
                     vm.requestMountSaf()
                 }
                 is UiEvent.ImportPhoneDocuments -> try {

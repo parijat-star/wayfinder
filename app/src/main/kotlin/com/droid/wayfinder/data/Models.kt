@@ -104,7 +104,10 @@ data class DriveAccount(
     val title: String = "Drive",
     val mountPath: String? = null,
     val isMounted: Boolean = mountPath != null,
-)
+    val unlinkedSqlId: String? = null,
+) {
+    val isAccountLinked: Boolean get() = unlinkedSqlId == null && email.contains('@')
+}
 
 enum class PhoneTransport {
     QUICK_ACCESS,

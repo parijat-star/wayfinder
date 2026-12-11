@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.style.TextAlign
@@ -62,6 +63,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -151,7 +153,14 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
             askDomain = !d.host.contains("://"),
         ) { _, u, p, dom, r -> vm.submitAuth(d.host, u, p, dom, r) }
         Dialog.Shortcuts -> ShortcutsDialog(vm::dismissDialog)
-        is Dialog.SafMountTip -> SafMountTipDialog(accountEmail = d.accountEmail, onDismiss = vm::dismissDialog, onProceed = { vm.confirmSafMountTip(it, d.accountEmail) })
+        is Dialog.SafMountTip -> SafMountTipDialog(
+            accountEmail = d.accountEmail,
+            availableAccounts = s.driveAccounts.filter { it.isAccountLinked }.map { it.email }.distinctBy { it.lowercase() },
+            onSelectAccount = vm::selectSafMountTipAccount,
+            onAddGoogleAccount = { vm.requestAddGoogleAccount(reopenMountTip = true) },
+            onDismiss = vm::dismissDialog,
+            onProceed = { vm.confirmSafMountTip(it, d.accountEmail) },
+        )
         is Dialog.BatchRename -> BatchRenameDialog(d, vm::dismissDialog) { plan -> vm.batchRename(d.dir, plan) }
         Dialog.About -> AboutDialog(vm::dismissDialog)
         Dialog.DefaultHandler -> DefaultHandlerDialog(vm::dismissDialog)
@@ -1331,11 +1340,22 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SafMountTipDialog(accountEmail: String? = null, onDismiss: () -> Unit, onProceed: (dontShowAgain: Boolean) -> Unit) {
+private fun SafMountTipDialog(
+    accountEmail: String? = null,
+    availableAccounts: List<String> = emptyList(),
+    onSelectAccount: (String) -> Unit = {},
+    onAddGoogleAccount: () -> Unit = {},
+    onDismiss: () -> Unit,
+    onProceed: (dontShowAgain: Boolean) -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
-    var dontShowAgain by remember { mutableStateOf(false) }
+    var dontShowAgain by rememberSaveable { mutableStateOf(false) }
     val isDrive = accountEmail != null
+    val selectableAccounts = remember(accountEmail, availableAccounts) {
+        if (accountEmail == null) emptyList() else (listOf(accountEmail) + availableAccounts).distinctBy { it.lowercase() }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1348,6 +1368,33 @@ private fun SafMountTipDialog(accountEmail: String? = null, onDismiss: () -> Uni
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (isDrive) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            stringResource(R.string.saf_tip_drive_account_label),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = cs.onSurface,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            selectableAccounts.forEach { email ->
+                                FilterChip(
+                                    selected = email.equals(accountEmail, ignoreCase = true),
+                                    onClick = { if (!email.equals(accountEmail, ignoreCase = true)) onSelectAccount(email) },
+                                    label = { Text(email, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onAddGoogleAccount,
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                            ) {
+                                Text(stringResource(R.string.saf_tip_drive_switch_account))
+                            }
+                        }
+                    }
+                }
                 Text(
                     if (isDrive) {
                         stringResource(R.string.saf_tip_drive_intro, accountEmail.orEmpty())
@@ -1449,6 +1496,11 @@ private fun AboutDialog(onDismiss: () -> Unit) {
                     )
                     Text(
                         stringResource(R.string.settings_about_copyright),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    Text(
+                        stringResource(R.string.google_drive_trademark_notice),
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                     )

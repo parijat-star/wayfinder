@@ -136,7 +136,7 @@ sealed interface UiEvent {
     /** Launch ACTION_OPEN_DOCUMENT_TREE to mount a cloud / SAF location. */
     data class PickDocumentTree(val initialUri: android.net.Uri? = null, val accountEmail: String? = null) : UiEvent
     /** Launch the system Google Account picker to grant account visibility to Wayfinder. */
-    data object PickGoogleAccount : UiEvent
+    data class PickGoogleAccount(val promptText: String? = null) : UiEvent
     /** Launch ACTION_OPEN_DOCUMENT in system DocumentsUI to import files from a wireless Cross-Device phone. */
     data class ImportPhoneDocuments(val initialUri: android.net.Uri? = null) : UiEvent
     /** Open the wireless Cross-Device phone root directly inside a side-by-side system Files (`DocumentsUI`) window. */
@@ -295,7 +295,11 @@ data class AppState(
         get() = localizedVirtualLabels +
             roots.associate { com.droid.wayfinder.data.FsPath.normalize(it.path) to it.label } +
             mounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.path) to it.label } +
-            driveAccounts.mapNotNull { acc -> acc.mountPath?.let { com.droid.wayfinder.data.FsPath.normalize(it) to "Drive (${acc.email})" } }.toMap() +
+            driveAccounts.mapNotNull { acc ->
+                acc.mountPath?.takeIf { acc.isAccountLinked }?.let {
+                    com.droid.wayfinder.data.FsPath.normalize(it) to "Drive (${acc.email})"
+                }
+            }.toMap() +
             oneDriveAccounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.rootPath) to it.sidebarTitle } +
             dropboxAccounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.rootPath) to it.sidebarTitle } +
             pairedPhone?.takeIf { it.isMounted && it.path != com.droid.wayfinder.data.FsPath.PHONE_ROOT }
