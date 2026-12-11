@@ -109,7 +109,19 @@ object SystemDocumentsBridge {
         val trimmed = norm.removePrefix("doc://")
         val auth = trimmed.substringBefore('/')
         val docId = normalizeDocId(auth, trimmed.substringAfter('/', "").trimStart('/'))
-        if (auth.isBlank() || docId.isEmpty() || !docId.contains('/')) return null
+        if (auth.isBlank() || docId.isEmpty()) return null
+        if (!docId.contains('/')) {
+            val colonIdx = docId.indexOf(':')
+            if (colonIdx > 0 && colonIdx < docId.lastIndex) {
+                val rootPrefix = docId.substring(0, colonIdx)
+                val isHierarchicalVolume = auth == EXTERNAL_STORAGE_AUTHORITY ||
+                    GooglebookEcosystem.isLinuxAuthority(auth)
+                if (isHierarchicalVolume) {
+                    return "doc://$auth/$rootPrefix:"
+                }
+            }
+            return null
+        }
         if (docId.contains("//")) {
             val deviceId = docId.substringBefore("//")
             val remotePath = docId.substringAfter("//").trim('/')

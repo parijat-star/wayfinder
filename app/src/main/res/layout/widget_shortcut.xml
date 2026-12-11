@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_shortcut_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_shortcut_bg"
+    android:clickable="true"
+    android:focusable="true"
+    android:gravity="center"
+    android:minWidth="40dp"
+    android:minHeight="40dp"
+    android:orientation="vertical"
+    android:padding="2dp">
+
+    <FrameLayout
+        android:layout_width="32dp"
+        android:layout_height="32dp">
+
+        <FrameLayout
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_gravity="center"
+            android:background="@drawable/widget_thumb_bg">
+
+            <ImageView
+                android:id="@+id/widget_shortcut_thumb"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:importantForAccessibility="no"
+                android:scaleType="centerCrop"
+                android:visibility="gone" />
+
+            <ImageView
+                android:id="@+id/widget_shortcut_icon"
+                android:layout_width="18dp"
+                android:layout_height="18dp"
+                android:layout_gravity="center"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_widget_file_folder" />
+
+            <ImageView
+                android:id="@+id/widget_shortcut_video_badge"
+                android:layout_width="12dp"
+                android:layout_height="12dp"
+                android:layout_gravity="center"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_widget_play_badge"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <ImageView
+            android:id="@+id/widget_shortcut_app_badge"
+            android:layout_width="12dp"
+            android:layout_height="12dp"
+            android:layout_gravity="bottom|end"
+            android:background="@drawable/widget_shortcut_badge_bg"
+            android:importantForAccessibility="no"
+            android:padding="1dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_widget_wayfinder_logo" />
+    </FrameLayout>
+
+    <TextView
+        android:id="@+id/widget_shortcut_label"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:ellipsize="end"
+        android:fontFamily="sans-serif-medium"
+        android:gravity="center_horizontal"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:paddingStart="1dp"
+        android:paddingEnd="1dp"
+        android:text="@string/widget_shortcut_label"
+        android:textColor="@color/widget_on_surface"
+        android:textSize="10sp" />
+</LinearLayout>

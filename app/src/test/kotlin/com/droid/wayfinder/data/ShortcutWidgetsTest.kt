@@ -1,0 +1,127 @@
+// Copyright 2026 The Wayfinder Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package com.droid.wayfinder.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ShortcutWidgetsTest {
+
+    @Test
+    fun configSerializesAndParsesSpecialCharactersAndRejectsInvalidPaths() {
+        val tricky = ShortcutWidgetConfig(
+            path = "/storage/emulated/0/Documents/a|b\\c.pdf",
+            label = "Spec | v1\\2",
+            isDir = false,
+        )
+        val raw = tricky.serialize()
+        assertEquals(tricky, ShortcutWidgetConfig.parse(raw))
+        assertEquals("Spec | v1\\2", tricky.resolvedLabel())
+
+        val folder = ShortcutWidgetConfig(
+            path = "/storage/emulated/0/Download/",
+            label = "",
+            isDir = true,
+        )
+        val parsedFolder = ShortcutWidgetConfig.parse(folder.serialize())
+        assertEquals(
+            ShortcutWidgetConfig(path = "/storage/emulated/0/Download", label = "Download", isDir = true),
+            parsedFolder,
+        )
+        assertEquals("Download", folder.resolvedLabel())
+
+        // Invalid or malformed serialized strings return null safely.
+        assertNull(ShortcutWidgetConfig.parse(null))
+        assertNull(ShortcutWidgetConfig.parse(""))
+        assertNull(ShortcutWidgetConfig.parse("X|/storage/emulated/0/Docs|Docs"))
+        assertNull(ShortcutWidgetConfig.parse("F|starred://|Starred"))
+        assertNull(ShortcutWidgetConfig.parse("F|/storage/emulated/0/../etc/passwd|passwd"))
+        assertNull(ShortcutWidgetConfig.parse("F|/storage/emulated/0/a\u0000b.txt|a"))
+    }
+
+    @Test
+    fun macVerificationIsDomainSeparatedAndTargetResolutionHandlesFilesAndFolders() {
+        val secret = "test-secret-key-0123456789abcdef"
+        val docPath = "/storage/emulated/0/Documents/spec.pdf"
+        val folderPath = "/storage/emulated/0/Documents/Projects"
+        val zipPath = "/storage/emulated/0/Download/bundle.zip"
+        val apkPath = "/storage/emulated/0/Download/release.apk"
+        val remoteFile = "onedrive://acc1/Specs/plan.docx"
+        val remoteDir = "onedrive://acc1/Specs"
+        val trash = "/storage/emulated/0/.Wayfinder-Trash"
+
+        val mac1 = ShortcutWidgets.computeWidgetMac(secret, 10, docPath)
+        val macOtherWidget = ShortcutWidgets.computeWidgetMac(secret, 11, docPath)
+        val collectionItemMac = CollectionWidgets.computeItemMac(secret, WidgetCollection.Starred.id, docPath)
+        assertNotEquals(mac1, macOtherWidget)
+        assertNotEquals(mac1, collectionItemMac)
+        assertTrue(ShortcutWidgets.verifyWidgetMac(secret, 10, docPath, mac1))
+        assertFalse(ShortcutWidgets.verifyWidgetMac(secret, 11, docPath, mac1))
+        assertFalse(ShortcutWidgets.verifyWidgetMac(secret, 10, docPath, collectionItemMac))
+        assertFalse(ShortcutWidgets.verifyWidgetMac(secret, 0, docPath, mac1))
+        assertFalse(ShortcutWidgets.verifyWidgetMac("", 10, docPath, mac1))
+
+        fun resolve(
+            widgetId: Int = 10,
+            path: String,
+            isDir: Boolean,
+            storedPath: String = path,
+            macOverride: String? = null,
+        ): ShortcutWidgetAction? {
+            val mac = macOverride ?: ShortcutWidgets.computeWidgetMac(secret, widgetId, path)
+            val stored = ShortcutWidgetConfig(path = storedPath, label = FsPath.name(storedPath), isDir = isDir)
+            return ShortcutWidgets.resolveTarget(
+                secretKey = secret,
+                appWidgetId = widgetId,
+                targetPath = path,
+                presentedMac = mac,
+                storedConfig = stored,
+                trashRoot = trash,
+                isSafeLocalPath = { !it.contains("/data/data/") },
+                isLocalDirectory = { it == folderPath },
+            )
+        }
+
+        // Regular local file opens directly.
+        assertEquals(ShortcutWidgetAction.OpenLocalFile(docPath), resolve(path = docPath, isDir = false))
+        // Local folder opens in Wayfinder.
+        assertEquals(ShortcutWidgetAction.OpenInWayfinder(folderPath, openFile = false), resolve(path = folderPath, isDir = true))
+        // Browsable archive and APK open in Wayfinder.
+        assertEquals(ShortcutWidgetAction.OpenInWayfinder(zipPath, openFile = false), resolve(path = zipPath, isDir = false))
+        assertEquals(ShortcutWidgetAction.OpenInWayfinder(apkPath, openFile = false), resolve(path = apkPath, isDir = false))
+        // Remote file opens via Wayfinder's openFile pipeline; remote folder opens directly in Wayfinder.
+        assertEquals(ShortcutWidgetAction.OpenInWayfinder(remoteFile, openFile = true), resolve(path = remoteFile, isDir = false))
+        assertEquals(ShortcutWidgetAction.OpenInWayfinder(remoteDir, openFile = false), resolve(path = remoteDir, isDir = true))
+
+        // Stored config path mismatch, missing config, Trash path, and private path are rejected.
+        assertNull(resolve(path = docPath, isDir = false, storedPath = folderPath))
+        assertNull(
+            ShortcutWidgets.resolveTarget(
+                secretKey = secret,
+                appWidgetId = 10,
+                targetPath = docPath,
+                presentedMac = mac1,
+                storedConfig = null,
+                trashRoot = trash,
+                isSafeLocalPath = { true },
+                isLocalDirectory = { false },
+            ),
+        )
+        assertNull(resolve(path = "$trash/1/deleted.pdf", isDir = false))
+        assertNull(resolve(path = "/data/data/com.droid.wayfinder/shared_prefs/secret.xml", isDir = false))
+
+        // Archive-inner paths validate outer local archive safety via isSafeLocalPath.
+        val unsafeZipInner = "/data/data/com.droid.wayfinder/files/secret.zip!/doc.pdf"
+        val safeZipInner = "/storage/emulated/0/Download/archive.zip!/doc.pdf"
+        assertNull(resolve(path = unsafeZipInner, isDir = false))
+        assertEquals(
+            ShortcutWidgetAction.OpenInWayfinder(safeZipInner, openFile = true),
+            resolve(path = safeZipInner, isDir = false),
+        )
+    }
+}

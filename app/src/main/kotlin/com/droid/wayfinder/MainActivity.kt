@@ -140,9 +140,14 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     androidx.compose.runtime.LaunchedEffect(vm) {
-                        if (intent?.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT) {
+                        if (intent?.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT ||
+                            intent?.action == com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_COLLECTION ||
+                            intent?.action == com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_ITEM ||
+                            intent?.action == com.droid.wayfinder.data.ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET
+                        ) {
                             intent?.removeExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB)
                             intent?.removeExtra(BrowserViewModel.EXTRA_PATH)
+                            intent?.removeExtra(BrowserViewModel.EXTRA_WIDGET_OPEN_FILE)
                         }
                         if (hasAccessOverride == null) {
                             vm.maybeShowDefaultHandlerPrompt()
@@ -204,6 +209,39 @@ class MainActivity : ComponentActivity() {
                         if (targetPath != null) {
                             i.putExtra(BrowserViewModel.EXTRA_PATH, targetPath)
                             i.putExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, true)
+                        }
+                    }
+                }
+                com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_COLLECTION -> {
+                    if (isInitialLaunch) {
+                        val collection = resolveIncomingWidgetCollection(this, i)
+                        if (collection != null) {
+                            i.putExtra(BrowserViewModel.EXTRA_PATH, collection.path)
+                            i.putExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, true)
+                        }
+                    }
+                }
+                com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_ITEM -> {
+                    if (isInitialLaunch) {
+                        val item = resolveIncomingWidgetItem(this, i)
+                        if (item != null) {
+                            i.putExtra(BrowserViewModel.EXTRA_PATH, item.path)
+                            i.putExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, true)
+                            if (item.openFile) {
+                                i.putExtra(BrowserViewModel.EXTRA_WIDGET_OPEN_FILE, true)
+                            }
+                        }
+                    }
+                }
+                com.droid.wayfinder.data.ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET -> {
+                    if (isInitialLaunch) {
+                        val item = resolveIncomingShortcutWidget(this, i)
+                        if (item != null) {
+                            i.putExtra(BrowserViewModel.EXTRA_PATH, item.path)
+                            i.putExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, true)
+                            if (item.openFile) {
+                                i.putExtra(BrowserViewModel.EXTRA_WIDGET_OPEN_FILE, true)
+                            }
                         }
                     }
                 }
@@ -341,11 +379,113 @@ class MainActivity : ComponentActivity() {
             return runCatching { intent.getBooleanExtra(BrowserViewModel.EXTRA_PICKER, false) }.getOrDefault(false)
         }
 
-        private fun launchShortcutInSeparateWindow(context: android.content.Context, targetPath: String): Boolean {
+        internal data class ResolvedWidgetItemIntent(val path: String, val openFile: Boolean)
+
+        internal fun resolveIncomingWidgetCollection(
+            context: android.content.Context,
+            intent: Intent,
+        ): com.droid.wayfinder.data.WidgetCollection? {
+            if (intent.action != com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_COLLECTION) return null
+            val colId = runCatching {
+                intent.getStringExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_COLLECTION)
+            }.getOrNull()
+            val mac = runCatching {
+                intent.getStringExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_MAC)
+            }.getOrNull()
+            return com.droid.wayfinder.data.CollectionWidgets.resolveCollectionTarget(
+                secretKey = IntentGuard.token(context),
+                collectionId = colId,
+                presentedMac = mac,
+            )
+        }
+
+        internal fun resolveIncomingWidgetItem(
+            context: android.content.Context,
+            intent: Intent,
+        ): ResolvedWidgetItemIntent? {
+            if (intent.action != com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_ITEM) return null
+            val colId = runCatching {
+                intent.getStringExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_COLLECTION)
+            }.getOrNull()
+            val path = runCatching {
+                intent.getStringExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_ITEM_PATH)
+            }.getOrNull()
+            val mac = runCatching {
+                intent.getStringExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_MAC)
+            }.getOrNull()
+            val openFileHint = runCatching {
+                intent.getBooleanExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_OPEN_FILE, false)
+            }.getOrDefault(false)
+            val marks = com.droid.wayfinder.widget.CollectionWidgetItemsLoader.loadMarks(context)
+            val trash = com.droid.wayfinder.widget.CollectionWidgetItemsLoader.trashRoot()
+            val resolved = com.droid.wayfinder.data.CollectionWidgets.resolveItemTarget(
+                secretKey = IntentGuard.token(context),
+                collectionId = colId,
+                itemPath = path,
+                presentedMac = mac,
+                marks = marks,
+                trashRoot = trash,
+                isDirHint = !openFileHint,
+                isSafeLocalPath = { p -> com.droid.wayfinder.widget.CollectionWidgetItemsLoader.isSafeLocalPath(context, p) },
+                isLocalDirectory = { p -> runCatching { java.io.File(p).isDirectory }.getOrDefault(false) },
+            ) ?: return null
+            return when (resolved) {
+                is com.droid.wayfinder.data.WidgetItemAction.OpenLocalFile ->
+                    ResolvedWidgetItemIntent(resolved.path, openFile = false)
+                is com.droid.wayfinder.data.WidgetItemAction.OpenInWayfinder ->
+                    ResolvedWidgetItemIntent(resolved.path, openFile = resolved.openFile)
+            }
+        }
+
+        internal fun resolveIncomingShortcutWidget(
+            context: android.content.Context,
+            intent: Intent,
+        ): ResolvedWidgetItemIntent? {
+            if (intent.action != com.droid.wayfinder.data.ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET) return null
+            val appWidgetId = runCatching {
+                intent.getIntExtra(
+                    com.droid.wayfinder.data.ShortcutWidgets.EXTRA_SHORTCUT_WIDGET_ID,
+                    android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID,
+                )
+            }.getOrDefault(android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID)
+            val path = runCatching {
+                intent.getStringExtra(com.droid.wayfinder.data.ShortcutWidgets.EXTRA_SHORTCUT_WIDGET_PATH)
+            }.getOrNull()
+            val mac = runCatching {
+                intent.getStringExtra(com.droid.wayfinder.data.ShortcutWidgets.EXTRA_SHORTCUT_WIDGET_MAC)
+            }.getOrNull()
+            val stored = com.droid.wayfinder.widget.ShortcutWidgetStore(context).load(appWidgetId)
+            val trash = com.droid.wayfinder.widget.CollectionWidgetItemsLoader.trashRoot()
+            val resolved = com.droid.wayfinder.data.ShortcutWidgets.resolveTarget(
+                secretKey = IntentGuard.token(context),
+                appWidgetId = appWidgetId,
+                targetPath = path,
+                presentedMac = mac,
+                storedConfig = stored,
+                trashRoot = trash,
+                isSafeLocalPath = { p -> com.droid.wayfinder.widget.CollectionWidgetItemsLoader.isSafeLocalPath(context, p) },
+                isLocalDirectory = { p -> runCatching { java.io.File(p).isDirectory }.getOrDefault(false) },
+            ) ?: return null
+            return when (resolved) {
+                is com.droid.wayfinder.data.ShortcutWidgetAction.OpenLocalFile ->
+                    ResolvedWidgetItemIntent(resolved.path, openFile = false)
+                is com.droid.wayfinder.data.ShortcutWidgetAction.OpenInWayfinder ->
+                    ResolvedWidgetItemIntent(resolved.path, openFile = resolved.openFile)
+            }
+        }
+
+        private fun launchShortcutInSeparateWindow(
+            context: android.content.Context,
+            targetPath: String,
+            openWidgetFile: Boolean = false,
+        ): Boolean {
             val out = Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
                 .putExtra(BrowserViewModel.EXTRA_PATH, targetPath)
+            if (openWidgetFile) {
+                out.putExtra(BrowserViewModel.EXTRA_WIDGET_OPEN_FILE, true)
+            }
             IntentGuard.sign(context, out)
             return runCatching {
                 context.startActivity(out)
@@ -362,6 +502,33 @@ class MainActivity : ComponentActivity() {
                     return launchShortcutInSeparateWindow(context, target)
                 }
                 vm.openShortcutPath(target)
+                return true
+            }
+            if (i.action == com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_COLLECTION) {
+                val collection = runCatching { resolveIncomingWidgetCollection(context, i) }.getOrNull() ?: return false
+                if (vm == null) return false
+                if (vm.state.value.picker != null) {
+                    return launchShortcutInSeparateWindow(context, collection.path)
+                }
+                vm.openWidgetCollection(collection.path)
+                return true
+            }
+            if (i.action == com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_ITEM) {
+                val item = runCatching { resolveIncomingWidgetItem(context, i) }.getOrNull() ?: return false
+                if (vm == null) return false
+                if (vm.state.value.picker != null) {
+                    return launchShortcutInSeparateWindow(context, item.path, openWidgetFile = item.openFile)
+                }
+                vm.openWidgetTarget(item.path, item.openFile)
+                return true
+            }
+            if (i.action == com.droid.wayfinder.data.ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET) {
+                val item = runCatching { resolveIncomingShortcutWidget(context, i) }.getOrNull() ?: return false
+                if (vm == null) return false
+                if (vm.state.value.picker != null) {
+                    return launchShortcutInSeparateWindow(context, item.path, openWidgetFile = item.openFile)
+                }
+                vm.openWidgetTarget(item.path, item.openFile)
                 return true
             }
             val tearSid = runCatching { i.getStringExtra(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID) }.getOrNull()
@@ -576,11 +743,34 @@ class MainActivity : ComponentActivity() {
         val vm = vmOrNull
         if (vm?.state?.value?.picker != null || isPickerActivityIntent(this.intent)) {
             // Never allow incoming intents to overwrite or steer an active picker window.
-            if (intent.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT) {
-                val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
-                val target = clean?.let { runCatching { AppShortcutSync.resolveIncomingShortcut(this, it) }.getOrNull() }
-                if (target != null) {
-                    launchShortcutInSeparateWindow(this, target)
+            when (intent.action) {
+                com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT -> {
+                    val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                    val target = clean?.let { runCatching { AppShortcutSync.resolveIncomingShortcut(this, it) }.getOrNull() }
+                    if (target != null) {
+                        launchShortcutInSeparateWindow(this, target)
+                    }
+                }
+                com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_COLLECTION -> {
+                    val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                    val col = clean?.let { runCatching { resolveIncomingWidgetCollection(this, it) }.getOrNull() }
+                    if (col != null) {
+                        launchShortcutInSeparateWindow(this, col.path)
+                    }
+                }
+                com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_ITEM -> {
+                    val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                    val item = clean?.let { runCatching { resolveIncomingWidgetItem(this, it) }.getOrNull() }
+                    if (item != null) {
+                        launchShortcutInSeparateWindow(this, item.path, openWidgetFile = item.openFile)
+                    }
+                }
+                com.droid.wayfinder.data.ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET -> {
+                    val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                    val item = clean?.let { runCatching { resolveIncomingShortcutWidget(this, it) }.getOrNull() }
+                    if (item != null) {
+                        launchShortcutInSeparateWindow(this, item.path, openWidgetFile = item.openFile)
+                    }
                 }
             }
             return
