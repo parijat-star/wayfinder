@@ -27,6 +27,7 @@ object IntentGuard {
         BrowserViewModel.EXTRA_PICKER,
         BrowserViewModel.EXTRA_PICKER_MULTIPLE, BrowserViewModel.EXTRA_PICKER_MIME,
         BrowserViewModel.EXTRA_PICKER_MODE, BrowserViewModel.EXTRA_PICKER_TITLE,
+        MainActivity.EXTRA_ONBOARDING_MAXIMIZED,
     )
 
     @Volatile private var cached: String? = null

@@ -217,6 +217,35 @@ class Settings(context: Context) {
         get() = p.getBoolean("shownDefaultHandlerPrompt", false)
         set(v) = p.edit().putBoolean("shownDefaultHandlerPrompt", v).apply()
 
+    /** Whether the user has finished or skipped the first-run onboarding flow. */
+    var onboardingCompleted: Boolean
+        get() = p.getBoolean("onboardingCompleted", false)
+        set(v) = p.edit().putBoolean("onboardingCompleted", v).apply()
+
+    /**
+     * Persisted when onboarding opens Android's All-files-access settings screen so that even if
+     * the OS restarts the app process after granting the permission, Wayfinder resumes directly
+     * at the Open-with setup step instead of replaying the Welcome screen.
+     */
+    var onboardingAwaitingFileAccess: Boolean
+        get() = p.getBoolean("onboardingAwaitingFileAccess", false)
+        set(v) = p.edit().putBoolean("onboardingAwaitingFileAccess", v).apply()
+
+    /** Persisted while onboarding sits on the Open-with step so process death resumes there cleanly. */
+    var onboardingAtOpenWith: Boolean
+        get() = p.getBoolean("onboardingAtOpenWith", false)
+        set(v) = p.edit().putBoolean("onboardingAtOpenWith", v).apply()
+
+    /** Timestamp (epoch ms) when onboarding launched the Open-with chooser, surviving process death. */
+    var onboardingOpenWithAwaitingSinceMs: Long
+        get() = p.getLong("onboardingOpenWithAwaitingSinceMs", 0L)
+        set(v) = p.edit().putLong("onboardingOpenWithAwaitingSinceMs", v).apply()
+
+    /** True when Wayfinder consumed an onboarding Open-with chooser selection across activities/processes. */
+    var onboardingOpenWithHandled: Boolean
+        get() = p.getBoolean("onboardingOpenWithHandled", false)
+        set(v) = p.edit().putBoolean("onboardingOpenWithHandled", v).apply()
+
     /** Optional sidebar modules hidden by user preference (all visible when empty). */
     var sidebarVisibility: SidebarVisibility
         get() = SidebarVisibility.parse(p.getString("hiddenSidebarModules", null))

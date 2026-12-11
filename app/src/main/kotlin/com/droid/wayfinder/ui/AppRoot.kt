@@ -120,7 +120,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.traversalIndex
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
@@ -342,6 +344,8 @@ fun AppRoot(vm: BrowserViewModel) {
     var previewZoneFocused by remember { mutableStateOf(false) }
     var drawerZoneFocused by remember { mutableStateOf(false) }
     var quickLookZoneFocused by remember { mutableStateOf(false) }
+    var onboardingZoneFocused by remember { mutableStateOf(false) }
+    val onboardingFocusTrap = remember { OnboardingFocusTrap() }
     var contentZoneFocused by remember { mutableStateOf(false) }
 
     val nonListFocused = titleZoneFocused ||
@@ -351,6 +355,7 @@ fun AppRoot(vm: BrowserViewModel) {
         previewZoneFocused ||
         drawerZoneFocused ||
         quickLookZoneFocused ||
+        onboardingZoneFocused ||
         focusCoord.contentAuxControlsFocused
     val anyChildFocused = nonListFocused || contentZoneFocused
     SideEffect { focusCoord.nonListZoneFocused = nonListFocused }
@@ -362,6 +367,15 @@ fun AppRoot(vm: BrowserViewModel) {
             focusCoord.focusFileList()
         }
         wasQuickLookOpen = open
+    }
+    var wasOnboardingActive by remember { mutableStateOf(s.onboarding.isActive) }
+    LaunchedEffect(s.onboarding.isActive) {
+        val active = s.onboarding.isActive
+        if (wasOnboardingActive && !active) {
+            onboardingZoneFocused = false
+            focusCoord.focusFileList()
+        }
+        wasOnboardingActive = active
     }
     var tabExitedAddressBar by remember { mutableStateOf(false) }
     var wasAddressEditing by remember { mutableStateOf(s.addressEditing) }
@@ -534,6 +548,56 @@ fun AppRoot(vm: BrowserViewModel) {
         if (st.paletteOpen) {
             if (ctrl && !shift && k == Key.K) { vm.closePalette(); return true }
             return false
+        }
+        if (st.onboarding.isActive) {
+            if (!ctrl && !alt && k == Key.Tab) {
+                if (!shift) {
+                    if (!onboardingZoneFocused) {
+                        onboardingFocusTrap.requestFirst()
+                    } else {
+                        val moved = fm.moveFocus(FocusDirection.Next)
+                        if (!moved || !onboardingZoneFocused) {
+                            onboardingFocusTrap.requestFirst()
+                        }
+                    }
+                } else {
+                    if (!onboardingZoneFocused) {
+                        onboardingFocusTrap.requestLast()
+                    } else {
+                        val moved = fm.moveFocus(FocusDirection.Previous)
+                        if (!moved || !onboardingZoneFocused) {
+                            onboardingFocusTrap.requestLast()
+                        }
+                    }
+                }
+                return true
+            }
+            if (!ctrl && !alt) {
+                when (st.onboarding.phase) {
+                    com.droid.wayfinder.data.OnboardingPhase.Spotlight -> when (k) {
+                        Key.Escape -> { vm.onboardingFinish(); return true }
+                        Key.DirectionRight -> { vm.onboardingNextSpotlight(); return true }
+                        Key.DirectionLeft -> {
+                            if (st.onboarding.spotlightIndex > 0) vm.onboardingPreviousSpotlight()
+                            return true
+                        }
+                        else -> Unit
+                    }
+                    com.droid.wayfinder.data.OnboardingPhase.OpenWith -> if (k == Key.Escape) {
+                        vm.onboardingStartSpotlight()
+                        return true
+                    }
+                    com.droid.wayfinder.data.OnboardingPhase.Welcome -> if (k == Key.Escape && st.onboarding.isReplay) {
+                        vm.onboardingFinish()
+                        return true
+                    }
+                    else -> Unit
+                }
+                if (onboardingZoneFocused && (k == Key.Enter || k == Key.NumPadEnter || k == Key.Spacebar)) {
+                    return false
+                }
+            }
+            return true
         }
         if (st.dialog != null) return false
 
@@ -937,12 +1001,14 @@ fun AppRoot(vm: BrowserViewModel) {
     // Interface zoom (Ctrl+= / Ctrl+- / Ctrl+0) scales everything by overriding the density.
     val baseDensity = LocalDensity.current
     val zoomed = remember(baseDensity, s.zoom) { Density(baseDensity.density * s.zoom, baseDensity.fontScale) }
+    val spotlightRegistry = remember { SpotlightBoundsRegistry() }
     CompositionLocalProvider(
         LocalMenu provides menu,
         LocalDrag provides drag,
         LocalFocusCoordinator provides focusCoord,
         LocalPhysicalDensity provides baseDensity,
         LocalDensity provides zoomed,
+        LocalSpotlightRegistry provides spotlightRegistry,
     ) {
         Box(
             Modifier.fillMaxSize().background(cs.surfaceContainerLow)
@@ -966,18 +1032,28 @@ fun AppRoot(vm: BrowserViewModel) {
                     }
                 },
         ) {
+            val deprioritizeWorkspaceA11y = if (s.onboarding.isActive) {
+                Modifier.semantics {
+                    isTraversalGroup = true
+                    traversalIndex = 100f
+                }
+            } else {
+                Modifier
+            }
             // Leaf fallback focus target active only before a child zone mounts, never visited during Tab traversal.
             Box(
                 Modifier.size(0.dp)
                     .focusRequester(rootFocus)
-                    .focusProperties { canFocus = !anyChildFocused }
+                    .focusProperties { canFocus = !anyChildFocused && !s.onboarding.isActive }
                     .focusable(),
             )
             Column(
-                Modifier.fillMaxSize().windowInsetsPadding(
-                    WindowInsets.systemBars.union(WindowInsets.displayCutout)
-                        .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-                ),
+                Modifier.fillMaxSize()
+                    .then(deprioritizeWorkspaceA11y)
+                    .windowInsetsPadding(
+                        WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                    ),
             ) {
                 Box(Modifier.onFocusChanged { titleZoneFocused = it.hasFocus }.reclaimFocus(vm, fm, focusCoord, rootFocus)) {
                     TitleBar(vm, s) { off, items -> menu.show(off, items) }
@@ -1030,13 +1106,21 @@ fun AppRoot(vm: BrowserViewModel) {
                 }
             }
             if (isCompactViewport && s.compactSidebarOpen) {
-                Box(Modifier.onFocusChanged { drawerZoneFocused = it.hasFocus }) {
+                Box(
+                    Modifier
+                        .then(deprioritizeWorkspaceA11y)
+                        .onFocusChanged { drawerZoneFocused = it.hasFocus },
+                ) {
                     CompactSidebarDrawer(vm, s)
                 }
             } else if (drawerZoneFocused) {
                 SideEffect { drawerZoneFocused = false }
             }
-            Box(Modifier.onFocusChanged { quickLookZoneFocused = it.hasFocus }) {
+            Box(
+                Modifier
+                    .then(deprioritizeWorkspaceA11y)
+                    .onFocusChanged { quickLookZoneFocused = it.hasFocus },
+            ) {
                 QuickLook(vm, s)
             }
             if (s.paletteOpen) {
@@ -1050,6 +1134,17 @@ fun AppRoot(vm: BrowserViewModel) {
             }
             MenuHost(menu)
             Dialogs(vm, s)
+            if (s.onboarding.isActive) {
+                Box(Modifier.onFocusChanged { onboardingZoneFocused = it.hasFocus }) {
+                    OnboardingOverlayHost(
+                        vm = vm,
+                        s = s,
+                        registry = spotlightRegistry,
+                        isCompactViewport = isCompactViewport,
+                        focusTrap = onboardingFocusTrap,
+                    )
+                }
+            }
             SnackbarHost(
                 hostState = snackbar,
                 modifier = Modifier
@@ -1124,11 +1219,12 @@ private fun CompactSidebarDrawer(vm: BrowserViewModel, s: AppState) {
             }
         }
     }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(s.onboarding.isActive) {
+        if (s.onboarding.isActive) return@LaunchedEffect
         withFrameNanos { }
         if (!focusCoord.requestDrawerFirst()) focusCoord.requestSidebarFirst()
     }
-    BackHandler(enabled = true) { vm.setCompactSidebarOpen(false) }
+    BackHandler(enabled = !s.onboarding.isActive) { vm.setCompactSidebarOpen(false) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val drawerWidth = minOf(304.dp, maxWidth * 0.86f)
         Box(

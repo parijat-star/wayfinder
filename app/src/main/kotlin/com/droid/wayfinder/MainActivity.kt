@@ -16,34 +16,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.droid.wayfinder.ui.AppRoot
@@ -63,10 +43,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null &&
+            intent?.action == android.app.DownloadManager.ACTION_VIEW_DOWNLOADS &&
+            com.droid.wayfinder.ui.OnboardingOpenWithBridge.consumeIfAwaiting(this)
+        ) {
+            finish()
+            return
+        }
         PrivilegedDocumentsAlias.sync(this)
         persistIncomingTreeGrant(intent)
         if (!prepareIntentExtras(isInitialLaunch = savedInstanceState == null)) {
             finish()
+            return
+        }
+        if (maybeRelaunchMaximizedForOnboarding(savedInstanceState)) {
             return
         }
         // Video frame decoding for thumbnails and Quick Look.
@@ -108,11 +98,44 @@ class MainActivity : ComponentActivity() {
                 }
             }
             WayfinderTheme(dark) {
+                val appSettings = remember { com.droid.wayfinder.data.Settings(this@MainActivity) }
                 var granted by remember { mutableStateOf(hasAccess()) }
+                val showWelcomeBeforeAccess = rememberSaveable {
+                    !isPickerActivityIntent(intent) &&
+                        !appSettings.onboardingCompleted &&
+                        !appSettings.shownDefaultHandlerPrompt &&
+                        !appSettings.onboardingAwaitingFileAccess &&
+                        !appSettings.onboardingAtOpenWith
+                }
+                var sawPreAccessHost by rememberSaveable { mutableStateOf(!granted) }
+                var attemptedGrant by rememberSaveable { mutableStateOf(false) }
+                var returnedWithoutGrant by rememberSaveable { mutableStateOf(false) }
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                     PrivilegedDocumentsAlias.sync(this@MainActivity)
-                    granted = hasAccess()
+                    val nowGranted = hasAccess()
+                    if (attemptedGrant && !nowGranted) {
+                        returnedWithoutGrant = true
+                    }
+                    if (sawPreAccessHost && nowGranted) {
+                        sawPreAccessHost = false
+                        if (!isPickerActivityIntent(intent) &&
+                            !appSettings.onboardingCompleted &&
+                            !appSettings.shownDefaultHandlerPrompt
+                        ) {
+                            appSettings.onboardingAwaitingFileAccess = true
+                        }
+                    }
+                    granted = nowGranted
                     applyStatusBarVisibility(SharedUi.hideStatusBar.value)
+                    if (nowGranted &&
+                        vmOrNull?.state?.value?.onboarding?.phase == com.droid.wayfinder.data.OnboardingPhase.OpenWith
+                    ) {
+                        if (com.droid.wayfinder.ui.OnboardingOpenWithBridge.consumeHandledSignal(this@MainActivity)) {
+                            vmOrNull?.onboardingStartSpotlight()
+                        } else {
+                            com.droid.wayfinder.ui.OnboardingOpenWithBridge.disarmAwaiting(this@MainActivity)
+                        }
+                    }
                     vmOrNull?.refreshAll()
                 }
                 if (granted) {
@@ -149,12 +172,30 @@ class MainActivity : ComponentActivity() {
                             intent?.removeExtra(BrowserViewModel.EXTRA_PATH)
                             intent?.removeExtra(BrowserViewModel.EXTRA_WIDGET_OPEN_FILE)
                         }
-                        if (hasAccessOverride == null) {
-                            vm.maybeShowDefaultHandlerPrompt()
+                        val shouldAutoStartOnboarding = onboardingAutoStartOverride
+                            ?: (hasAccessOverride == null ||
+                                appSettings.onboardingAwaitingFileAccess ||
+                                appSettings.onboardingAtOpenWith)
+                        if (shouldAutoStartOnboarding) {
+                            vm.maybeStartOnboarding()
                         }
                     }
                     AppRoot(vm)
-                } else PermissionScreen(onGrant = ::requestAccess)
+                } else {
+                    sawPreAccessHost = true
+                    com.droid.wayfinder.ui.PreAccessOnboardingHost(
+                        showWelcomeFirst = showWelcomeBeforeAccess,
+                        returnedWithoutGrant = returnedWithoutGrant,
+                        onGrantFileAccess = {
+                            attemptedGrant = true
+                            returnedWithoutGrant = false
+                            if (!isPickerActivityIntent(intent) && !appSettings.onboardingCompleted) {
+                                appSettings.onboardingAwaitingFileAccess = true
+                            }
+                            requestAccess()
+                        },
+                    )
+                }
             }
         }
     }
@@ -246,7 +287,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Intent.ACTION_MAIN -> {
-                    if ((i.flags and Intent.FLAG_ACTIVITY_MULTIPLE_TASK) != 0) {
+                    if ((i.flags and Intent.FLAG_ACTIVITY_MULTIPLE_TASK) != 0 &&
+                        !i.getBooleanExtra(EXTRA_ONBOARDING_MAXIMIZED, false)
+                    ) {
                         i.putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
                     }
                 }
@@ -291,11 +334,140 @@ class MainActivity : ComponentActivity() {
     private fun hasAccess(): Boolean =
         hasAccessOverride?.invoke() ?: runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
 
+    /**
+     * On Googlebooks and other large-screen desktop-windowing devices, first-run onboarding looks
+     * best in a maximized window without forcing regular subsequent launches to always maximize.
+     * When the initial unmaximized task opens before onboarding is complete, relaunch once into a
+     * fresh maximized root task via [android.app.ActivityOptions.setLaunchBounds] and remove the
+     * transient unmaximized task.
+     */
+    private fun maybeRelaunchMaximizedForOnboarding(savedInstanceState: Bundle?): Boolean {
+        if (savedInstanceState != null) return false
+        val appSettings = com.droid.wayfinder.data.Settings(this)
+        val i = intent
+        val isPicker = isPickerActivityIntent(i) || i?.getBooleanExtra(BrowserViewModel.EXTRA_PICKER, false) == true
+        val isSecondaryOrExternal = (i?.action != null && i.action != Intent.ACTION_MAIN) ||
+            i?.data != null ||
+            i?.clipData != null ||
+            i?.getBooleanExtra(BrowserViewModel.EXTRA_NEW_WINDOW, false) == true ||
+            i?.getBooleanExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, false) == true ||
+            i?.getStringExtra(BrowserViewModel.EXTRA_PATH) != null ||
+            i?.getStringExtra(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID) != null
+        val alreadyAttempted = i?.getBooleanExtra(EXTRA_ONBOARDING_MAXIMIZED, false) == true
+        val alreadyPromptedLegacy = appSettings.shownDefaultHandlerPrompt &&
+            !appSettings.onboardingAwaitingFileAccess &&
+            !appSettings.onboardingAtOpenWith
+        val snapshot = readDesktopWindowSnapshot()
+        val targetBounds = com.droid.wayfinder.data.computeFirstRunMaximizeLaunchBounds(
+            onboardingCompleted = appSettings.onboardingCompleted,
+            isPickerIntent = isPicker,
+            isSecondaryOrExternalLaunch = isSecondaryOrExternal,
+            alreadyAttemptedMaximizedLaunch = alreadyAttempted,
+            isInMultiWindowMode = snapshot.isInMultiWindowMode,
+            supportsDesktopFreeform = snapshot.supportsDesktopFreeform,
+            smallestDisplayWidthDp = snapshot.smallestDisplayWidthDp,
+            currentBounds = snapshot.currentBounds,
+            stableMaxBounds = snapshot.stableMaxBounds,
+            isChromeOsArc = snapshot.isChromeOsArc,
+            alreadyPromptedLegacyDefaultHandler = alreadyPromptedLegacy,
+        ) ?: return false
+
+        val relaunch = Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+            putExtra(EXTRA_ONBOARDING_MAXIMIZED, true)
+        }
+        IntentGuard.sign(this, relaunch)
+        val opts = android.app.ActivityOptions.makeBasic().apply {
+            setLaunchBounds(android.graphics.Rect(targetBounds.left, targetBounds.top, targetBounds.right, targetBounds.bottom))
+            if (snapshot.displayId != android.view.Display.INVALID_DISPLAY) {
+                setLaunchDisplayId(snapshot.displayId)
+            }
+        }
+        val launched = runCatching {
+            startActivity(relaunch, opts.toBundle())
+            true
+        }.getOrDefault(false)
+        if (!launched) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        }
+        finishAndRemoveTask()
+        return true
+    }
+
+    private fun readDesktopWindowSnapshot(): DesktopWindowSnapshot {
+        firstRunDesktopSnapshotOverride?.let { return it() }
+        val wm = windowManager
+        val curMetrics = wm.currentWindowMetrics
+        val maxMetrics = wm.maximumWindowMetrics
+        val curRect = curMetrics.bounds
+        val maxRect = maxMetrics.bounds
+        val stableInsets = maxMetrics.windowInsets.getInsetsIgnoringVisibility(
+            android.view.WindowInsets.Type.statusBars() or
+                android.view.WindowInsets.Type.navigationBars() or
+                android.view.WindowInsets.Type.displayCutout(),
+        )
+        val rawStable = com.droid.wayfinder.data.WindowPixelBounds(
+            left = maxRect.left + stableInsets.left,
+            top = maxRect.top + stableInsets.top,
+            right = maxRect.right - stableInsets.right,
+            bottom = maxRect.bottom - stableInsets.bottom,
+        )
+        val stableBounds = if (rawStable.isEmpty) {
+            com.droid.wayfinder.data.WindowPixelBounds(maxRect.left, maxRect.top, maxRect.right, maxRect.bottom)
+        } else {
+            rawStable
+        }
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val smallestDisplayWidthDp = minOf(maxRect.width(), maxRect.height()) / density
+        val pm = packageManager
+        val isChromeOsArc = pm.hasSystemFeature("org.chromium.arc") ||
+            pm.hasSystemFeature("org.chromium.arc.device_management")
+        val captionTop = curMetrics.windowInsets.getInsetsIgnoringVisibility(
+            android.view.WindowInsets.Type.captionBar(),
+        ).top
+        val supportsDesktopFreeform =
+            pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT) ||
+                isChromeOsArc ||
+                captionTop > 0
+        val displayId = runCatching { display?.displayId ?: android.view.Display.INVALID_DISPLAY }
+            .getOrDefault(android.view.Display.INVALID_DISPLAY)
+        return DesktopWindowSnapshot(
+            isInMultiWindowMode = isInMultiWindowMode,
+            supportsDesktopFreeform = supportsDesktopFreeform,
+            smallestDisplayWidthDp = smallestDisplayWidthDp,
+            currentBounds = com.droid.wayfinder.data.WindowPixelBounds(
+                curRect.left,
+                curRect.top,
+                curRect.right,
+                curRect.bottom,
+            ),
+            stableMaxBounds = stableBounds,
+            isChromeOsArc = isChromeOsArc,
+            displayId = displayId,
+        )
+    }
+
     /** Location requested by an external "show/open this" intent, or null if [i] isn't one. */
     private fun externalTargetPath(i: Intent): String? = externalTargetPath(this, i)
 
+    internal data class DesktopWindowSnapshot(
+        val isInMultiWindowMode: Boolean,
+        val supportsDesktopFreeform: Boolean,
+        val smallestDisplayWidthDp: Float,
+        val currentBounds: com.droid.wayfinder.data.WindowPixelBounds,
+        val stableMaxBounds: com.droid.wayfinder.data.WindowPixelBounds,
+        val isChromeOsArc: Boolean,
+        val displayId: Int = android.view.Display.INVALID_DISPLAY,
+    )
+
     companion object {
+        internal const val EXTRA_ONBOARDING_MAXIMIZED = "com.droid.wayfinder.extra.ONBOARDING_MAXIMIZED"
         internal var hasAccessOverride: (() -> Boolean)? = null
+        internal var onboardingAutoStartOverride: Boolean? = null
+        internal var firstRunDesktopSnapshotOverride: (() -> DesktopWindowSnapshot)? = null
 
         private val ARCHIVE_MIMES = setOf(
             "application/zip",
@@ -741,6 +913,13 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val vm = vmOrNull
+        if (intent.action == android.app.DownloadManager.ACTION_VIEW_DOWNLOADS &&
+            vm?.state?.value?.onboarding?.phase == com.droid.wayfinder.data.OnboardingPhase.OpenWith
+        ) {
+            com.droid.wayfinder.ui.OnboardingOpenWithBridge.clear(this)
+            vm.onboardingStartSpotlight()
+            return
+        }
         if (vm?.state?.value?.picker != null || isPickerActivityIntent(this.intent)) {
             // Never allow incoming intents to overwrite or steer an active picker window.
             when (intent.action) {
@@ -832,26 +1011,5 @@ class MainActivity : ComponentActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         vmOrNull?.refreshAll()
-    }
-}
-
-@Composable
-private fun PermissionScreen(onGrant: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLow).windowInsetsPadding(WindowInsets.safeDrawing).padding(32.dp),
-        Arrangement.Center, Alignment.CenterHorizontally,
-    ) {
-        Icon(Icons.Outlined.FolderOpen, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
-        Text(
-            stringResource(R.string.perm_all_files_title),
-            Modifier.padding(top = 16.dp),
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-            stringResource(R.string.perm_all_files_body),
-            Modifier.padding(top = 8.dp, bottom = 24.dp), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Button(onGrant) { Text(stringResource(R.string.perm_open_settings)) }
     }
 }

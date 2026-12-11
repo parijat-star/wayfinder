@@ -730,7 +730,8 @@ fun TitleBar(
                 Modifier
                     .widthIn(max = stripMaxWidth)
                     .systemGestureExclusion()
-                    .fillMaxHeight(),
+                    .fillMaxHeight()
+                    .spotlightAnchor(com.droid.wayfinder.data.SpotlightTarget.Tabs, enabled = s.onboarding.isSpotlight),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(

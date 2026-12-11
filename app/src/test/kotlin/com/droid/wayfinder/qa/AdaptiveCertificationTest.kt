@@ -24,6 +24,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.data.FsPath
@@ -47,6 +48,15 @@ import org.robolectric.annotation.Config
 class AdaptiveCertificationTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private lateinit var h: VmHarness
+
+    @org.junit.Before
+    fun resetFileProviderCache() {
+        // androidx.core.content.FileProvider caches per-test temp root paths in static sCache across Robolectric tests.
+        runCatching {
+            val field = FileProvider::class.java.getDeclaredField("sCache").apply { isAccessible = true }
+            (field.get(null) as? MutableMap<*, *>)?.clear()
+        }
+    }
 
     @After fun tearDown() { if (::h.isInitialized) h.close() }
 

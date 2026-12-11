@@ -64,8 +64,8 @@ class PhonePortraitUiTest {
         launch()
         h.vm.showDialog(Dialog.DefaultHandler); idle()
         rule.onNodeWithText("Not now").assertSingleLineHorizontal("Not now")
-        rule.onNodeWithText("Test Open-With Prompt").assertSingleLineHorizontal("Test Open-With Prompt")
-        rule.onNodeWithText("App Default Settings").assertSingleLineHorizontal("App Default Settings")
+        rule.onNodeWithText("App settings").assertSingleLineHorizontal("App settings")
+        rule.onNodeWithText("Set up “Open with”").assertSingleLineHorizontal("Set up “Open with”")
     }
 
     @Test fun conflictDialogButtonsDoNotWrapVerticallyOnPhone() {
