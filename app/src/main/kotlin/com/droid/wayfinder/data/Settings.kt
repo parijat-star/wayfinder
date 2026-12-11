@@ -60,6 +60,10 @@ class Settings(context: Context) {
         get() = runCatching { ThemeMode.valueOf(p.getString("theme", null) ?: "") }.getOrDefault(ThemeMode.System)
         set(v) = p.edit().putString("theme", v.name).apply()
 
+    var touchHold: TouchHold
+        get() = runCatching { TouchHold.valueOf(p.getString("touchHold", null) ?: "") }.getOrDefault(TouchHold.Auto)
+        set(v) = p.edit().putString("touchHold", v.name).apply()
+
     /** Interface zoom factor (1.0 = 100%). */
     var zoom: Float
         get() = p.getFloat("zoom", 1f)

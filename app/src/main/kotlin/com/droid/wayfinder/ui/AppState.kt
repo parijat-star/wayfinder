@@ -22,6 +22,7 @@ import com.droid.wayfinder.data.OneDriveDeviceCodeSession
 import com.droid.wayfinder.data.PosixInfo
 import com.droid.wayfinder.data.Progress
 import com.droid.wayfinder.data.ThemeMode
+import com.droid.wayfinder.data.TouchHold
 
 data class RootVolume(
     val path: String,
@@ -193,6 +194,7 @@ data class AppState(
     /** Interface zoom factor (0.7–1.6). */
     val zoom: Float = 1f,
     val theme: ThemeMode = ThemeMode.System,
+    val touchHold: TouchHold = TouchHold.Auto,
     /** Optional Details-view columns. */
     val modifiedColumn: Boolean = true,
     val typeColumn: Boolean = true,
