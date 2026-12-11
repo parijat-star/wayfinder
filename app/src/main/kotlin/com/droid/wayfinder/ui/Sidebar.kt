@@ -776,7 +776,7 @@ private fun SidebarItem(
     val hover = remember { MutableInteractionSource() }
     val hovered by hover.collectIsHoveredAsState()
     val drag = LocalDrag.current
-    val dropHover = drag.active && dropPath != null && drag.hover == dropPath
+    val dropHover = drag.isDropHover(dropPath)
     val bg = when {
         dropHover -> cs.primaryContainer
         selected -> cs.secondaryContainer

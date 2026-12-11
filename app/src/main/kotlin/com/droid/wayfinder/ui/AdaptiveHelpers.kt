@@ -4,20 +4,13 @@
 package com.droid.wayfinder.ui
 
 import android.content.ClipData
-import android.content.ClipDescription
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Point
 import android.graphics.RectF
 import android.graphics.Typeface
-import android.net.Uri
-import android.os.Process
-import android.provider.DocumentsContract
 import android.view.View
-import android.webkit.MimeTypeMap
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
@@ -58,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.mimeTypes
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -71,6 +65,7 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -84,12 +79,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
-import androidx.core.content.FileProvider
-import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FsPath
+import com.droid.wayfinder.data.InboundDropResolver
+import com.droid.wayfinder.data.MIME_WAYFINDER_TAB
+import com.droid.wayfinder.data.OutboundDragResolver
+import com.droid.wayfinder.data.SafMount
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
 import kotlin.math.roundToInt
 
 internal const val TOOLTIP_TEST_TAG = "wayfinder_hover_tooltip"
@@ -108,7 +104,12 @@ internal data class WayfinderDragLocalState(
 
 /** Bridges Android [View.startDragAndDrop] sessions originating in the same window back into [DragController]. */
 @Composable
-internal fun Modifier.sameWindowDragBridge(drag: DragController, windowDragId: Int): Modifier {
+internal fun Modifier.sameWindowDragBridge(
+    drag: DragController,
+    windowDragId: Int,
+    onExternalDropAccepted: (List<String>) -> Unit = {},
+): Modifier {
+    val externalDropHandler by rememberUpdatedState(onExternalDropAccepted)
     val target = remember(drag, windowDragId) {
         object : DragAndDropTarget {
             private var sessionPaths: List<String> = emptyList()
@@ -162,9 +163,15 @@ internal fun Modifier.sameWindowDragBridge(drag: DragController, windowDragId: I
             }
 
             override fun onEnded(event: DragAndDropEvent) {
+                val externalPaths = sessionPaths
+                val acceptedExternally = externalPaths.isNotEmpty() &&
+                    runCatching { event.toAndroidDragEvent().result }.getOrDefault(false)
                 sessionPaths = emptyList()
                 lastCopyMode = false
                 drag.cancel()
+                if (acceptedExternally) {
+                    externalDropHandler(externalPaths)
+                }
             }
         }
     }
@@ -172,6 +179,9 @@ internal fun Modifier.sameWindowDragBridge(drag: DragController, windowDragId: I
         .onPreviewKeyEvent { e ->
             if (drag.active) {
                 drag.updateCopyMode(e.isCtrlPressed || e.isMetaPressed)
+            }
+            if (drag.externalActive) {
+                drag.updateExternalCopyMode(e.isCtrlPressed || e.isMetaPressed)
             }
             false
         }
@@ -182,6 +192,110 @@ internal fun Modifier.sameWindowDragBridge(drag: DragController, windowDragId: I
             },
             target = target,
         )
+}
+
+/**
+ * Accepts external cross-app and cross-window drops on window-chrome drop targets outside [FileList]
+ * (sidebar folders, Trash, Starred, color tags, breadcrumbs, and tabs) using [DragController]'s
+ * registered bounds. Tab-drag sessions (`MIME_WAYFINDER_TAB`) and same-window drags are ignored.
+ */
+@Composable
+internal fun Modifier.externalWindowDropBridge(
+    vm: BrowserViewModel,
+    drag: DragController,
+    windowDragId: Int,
+): Modifier {
+    val activity = LocalContext.current.findActivity()
+    val target = remember(vm, drag, activity, windowDragId) {
+        object : DragAndDropTarget {
+            override fun onStarted(event: DragAndDropEvent) {
+                drag.startExternal()
+            }
+
+            private fun isAcceptableTarget(de: android.view.DragEvent, path: String): Boolean {
+                val crossWindowWayfinder = (de.localState as? WayfinderDragLocalState)?.let {
+                    it.windowId != windowDragId
+                } == true || de.localState is List<*>
+                return if (crossWindowWayfinder) {
+                    InboundDropResolver.isAcceptableCrossWindowDropTarget(path)
+                } else {
+                    InboundDropResolver.isAcceptableExternalDropTarget(path)
+                }
+            }
+
+            override fun onEntered(event: DragAndDropEvent) {
+                val de = event.toAndroidDragEvent()
+                val hit = drag.hitExternal(Offset(de.x, de.y))
+                    ?.takeIf { isAcceptableTarget(de, it) }
+                drag.updateExternalHover(hit)
+            }
+
+            override fun onMoved(event: DragAndDropEvent) {
+                val de = event.toAndroidDragEvent()
+                val hit = drag.hitExternal(Offset(de.x, de.y))
+                    ?.takeIf { isAcceptableTarget(de, it) }
+                drag.updateExternalHover(hit)
+            }
+
+            override fun onExited(event: DragAndDropEvent) {
+                drag.updateExternalHover(null)
+            }
+
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                val de = event.toAndroidDragEvent()
+                val copyHeld = drag.externalCopyMode
+                val targetDest = drag.hitExternal(Offset(de.x, de.y))
+                    ?.takeIf { isAcceptableTarget(de, it) }
+                drag.endExternal()
+                if (targetDest == null) return false
+
+                val sameWinState = de.localState as? WayfinderDragLocalState
+                if (sameWinState != null && sameWinState.windowId == windowDragId) return false
+                @Suppress("UNCHECKED_CAST")
+                val localPaths = sameWinState?.paths ?: (de.localState as? List<String>)
+                if (!localPaths.isNullOrEmpty()) {
+                    val copy = copyHeld || (sameWinState?.initialCopyMode ?: false)
+                    if (targetDest !in localPaths && (copy || localPaths.any { FsPath.parent(it) != targetDest })) {
+                        vm.dropOn(targetDest, localPaths, copy = copy)
+                    }
+                    return true
+                }
+                val clip = de.clipData ?: return false
+                val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
+                if (uris.isEmpty()) return false
+                val perms = activity?.requestDragAndDropPermissions(de)
+                vm.handleExternalDrop(
+                    uris = uris,
+                    dest = targetDest,
+                    clipDescription = clip.description,
+                    copy = copyHeld,
+                ) { perms?.release() }
+                return true
+            }
+
+            override fun onEnded(event: DragAndDropEvent) {
+                drag.endExternal()
+            }
+        }
+    }
+    return this.dragAndDropTarget(
+        shouldStartDragAndDrop = { e ->
+            val mimes = e.mimeTypes()
+            if (MIME_WAYFINDER_TAB in mimes) {
+                false
+            } else {
+                val de = runCatching { e.toAndroidDragEvent() }.getOrNull()
+                val local = de?.localState as? WayfinderDragLocalState
+                if (local != null && local.windowId == windowDragId) {
+                    false
+                } else {
+                    val desc = de?.clipDescription
+                    mimes.isNotEmpty() || (desc != null && desc.mimeTypeCount > 0)
+                }
+            }
+        },
+        target = target,
+    )
 }
 
 /**
@@ -669,94 +783,26 @@ private fun VerticalScrollbarTrack(
 
 // ------------------------------------------------------------------ Cross-App Outbound Drag & Drop
 
-private const val MAX_OUTBOUND_DRAG_URIS = 128
-
 /**
- * Builds outbound [ClipData] for single or multi-file cross-app drag-and-drop.
+ * Builds outbound [ClipData] for single or multi-item cross-app drag-and-drop (files and folders).
  * Returns `(clipData, hasGrantableContentUris)`.
  *
- * When one or more grantable `content://` URIs exist, non-URI items (such as directories or remote virtual paths)
- * are excluded from the cross-app [ClipData] so external drop targets never encounter null-URI items or
- * `text/plain` MIME degradation, while [WayfinderDragLocalState] retains the full in-window [paths] list.
+ * Delegates URI resolution and permission verification to [OutboundDragResolver], preferring
+ * canonical `MediaStore.Files` (`external_primary`) and `DocumentsContract` URIs so drags onto
+ * Android desktop Home Screen and other apps support both files and folders seamlessly.
  */
-internal fun buildOutboundDragClipData(ctx: Context, paths: List<String>): Pair<ClipData, Boolean>? {
-    if (paths.isEmpty()) return null
-    val uriItems = ArrayList<Pair<ClipData.Item, String>>(paths.size.coerceAtMost(MAX_OUTBOUND_DRAG_URIS))
-    val persistedReadPrefixes by lazy(LazyThreadSafetyMode.NONE) {
-        runCatching {
-            ctx.contentResolver.persistedUriPermissions
-                .filter { it.isReadPermission }
-                .map { perm -> perm.uri to (perm.uri.toString().trimEnd('/') + "/") }
-        }.getOrDefault(emptyList())
-    }
-
-    for (path in paths) {
-        if (uriItems.size >= MAX_OUTBOUND_DRAG_URIS) break
-        val uriAndMime = resolveDragUriAndMime(ctx, path) { docUri ->
-            hasSnapshotReadUriGrant(ctx, docUri, persistedReadPrefixes)
-        }
-        if (uriAndMime != null) {
-            uriItems += ClipData.Item(uriAndMime.first) to uriAndMime.second
-        }
-    }
-
-    val label = if (paths.size == 1) FsPath.name(paths[0]).ifEmpty { ctx.getString(com.droid.wayfinder.R.string.file_kind_other) } else ctx.icuString(com.droid.wayfinder.R.string.item_count_plural, paths.size)
-    if (uriItems.isEmpty()) {
-        return ClipData.newPlainText(label, label) to false
-    }
-
-    val mimeTypes = uriItems.map { it.second }.distinct().toTypedArray()
-    val clip = ClipData(ClipDescription(label, mimeTypes), uriItems[0].first)
-    for (i in 1 until uriItems.size) {
-        clip.addItem(uriItems[i].first)
-    }
-    return clip to true
-}
-
-private fun hasSnapshotReadUriGrant(
+internal fun buildOutboundDragClipData(
     ctx: Context,
-    uri: Uri,
-    persistedReadPrefixes: List<Pair<Uri, String>>,
-): Boolean {
-    val uriStr = uri.toString()
-    if (persistedReadPrefixes.any { (permUri, prefix) -> uri == permUri || uriStr.startsWith(prefix) }) {
-        return true
-    }
-    if (uri.authority == com.droid.wayfinder.data.SystemDocumentsBridge.EXTERNAL_STORAGE_AUTHORITY &&
-        !DocumentsContract.isTreeUri(uri)
-    ) {
-        return false
-    }
-    return ctx.checkUriPermission(
-        uri,
-        Process.myPid(),
-        Process.myUid(),
-        Intent.FLAG_GRANT_READ_URI_PERMISSION,
-    ) == PackageManager.PERMISSION_GRANTED
-}
-
-private inline fun resolveDragUriAndMime(
-    ctx: Context,
-    path: String,
-    hasReadGrant: (Uri) -> Boolean,
-): Pair<Uri, String>? {
-    if (FsPath.isSaf(path) || FsPath.isDoc(path)) {
-        val docUri = com.droid.wayfinder.data.SystemDocumentsBridge.toDocumentsContractUri(path, tree = false)
-            ?.takeIf(hasReadGrant)
-            ?: return null
-        val ext = FsPath.name(path).substringAfterLast('.', "").lowercase()
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
-        return docUri to mime
-    }
-    if (!FsPath.isLocalFile(path) || FileInfo.isSymlink(path)) return null
-    val file = runCatching { File(path).canonicalFile }.getOrNull() ?: return null
-    if (!file.isFile) return null
-    val uri = runCatching {
-        FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
-    }.getOrNull() ?: return null
-    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
-    return uri to mime
-}
+    paths: List<String>,
+    safMounts: List<SafMount> = emptyList(),
+    knownDirPaths: Set<String> = emptySet(),
+): Pair<ClipData, Boolean>? =
+    OutboundDragResolver.buildPayload(
+        ctx = ctx,
+        paths = paths,
+        safMounts = safMounts,
+        knownDirPaths = knownDirPaths,
+    )?.let { it.clipData to it.hasContentUris }
 
 /** Custom [View.DragShadowBuilder] rendering a crisp pill card plus a count badge when dragging multiple items. */
 internal class WayfinderDragShadowBuilder(
@@ -765,7 +811,7 @@ internal class WayfinderDragShadowBuilder(
 ) : View.DragShadowBuilder() {
     private val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
     private val title: String = when {
-        paths.isEmpty() -> context.getString(com.droid.wayfinder.R.string.file_kind_other)
+        paths.isEmpty() -> context.getString(com.droid.wayfinder.R.string.drag_single_file_fallback)
         paths.size == 1 -> FsPath.name(paths[0]).ifEmpty { paths[0] }.let { if (it.length > 28) it.take(25) + "…" else it }
         else -> context.icuString(com.droid.wayfinder.R.string.drag_more_items_plural, paths.size - 1, FsPath.name(paths[0]).take(20))
     }
@@ -833,32 +879,37 @@ internal class WayfinderDragShadowBuilder(
 }
 
 /**
- * Starts a system-level [View.startDragAndDrop] session carrying `content://` URIs for cross-app drops
- * and [WayfinderDragLocalState] for same-window drops. Returns `true` if Android accepted the drag.
+ * Starts a system-level [View.startDragAndDrop] session carrying `content://` URIs for cross-app
+ * drops (including desktop Home Screen files/folders) and [WayfinderDragLocalState] for
+ * same-window drops. Returns `true` if Android accepted the drag.
  */
 internal fun startSystemFileDrag(
     view: View,
     windowId: Int,
     paths: List<String>,
     initialCopyMode: Boolean = false,
+    safMounts: List<SafMount> = emptyList(),
+    knownDirPaths: Set<String> = emptySet(),
 ): Boolean {
     // Robolectric's ShadowView.startDragAndDrop returns true without dispatching DragEvents;
     // fall back to in-process DragController during JVM Robolectric UI tests.
     if (android.os.Build.FINGERPRINT == "robolectric") return false
-    val built = buildOutboundDragClipData(view.context, paths) ?: return false
-    val (clip, hasContentUris) = built
+    val payload = OutboundDragResolver.buildPayload(
+        ctx = view.context,
+        paths = paths,
+        safMounts = safMounts,
+        knownDirPaths = knownDirPaths,
+        preferCache = true,
+        allowBlockingIpc = false,
+        initialCopyMode = initialCopyMode,
+    ) ?: return false
     val shadow = WayfinderDragShadowBuilder(view.context, paths)
-    val flags = if (hasContentUris) {
-        View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ
-    } else {
-        0
-    }
     return runCatching {
         view.startDragAndDrop(
-            clip,
+            payload.clipData,
             shadow,
             WayfinderDragLocalState(windowId = windowId, paths = paths, initialCopyMode = initialCopyMode),
-            flags,
+            payload.dragFlags(),
         )
     }.getOrDefault(false)
 }

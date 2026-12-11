@@ -534,6 +534,86 @@ class DocFileSystem(private val context: Context) : RemoteFileSystem {
         }
     }
 
+    /**
+     * Creates a child directory named [name] directly inside [parentPath] (`doc://<authority>/<parentDocId>`)
+     * and returns the provider-assigned `doc://<authority>/<createdDocId>` path so callers work
+     * reliably on opaque-ID `DocumentsProvider`s (such as Google Drive, MTP, or Linux files).
+     */
+    fun createDirectoryIn(parentPath: String, name: String): String {
+        FsPath.nameError(name)?.let { throw IOException(it) }
+        val (auth, parentDocId) = parse(parentPath)
+        val parentUri = DocumentsContract.buildDocumentUri(auth, parentDocId)
+        val createdUri = DocumentsContract.createDocument(
+            context.contentResolver,
+            parentUri,
+            DocumentsContract.Document.MIME_TYPE_DIR,
+            name,
+        ) ?: throw IOException("Failed to create folder $name")
+        val createdId = runCatching { DocumentsContract.getDocumentId(createdUri) }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: throw IOException("Failed to resolve created folder ID for $name")
+        val createdPath = "doc://$auth/$createdId"
+        SystemDocumentsBridge.registerNode(createdPath, name, "doc://$auth/$parentDocId")
+        return createdPath
+    }
+
+    /**
+     * Creates a new child document named [name] directly inside [parentPath] and opens an
+     * [AbortableOutputStream] that deletes the newly created document if the write fails or is cancelled.
+     */
+    fun openNewChildOutput(parentPath: String, name: String, explicitMime: String? = null): Pair<String, OutputStream> {
+        FsPath.nameError(name)?.let { throw IOException(it) }
+        val (auth, parentDocId) = parse(parentPath)
+        val ext = name.substringAfterLast('.', "").lowercase()
+        val mime = explicitMime?.takeIf { it.isNotBlank() && it != "*/*" }
+            ?: android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            ?: "application/octet-stream"
+        val parentUri = DocumentsContract.buildDocumentUri(auth, parentDocId)
+        val createdUri = DocumentsContract.createDocument(context.contentResolver, parentUri, mime, name)
+            ?: throw IOException("Failed to create file $name")
+        val createdId = runCatching { DocumentsContract.getDocumentId(createdUri) }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: throw IOException("Failed to resolve created file ID for $name")
+        val createdPath = "doc://$auth/$createdId"
+        SystemDocumentsBridge.registerNode(createdPath, name, "doc://$auth/$parentDocId")
+        val docUri = DocumentsContract.buildDocumentUri(auth, createdId)
+        val rawOut = runCatching { context.contentResolver.openOutputStream(docUri, "wt") }.getOrNull()
+            ?: runCatching { context.contentResolver.openOutputStream(docUri, "w") }.getOrNull()
+            ?: context.contentResolver.openOutputStream(docUri)
+            ?: run {
+                runCatching { DocumentsContract.deleteDocument(context.contentResolver, docUri) }
+                throw IOException("Cannot write to $createdPath")
+            }
+        val abortable = object : OutputStream(), AbortableOutputStream {
+            private var aborted = false
+            private var closed = false
+            override fun write(b: Int) {
+                if (aborted) throw IOException("Stream aborted")
+                rawOut.write(b)
+            }
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                if (aborted) throw IOException("Stream aborted")
+                rawOut.write(b, off, len)
+            }
+            override fun flush() {
+                if (!aborted && !closed) rawOut.flush()
+            }
+            override fun abort() {
+                if (aborted) return
+                aborted = true
+                closed = true
+                runCatching { rawOut.close() }
+                runCatching { DocumentsContract.deleteDocument(context.contentResolver, docUri) }
+            }
+            override fun close() {
+                if (closed) return
+                closed = true
+                rawOut.close()
+            }
+        }
+        return createdPath to abortable
+    }
+
     override fun createFile(path: String) {
         createFileWithMime(path, null)
     }

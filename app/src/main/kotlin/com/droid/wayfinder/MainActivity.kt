@@ -444,10 +444,12 @@ class MainActivity : ComponentActivity() {
          */
         internal fun localPathForContentUri(context: android.content.Context, uri: Uri, primaryStorageRoot: String): String? {
             if (uri.authority == "${context.packageName}.fileprovider") return null
-            fun ok(p: String?): String? = p?.takeIf {
-                (it.startsWith("/storage/") || com.droid.wayfinder.data.FsPath.isWithin(primaryStorageRoot, it)) &&
-                    !it.contains('\u0000') && ".." !in it.split('/') && java.io.File(it).exists()
-            }?.let { com.droid.wayfinder.data.FsPath.normalize(it) }
+            if (com.droid.wayfinder.data.InboundDropResolver.isMediaAuthority(uri)) {
+                return com.droid.wayfinder.data.InboundDropResolver
+                    .resolveMediaStoreLocalPath(context, uri, primaryStorageRoot)
+            }
+            fun ok(p: String?): String? =
+                com.droid.wayfinder.data.InboundDropResolver.validateLocalSharedPath(context, p, primaryStorageRoot)
             var displayName: String? = null
             runCatching {
                 context.contentResolver.query(uri, null, null, null, null)?.use { c ->

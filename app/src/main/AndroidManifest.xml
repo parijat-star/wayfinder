@@ -115,6 +115,14 @@
                 <data android:mimeType="resource/folder" />
                 <data android:mimeType="inode/directory" />
             </intent-filter>
+            <!-- Desktop Home Screen folders (Launcher3 opens MediaStore directory URIs with vnd.android.document/directory). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:host="media" />
+                <data android:mimeType="vnd.android.document/directory" />
+            </intent-filter>
             <!-- Archive browsing (.zip, .tar.gz, .tgz, .tar) opened directly in Wayfinder. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

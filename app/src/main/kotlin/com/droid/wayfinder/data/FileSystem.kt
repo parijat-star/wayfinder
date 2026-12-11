@@ -99,5 +99,47 @@ class LocalFileSystem : FileSystem {
     }
 
     override fun openInput(path: String): InputStream = File(path).inputStream().buffered(64 * 1024)
-    override fun openOutput(path: String): OutputStream = File(path).outputStream().buffered(64 * 1024)
+    override fun openOutput(path: String): OutputStream = LocalAbortableOutputStream(File(path))
+
+    private class LocalAbortableOutputStream(private val file: File) : OutputStream(), AbortableOutputStream {
+        private val raw = file.outputStream()
+        private val buffered = raw.buffered(64 * 1024)
+        private var aborted = false
+        private var closed = false
+
+        override fun write(b: Int) {
+            if (aborted) throw IOException("Stream aborted")
+            buffered.write(b)
+        }
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (aborted) throw IOException("Stream aborted")
+            buffered.write(b, off, len)
+        }
+
+        override fun flush() {
+            if (!aborted && !closed) buffered.flush()
+        }
+
+        override fun abort() {
+            if (aborted) return
+            aborted = true
+            closed = true
+            runCatching { raw.close() }
+            runCatching { file.delete() }
+        }
+
+        override fun close() {
+            if (closed) {
+                if (aborted) runCatching { file.delete() }
+                return
+            }
+            closed = true
+            try {
+                buffered.close()
+            } finally {
+                if (aborted) runCatching { file.delete() }
+            }
+        }
+    }
 }

@@ -7,13 +7,17 @@ import android.app.Application
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
+import android.content.ClipDescription
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.usb.UsbManager
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.storage.StorageManager
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -42,7 +46,11 @@ import com.droid.wayfinder.data.LocalDirObserverFactory
 import com.droid.wayfinder.data.WatchedTabSnapshot
 import com.droid.wayfinder.data.WorkProfileTarget
 import com.droid.wayfinder.data.FsPath
+import com.droid.wayfinder.data.InboundContentItem
+import com.droid.wayfinder.data.InboundDropPlan
+import com.droid.wayfinder.data.InboundDropResolver
 import com.droid.wayfinder.data.LocalFileSystem
+import com.droid.wayfinder.data.LocalUriResolver
 import com.droid.wayfinder.data.NetworkDiscovery
 import com.droid.wayfinder.data.DropboxAccount
 import com.droid.wayfinder.data.DropboxAccountStore
@@ -98,6 +106,7 @@ import com.droid.wayfinder.data.naturalCompare
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -155,6 +164,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         internal const val EPHEMERAL_TOAST_DURATION_MS = 1_500L
         internal const val PREVIEW_ARCHIVE_DEBOUNCE_MS = 200L
         private const val PREVIEW_META_CACHE_MAX = 64
+        private const val MAX_IMPORT_TREE_DEPTH = 32
+        private const val MAX_IMPORT_TREE_ITEMS = 10_000
         private val ADDRESS_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
     }
 
@@ -260,6 +271,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private var shortcutSyncJob: Job? = null
     private val shortcutSyncMutex = kotlinx.coroutines.sync.Mutex()
     private val shortcutSyncGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private var externalDragRefreshJob: Job? = null
+    internal var externalDragProbeDelaysMs: LongArray = longArrayOf(200L, 450L, 900L, 1600L)
     @Volatile private var lastPublishedShortcuts: Pair<java.util.Locale, List<com.droid.wayfinder.data.AppShortcutSpec>>? = null
     private var directoryIndexJob: Job? = null
     private val directoryIndexGen = java.util.concurrent.atomic.AtomicLong(0L)
@@ -883,6 +896,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         dropboxAuthJob = null
         shortcutSyncJob?.cancel()
         shortcutSyncJob = null
+        externalDragRefreshJob?.cancel()
+        externalDragRefreshJob = null
         directoryIndexGen.incrementAndGet()
         directoryIndexJob?.cancel()
         directoryIndexJob = null
@@ -2001,6 +2016,91 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (_state.value.dialog is Dialog.SmbAuth) return
         val saved = servers.get(host)
         _state.update { it.copy(dialog = Dialog.SmbAuth(host, saved?.user.orEmpty(), saved?.domain.orEmpty())) }
+    }
+
+    fun currentSafMounts(): List<SafMount> = safMounts
+
+    /**
+     * Called when an outbound system drag initiated from this window is accepted by an external
+     * drop target (such as the desktop Home Screen, the system Files app, or another Wayfinder
+     * window). Because external targets move files asynchronously, this probes briefly on IO and
+     * refreshes affected tabs as soon as moved items leave their source directory.
+     */
+    fun onExternalDragAccepted(draggedPaths: List<String>) {
+        if (draggedPaths.isEmpty()) return
+        com.droid.wayfinder.data.OutboundDragResolver.invalidateCache()
+        val localPaths = draggedPaths.filter { FsPath.isLocalFile(it) }
+        val docOrSafPaths = draggedPaths.filter { FsPath.isDoc(it) || FsPath.isSaf(it) }
+        if (localPaths.isEmpty() && docOrSafPaths.isEmpty()) return
+
+        externalDragRefreshJob?.cancel()
+        externalDragRefreshJob = viewModelScope.launch {
+            val homeScreenDir = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(Environment.getExternalStorageDirectory(), "Home screen")
+                    FsPath.normalize(runCatching { dir.canonicalPath }.getOrDefault(dir.path))
+                }.getOrNull()
+            }
+            val affectedParents = HashSet<String>().apply {
+                for (p in draggedPaths) {
+                    FsPath.parent(p)?.let { add(FsPath.normalize(it)) }
+                }
+                if (homeScreenDir != null) add(homeScreenDir)
+            }
+
+            val remaining = localPaths.toMutableList()
+            var refreshedHomeScreen = false
+            val probeDelaysMs = externalDragProbeDelaysMs
+            for ((idx, delayMs) in probeDelaysMs.withIndex()) {
+                delay(delayMs)
+                val missing = if (remaining.isEmpty()) {
+                    emptyList()
+                } else {
+                    withContext(Dispatchers.IO) { remaining.filter { !File(it).exists() } }
+                }
+                val showingHomeScreen = homeScreenDir != null && _state.value.tabs.any {
+                    FsPath.normalize(it.path).equals(homeScreenDir, ignoreCase = true)
+                }
+                val shouldRefreshDocOrSaf = docOrSafPaths.isNotEmpty() && idx == 0
+                if (missing.isNotEmpty() || shouldRefreshDocOrSaf || (showingHomeScreen && !refreshedHomeScreen)) {
+                    if (missing.isNotEmpty()) {
+                        remaining.removeAll(missing.toSet())
+                        invalidateRecentsCache()
+                        refreshDirectoryIndex(force = false)
+                    }
+                    if (showingHomeScreen) refreshedHomeScreen = true
+                    reloadTabsAffectedByExternalChange(affectedParents)
+                    if (remaining.isEmpty()) break
+                }
+            }
+        }
+    }
+
+    private fun reloadTabsAffectedByExternalChange(affectedParents: Set<String>) {
+        val s = _state.value
+        fun isAffected(tabPath: String): Boolean {
+            val norm = FsPath.normalize(tabPath)
+            if (norm == FsPath.RECENTS_ROOT) return true
+            return affectedParents.any { parent ->
+                norm.equals(parent, ignoreCase = true) ||
+                    FsPath.isWithin(parent, norm) ||
+                    FsPath.isWithin(norm, parent)
+            }
+        }
+        val visibleIds = buildSet {
+            add(s.activeId)
+            if (s.dualPane) s.secondary?.let { add(it.id) }
+        }
+        for (t in s.tabs) {
+            if (!isAffected(t.path)) continue
+            if (t.id in visibleIds) {
+                load(t.id, keepSelection = true)
+            } else {
+                loadJobs.remove(t.id)?.cancel()
+                stale += t.id
+            }
+        }
+        s.tree.expanded.filter { isAffected(it) }.forEach { ensureChildren(it, force = true) }
     }
 
     fun refresh() {
@@ -4200,7 +4300,30 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 val s = _state.value
                 val target = listOfNotNull(s.active, s.otherPane).firstOrNull { it.path == dest } ?: s.active
                 updateTab(target.id) { it.copy(selection = res.map { r -> r.target }.toSet()) }
+                scanLocalMediaPaths(
+                    buildList {
+                        for (r in res) {
+                            if (FsPath.isLocalFile(r.target)) add(r.target)
+                            if (move && FsPath.isLocalFile(r.source)) add(r.source)
+                        }
+                    },
+                )
             }
+        }
+    }
+
+    /**
+     * Triggers an asynchronous, non-blocking MediaStore scan for affected local file/directory paths
+     * so external MediaStore observers (including Android desktop Launcher3's `HomeScreenFilesProvider`)
+     * stay immediately in sync when Wayfinder moves, copies, trashes, deletes, or restores items.
+     */
+    private fun scanLocalMediaPaths(paths: Collection<String>) {
+        com.droid.wayfinder.data.OutboundDragResolver.invalidateCache()
+        if (Build.FINGERPRINT == "robolectric") return
+        val local = paths.filter { FsPath.isLocalFile(it) }.distinct()
+        if (local.isEmpty()) return
+        runCatching {
+            MediaScannerConnection.scanFile(app, local.toTypedArray(), null, null)
         }
     }
 
@@ -4220,6 +4343,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             _state.update { s ->
                 s.copy(directoryIndex = paths.fold(s.directoryIndex) { idx, p -> idx.removedWithin(p) })
             }
+            scanLocalMediaPaths(res.map { it.original })
             toast(
                 if (res.size == 1) str(com.droid.wayfinder.R.string.toast_moved_single_to_trash, FsPath.name(res[0].original))
                 else icuStr(com.droid.wayfinder.R.string.toast_moved_many_to_trash_plural, res.size),
@@ -4238,6 +4362,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             _state.update { s ->
                 s.copy(directoryIndex = paths.fold(s.directoryIndex) { idx, p -> idx.removedWithin(p) })
             }
+            scanLocalMediaPaths(paths)
         }
     }
 
@@ -4249,7 +4374,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun restoreFromTrash() {
         val paths = selectionPaths().filter { trash.originalOf(it) != null }
         if (paths.isEmpty()) return
-        launchOp(str(com.droid.wayfinder.R.string.op_restoring), { _ -> paths.map { trash.restore(it) } }) { toast(icuStr(com.droid.wayfinder.R.string.toast_restored_plural, it.size)) }
+        launchOp(str(com.droid.wayfinder.R.string.op_restoring), { _ -> paths.map { trash.restore(it) } }) { restored ->
+            scanLocalMediaPaths(restored)
+            toast(icuStr(com.droid.wayfinder.R.string.toast_restored_plural, restored.size))
+        }
     }
 
     fun emptyTrash() { launchOp(str(com.droid.wayfinder.R.string.op_emptying_trash), { _ -> trash.empty() }) { toast(str(com.droid.wayfinder.R.string.toast_trash_emptied)) } }
@@ -4355,6 +4483,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             val target = FsPath.child(dir, n)
             if (repo.fs(dir).exists(target)) throw java.io.IOException("\"$n\" already exists")
             if (folder) repo.fs(dir).mkdir(target) else repo.fs(dir).createFile(target)
+            scanLocalMediaPaths(listOf(target))
             target
         }) { target ->
             record(Undo.Created(listOf(target)))
@@ -4845,64 +4974,386 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     // ---------------------------------------------------------------- import (drop from other apps)
 
-    /** Copies content URIs dropped from other apps into [dest]; [onDone] releases the drag permissions. */
+    /**
+     * Handles an inbound system drag-and-drop from another app (such as Android's desktop Home Screen
+     * via Launcher3, the system Files app, or browsers/messaging apps) into [dest].
+     *
+     * Resolves URIs off the main thread:
+     * - Local shared-storage files and folders (e.g. `MediaStore.Files` URIs from the desktop Home Screen
+     *   or `ExternalStorageProvider` URIs from Files) transfer directly via [dropOn] — moving on the
+     *   same local volume by default (or copying when [copy] / `Ctrl` is active or across volumes/remotes)
+     *   and supporting both files and nested folders without `EISDIR`.
+     * - Other `content://` URIs import cleanly via [importContentItems], including recursive SAF trees.
+     */
+    fun handleExternalDrop(
+        uris: List<Uri>,
+        dest: String,
+        clipDescription: ClipDescription? = null,
+        copy: Boolean = false,
+        onDone: () -> Unit = {},
+    ) {
+        if (uris.isEmpty()) { onDone(); return }
+        if (!InboundDropResolver.isAcceptableExternalDropTarget(dest)) {
+            toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
+            onDone()
+            return
+        }
+        val primaryRoot = _state.value.primaryRootPath ?: LocalUriResolver.defaultPrimaryRoot()
+        viewModelScope.launch {
+            val plan = try {
+                withContext(Dispatchers.IO) {
+                    InboundDropResolver.resolve(
+                        ctx = app,
+                        uris = uris,
+                        destDir = dest,
+                        clipDescription = clipDescription,
+                        ctrlPressed = copy,
+                        primaryStorageRoot = primaryRoot,
+                    )
+                }
+            } catch (t: Throwable) {
+                onDone()
+                toast(t.message ?: str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
+                return@launch
+            }
+            when (plan) {
+                is InboundDropPlan.LocalTransfer -> {
+                    onDone()
+                    dropOn(dest, plan.paths, copy = !plan.move)
+                }
+                is InboundDropPlan.ContentImport -> {
+                    if (plan.items.isEmpty()) {
+                        onDone()
+                        return@launch
+                    }
+                    importContentItems(plan.items, dest, onDone)
+                }
+            }
+        }
+    }
+
+    /** Copies content URIs dropped or picked from other apps into [dest]; [onDone] releases drag permissions. */
     fun importUris(uris: List<Uri>, dest: String, onDone: () -> Unit = {}) {
         if (uris.isEmpty()) { onDone(); return }
         val destDir = if (dest == FsPath.PHONE_ROOT) {
             quickShareDir().absolutePath
         } else dest
         if (FsPath.isReadOnly(destDir) || trash.isInTrash(destDir)) { toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here)); onDone(); return }
-        val cr = app.contentResolver
+        val primaryRoot = _state.value.primaryRootPath ?: LocalUriResolver.defaultPrimaryRoot()
         launchOp(str(com.droid.wayfinder.R.string.op_importing), { report ->
-            val out = ArrayList<String>()
             try {
-                uris.forEachIndexed { i, uri ->
-                    // Only content:// URIs from other apps: file:// (or our own provider) would let the dragging app
-                    // make us copy our private files (e.g. saved server credentials) to shared storage.
-                    if (!isImportable(uri)) throw java.io.IOException("Can't import this item (unsupported source)")
-                    PhoneDetector.extractQuickAccessRootId(uri)?.let { settings.lastQuickAccessRootId = it }
-                    val raw = runCatching {
-                        cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                            if (c.moveToFirst()) c.getString(0) else null
+                val plan = InboundDropResolver.resolve(
+                    ctx = app,
+                    uris = uris,
+                    destDir = destDir,
+                    ctrlPressed = true,
+                    primaryStorageRoot = primaryRoot,
+                )
+                val items = when (plan) {
+                    is InboundDropPlan.LocalTransfer -> plan.paths.map { p ->
+                        InboundContentItem(
+                            uri = uris.first(),
+                            displayName = FileInfo.sanitizeFileName(
+                                FsPath.name(p),
+                                str(com.droid.wayfinder.R.string.import_fallback_item_name),
+                            ),
+                            isDirectory = java.io.File(p).isDirectory,
+                            localPath = p,
+                        )
+                    }
+                    is InboundDropPlan.ContentImport -> plan.items
+                }
+                executeContentImport(items, destDir, report)
+            } finally { onDone() }
+        }) { out ->
+            onContentImportFinished(out, dest, destDir)
+        }
+    }
+
+    private fun importContentItems(items: List<InboundContentItem>, dest: String, onDone: () -> Unit) {
+        if (items.isEmpty()) { onDone(); return }
+        val destDir = if (dest == FsPath.PHONE_ROOT) {
+            quickShareDir().absolutePath
+        } else dest
+        if (FsPath.isReadOnly(destDir) || trash.isInTrash(destDir)) { toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here)); onDone(); return }
+        launchOp(str(com.droid.wayfinder.R.string.op_importing), { report ->
+            try {
+                executeContentImport(items, destDir, report)
+            } finally { onDone() }
+        }) { out ->
+            onContentImportFinished(out, dest, destDir)
+        }
+    }
+
+    private fun uniqueImportChildName(parentDir: String, desiredName: String): String {
+        val fs = repo.fs(parentDir)
+        if (!FsPath.isDoc(parentDir)) {
+            return ops.uniqueName(parentDir, desiredName)
+        }
+        // Opaque-ID DocumentsProviders assign arbitrary document IDs rather than path suffixes,
+        // so check existing child display names directly via list(parentDir).
+        val existingNames = runCatching { fs.list(parentDir).mapTo(HashSet()) { it.name } }.getOrDefault(emptySet())
+        if (desiredName !in existingNames) return desiredName
+        val dot = desiredName.lastIndexOf('.')
+        val (base, ext) = if (dot > 0) desiredName.substring(0, dot) to desiredName.substring(dot) else desiredName to ""
+        var n = 1
+        while ("$base ($n)$ext" in existingNames) {
+            if (++n > 10_000) throw java.io.IOException("Couldn't find a free name for $desiredName")
+        }
+        return "$base ($n)$ext"
+    }
+
+    private suspend fun executeContentImport(
+        items: List<InboundContentItem>,
+        destDir: String,
+        report: (Progress) -> Unit,
+    ): List<String> {
+        val progressTitle = str(com.droid.wayfinder.R.string.op_importing)
+        val out = ArrayList<String>()
+        items.forEachIndexed { i, item ->
+            // Only content:// URIs from other apps: file:// (or our own provider) would let the dragging app
+            // make us copy our private files (e.g. saved server credentials) to shared storage.
+            if (item.localPath == null && !isImportable(item.uri)) {
+                throw java.io.IOException(str(com.droid.wayfinder.R.string.import_error_unsupported_source))
+            }
+            PhoneDetector.extractQuickAccessRootId(item.uri)?.let { settings.lastQuickAccessRootId = it }
+            report(Progress(progressTitle, doneItems = i, totalItems = items.size, current = item.displayName))
+            if (item.localPath != null) {
+                val copied = ops.transfer(listOf(item.localPath), destDir, move = false, Conflict.KeepBoth, report)
+                out += copied.map { it.target }
+            } else if (item.isDirectory) {
+                if (DocumentsContract.isTreeUri(item.uri)) {
+                    val docId = runCatching { DocumentsContract.getDocumentId(item.uri) }
+                        .getOrElse { runCatching { DocumentsContract.getTreeDocumentId(item.uri) }.getOrNull() }
+                        ?: throw java.io.IOException(
+                            str(com.droid.wayfinder.R.string.import_error_folder_unsupported, item.displayName),
+                        )
+                    val uniqueDirName = uniqueImportChildName(destDir, item.displayName)
+                    val importedCount = intArrayOf(0)
+                    var createdTopDir: String? = null
+                    try {
+                        val actualDir = importSafTreeDirectory(
+                            treeUri = item.uri,
+                            parentDocId = docId,
+                            parentDestDir = destDir,
+                            dirName = uniqueDirName,
+                            destRoot = destDir,
+                            depth = 0,
+                            importedCount = importedCount,
+                            progressTitle = progressTitle,
+                            doneTopItems = i,
+                            totalTopItems = items.size,
+                            report = report,
+                            onTopDirCreated = { createdTopDir = it },
+                        )
+                        out += actualDir
+                    } catch (t: Throwable) {
+                        createdTopDir?.let { partial ->
+                            runCatching { repo.fs(destDir).delete(partial) }
                         }
-                    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
-                    val name = FileInfo.sanitizeFileName(raw, "Imported file ${i + 1}")
-                    report(Progress(str(com.droid.wayfinder.R.string.op_importing), doneItems = i, totalItems = uris.size, current = name))
-                    val target = FsPath.child(destDir, ops.uniqueName(destDir, name))
-                    val input = cr.openInputStream(uri) ?: throw java.io.IOException("Can't read $name")
-                    input.use { inp ->
-                        repo.fs(destDir).openOutput(target).apply {
-                            try {
-                                val buf = ByteArray(256 * 1024)
-                                while (true) {
-                                    currentCoroutineContext().ensureActive() // cancellable (endless / huge streams)
-                                    val n = inp.read(buf)
-                                    if (n < 0) break
-                                    write(buf, 0, n)
-                                }
-                            } catch (t: Throwable) {
-                                (this as? com.droid.wayfinder.data.AbortableOutputStream)?.abort()
-                                throw t
-                            } finally {
-                                close()
+                        throw t
+                    }
+                } else {
+                    throw java.io.IOException(
+                        str(com.droid.wayfinder.R.string.import_error_folder_unsupported, item.displayName),
+                    )
+                }
+            } else {
+                val uniqueFileName = uniqueImportChildName(destDir, item.displayName)
+                out += streamContentUri(
+                    uri = item.uri,
+                    name = uniqueFileName,
+                    parentDir = destDir,
+                    destRoot = destDir,
+                    progressTitle = progressTitle,
+                    doneItems = i,
+                    totalItems = items.size,
+                    report = report,
+                )
+            }
+        }
+        return out
+    }
+
+    private suspend fun importSafTreeDirectory(
+        treeUri: Uri,
+        parentDocId: String,
+        parentDestDir: String,
+        dirName: String,
+        destRoot: String,
+        depth: Int,
+        importedCount: IntArray,
+        progressTitle: String,
+        doneTopItems: Int,
+        totalTopItems: Int,
+        report: (Progress) -> Unit,
+        onTopDirCreated: ((String) -> Unit)? = null,
+    ): String {
+        if (depth > MAX_IMPORT_TREE_DEPTH) {
+            throw java.io.IOException(str(com.droid.wayfinder.R.string.import_error_nesting_too_deep))
+        }
+        currentCoroutineContext().ensureActive()
+        val fs = repo.fs(destRoot)
+        val actualDir = if (fs is com.droid.wayfinder.data.DocFileSystem) {
+            fs.createDirectoryIn(parentDestDir, dirName)
+        } else {
+            val targetDir = FsPath.child(parentDestDir, dirName)
+            fs.mkdir(targetDir)
+            targetDir
+        }
+        if (depth == 0) {
+            onTopDirCreated?.invoke(actualDir)
+        }
+
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+        val children = ArrayList<Triple<String, String, Boolean>>()
+        app.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+            val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            if (idIdx < 0) return@use
+            while (c.moveToNext()) {
+                currentCoroutineContext().ensureActive()
+                if (importedCount[0]++ >= MAX_IMPORT_TREE_ITEMS) {
+                    throw java.io.IOException(str(com.droid.wayfinder.R.string.import_error_too_many_items))
+                }
+                val childId = c.getString(idIdx)?.takeIf { it.isNotBlank() } ?: continue
+                val rawName = if (nameIdx >= 0 && !c.isNull(nameIdx)) c.getString(nameIdx) else null
+                val name = FileInfo.sanitizeFileName(
+                    rawName,
+                    str(com.droid.wayfinder.R.string.import_fallback_numbered_name, importedCount[0]),
+                )
+                val mime = if (mimeIdx >= 0 && !c.isNull(mimeIdx)) c.getString(mimeIdx) else null
+                val isDir = mime.equals(DocumentsContract.Document.MIME_TYPE_DIR, ignoreCase = true)
+                children += Triple(childId, name, isDir)
+            }
+        }
+        for ((childId, name, isDir) in children) {
+            val uniqueChild = uniqueImportChildName(actualDir, name)
+            if (isDir) {
+                importSafTreeDirectory(
+                    treeUri = treeUri,
+                    parentDocId = childId,
+                    parentDestDir = actualDir,
+                    dirName = uniqueChild,
+                    destRoot = destRoot,
+                    depth = depth + 1,
+                    importedCount = importedCount,
+                    progressTitle = progressTitle,
+                    doneTopItems = doneTopItems,
+                    totalTopItems = totalTopItems,
+                    report = report,
+                )
+            } else {
+                val childDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                streamContentUri(
+                    uri = childDocUri,
+                    name = uniqueChild,
+                    parentDir = actualDir,
+                    destRoot = destRoot,
+                    progressTitle = progressTitle,
+                    doneItems = doneTopItems,
+                    totalItems = totalTopItems,
+                    report = report,
+                )
+            }
+        }
+        return actualDir
+    }
+
+    private suspend fun streamContentUri(
+        uri: Uri,
+        name: String,
+        parentDir: String,
+        destRoot: String,
+        progressTitle: String,
+        doneItems: Int,
+        totalItems: Int,
+        report: (Progress) -> Unit,
+    ): String {
+        val knownSize = runCatching {
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0).coerceAtLeast(0L) else 0L
+            } ?: 0L
+        }.getOrDefault(0L)
+        val input = app.contentResolver.openInputStream(uri)
+            ?: throw java.io.IOException(str(com.droid.wayfinder.R.string.import_error_cannot_read, name))
+        val fs = repo.fs(destRoot)
+        input.use { inp ->
+            val (actualTarget, outStream) = if (fs is com.droid.wayfinder.data.DocFileSystem) {
+                fs.openNewChildOutput(parentDir, name)
+            } else {
+                val target = FsPath.child(parentDir, name)
+                target to fs.openOutput(target)
+            }
+            var failed = false
+            try {
+                outStream.apply {
+                    try {
+                        val buf = ByteArray(256 * 1024)
+                        var written = 0L
+                        var lastReportNs = 0L
+                        while (true) {
+                            currentCoroutineContext().ensureActive() // cancellable (endless / huge streams)
+                            val n = inp.read(buf)
+                            if (n < 0) break
+                            write(buf, 0, n)
+                            written += n
+                            val nowNs = System.nanoTime()
+                            if (nowNs - lastReportNs >= 80_000_000L) {
+                                report(
+                                    Progress(
+                                        title = progressTitle,
+                                        doneBytes = written,
+                                        totalBytes = knownSize,
+                                        doneItems = doneItems,
+                                        totalItems = totalItems,
+                                        current = name,
+                                    ),
+                                )
+                                lastReportNs = nowNs
                             }
                         }
+                    } catch (t: Throwable) {
+                        failed = true
+                        (this as? com.droid.wayfinder.data.AbortableOutputStream)?.abort()
+                        throw t
+                    } finally {
+                        runCatching { close() }
                     }
-                    out += target
                 }
-            } finally { onDone() }
-            out
-        }) { out ->
-            if (out.isNotEmpty()) {
-                record(Undo.Created(out))
-                if (dest == FsPath.PHONE_ROOT) {
-                    navigate(destDir, select = out.first())
+            } catch (t: Throwable) {
+                if (failed) {
+                    runCatching { fs.delete(actualTarget) }
                 }
-                listOfNotNull(_state.value.active, _state.value.otherPane).firstOrNull { it.path == destDir || it.path == dest }?.let { t ->
-                    updateTab(t.id) { it.copy(selection = out.toSet()) }
-                }
-                toast(if (out.size == 1) str(com.droid.wayfinder.R.string.toast_copied_single_here, FsPath.name(out[0])) else icuStr(com.droid.wayfinder.R.string.toast_copied_many_here_plural, out.size))
+                throw t
             }
+            return actualTarget
+        }
+    }
+
+    private fun onContentImportFinished(out: List<String>, dest: String, destDir: String) {
+        if (out.isNotEmpty()) {
+            record(Undo.Created(out))
+            scanLocalMediaPaths(out)
+            if (dest == FsPath.PHONE_ROOT) {
+                navigate(destDir, select = out.first())
+            }
+            listOfNotNull(_state.value.active, _state.value.otherPane).firstOrNull { it.path == destDir || it.path == dest }?.let { t ->
+                updateTab(t.id) { it.copy(selection = out.toSet()) }
+            }
+            toast(
+                if (out.size == 1) {
+                    str(com.droid.wayfinder.R.string.toast_copied_single_here, FsPath.name(out[0]))
+                } else {
+                    icuStr(com.droid.wayfinder.R.string.toast_copied_many_here_plural, out.size)
+                },
+            )
         }
     }
 
@@ -4950,14 +5401,21 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         is Undo.Moves -> Undo.Moves(
             u.items.groupBy { FsPath.parent(it.source)!! }.flatMap { (dir, list) ->
                 ops.transfer(list.map { it.target }, dir, true, Conflict.KeepBoth, report)
-            }.also { back -> remapMarks(back.map { it.source to it.target }) },
+            }.also { back ->
+                remapMarks(back.map { it.source to it.target })
+                scanLocalMediaPaths(back.flatMap { listOf(it.source, it.target) })
+            },
         )
-        is Undo.TrashOp -> Undo.Created(u.items.map { trash.restore(it.trashed) })
+        is Undo.TrashOp -> Undo.Created(
+            u.items.map { trash.restore(it.trashed) }.also { restored -> scanLocalMediaPaths(restored) },
+        )
         is Undo.Created -> {
             // Local items go to the Trash so the step can be redone; network items are deleted.
             val (remote, local) = u.paths.partition { FsPath.isRemote(it) }
             if (remote.isNotEmpty()) ops.deletePermanently(remote, report)
-            if (local.isEmpty()) null else Undo.TrashOp(trash.moveToTrash(local))
+            if (local.isEmpty()) null else Undo.TrashOp(
+                trash.moveToTrash(local).also { trashed -> scanLocalMediaPaths(trashed.map { it.original }) },
+            )
         }
     }
 
