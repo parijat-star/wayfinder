@@ -128,7 +128,11 @@ class SettingsAndIntegrationsTest {
 
         // Command Palette hides Connect Dropbox… when Dropbox is hidden
         assertNull(paletteCommands(vm, harness.s).firstOrNull { it.name == "Connect Dropbox…" })
-        assertNull(paletteFolders(vm, harness.s).firstOrNull { it.description.contains("dropbox://") })
+        assertNull(
+            paletteFolders(vm, harness.s).firstOrNull {
+                it.description.contains("dropbox://") || it.description.startsWith("Dropbox •") || it.description.contains("alex@example.com")
+            },
+        )
         assertNotNull(paletteCommands(vm, harness.s).firstOrNull { it.name == "Settings…" })
         assertNotNull(paletteCommands(vm, harness.s).firstOrNull { it.name == "Customize sidebar…" })
 
@@ -137,6 +141,7 @@ class SettingsAndIntegrationsTest {
         harness.settle()
         assertTrue(harness.s.sidebarVisibility.dropbox)
         assertNotNull(paletteCommands(vm, harness.s).firstOrNull { it.name == "Connect Dropbox…" })
+        assertNotNull(paletteFolders(vm, harness.s).firstOrNull { it.description == "Dropbox • alex@example.com" })
 
         vm.redo()
         harness.settle()

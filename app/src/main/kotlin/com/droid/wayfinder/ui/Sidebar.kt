@@ -747,7 +747,7 @@ private fun TreeItem(vm: BrowserViewModel, s: AppState, r: TreeRowData, activePa
                 HeaderAction(Icons.Outlined.Eject, stringResource(R.string.action_sign_out_item, oneDriveAcc.email)) { vm.signOutOneDrive(oneDriveAcc.accountId) }
             })
             dropboxAcc != null -> ({
-                HeaderAction(Icons.Outlined.Eject, stringResource(R.string.action_sign_out_item, dropboxAcc.email)) { vm.signOutDropbox(dropboxAcc.accountId) }
+                HeaderAction(Icons.Outlined.Eject, stringResource(R.string.action_sign_out_item, dropboxAcc.displayLabel)) { vm.signOutDropbox(dropboxAcc.accountId) }
             })
             phone != null && phone.isMounted && mount != null -> ({
                 HeaderAction(Icons.Outlined.Eject, stringResource(R.string.action_unmount_item, phone.name)) { vm.eject(mount) }

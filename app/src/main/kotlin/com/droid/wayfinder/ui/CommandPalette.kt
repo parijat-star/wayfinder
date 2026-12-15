@@ -365,7 +365,8 @@ fun paletteFolders(vm: BrowserViewModel, s: AppState): List<PaletteItem> {
     val out = ArrayList<PaletteItem>()
     fun add(path: String, kind: String) {
         if (!seen.add(path)) return
-        out += PaletteItem(s.titleOf(path), "$kind • $path", null, Icons.Outlined.Folder) { vm.navigate(path) }
+        val subtitle = if (FsPath.isDropbox(path)) s.displayPath(path) else path
+        out += PaletteItem(s.titleOf(path), "$kind • $subtitle", null, Icons.Outlined.Folder) { vm.navigate(path) }
     }
     val vis = s.sidebarVisibility
     s.pins.forEach { add(it, vm.str(R.string.pinned_section)) }
@@ -373,7 +374,17 @@ fun paletteFolders(vm: BrowserViewModel, s: AppState): List<PaletteItem> {
         vis.linuxFiles || !com.droid.wayfinder.data.GooglebookEcosystem.isLinuxLocation(it.path, it.label, s.linuxRootPath)
     }.forEach { add(it.path, vm.str(R.string.palette_kind_storage)) }
     if (vis.oneDrive) s.oneDriveAccounts.forEach { add(it.rootPath, vm.str(R.string.palette_kind_onedrive)) }
-    if (vis.dropbox) s.dropboxAccounts.forEach { add(it.rootPath, vm.str(R.string.palette_kind_dropbox)) }
+    if (vis.dropbox) {
+        val kind = vm.str(R.string.palette_kind_dropbox)
+        s.dropboxAccounts.forEach { acc ->
+            if (seen.add(acc.rootPath)) {
+                val detail = acc.email.ifBlank { acc.displayName.ifBlank { acc.sidebarTitle } }
+                out += PaletteItem(acc.sidebarTitle, "$kind • $detail", null, Icons.Outlined.Folder) {
+                    vm.navigate(acc.rootPath)
+                }
+            }
+        }
+    }
     if (vis.phone && s.phoneConnected) add(FsPath.PHONE_ROOT, vm.str(R.string.quick_access_section))
     s.recentFolders.forEach { add(it, vm.str(R.string.nav_recents)) }
     s.active.visible(s.showHidden).filter { it.isDir && !it.isServer }.forEach { add(it.path, vm.str(R.string.palette_kind_current_folder)) }
