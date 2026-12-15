@@ -102,7 +102,7 @@ fun ConnectDropboxDialog(
                     ) {
                         Text(
                             text = if (reauthAcc != null) {
-                                stringResource(R.string.cloud_sign_in_to_email, reauthAcc.email)
+                                stringResource(R.string.cloud_sign_in_to_email, reauthAcc.displayLabel)
                             } else {
                                 stringResource(R.string.dropbox_dialog_title)
                             },

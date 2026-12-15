@@ -464,6 +464,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         )
         refreshMounts()
         refreshDirectoryIndex()
+        migrateLegacyDropboxAccounts()
         if (claimedTransfer != null) {
             persist()
             load(tabs[0].id, keepSelection = true)
@@ -1564,7 +1565,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             } catch (e: RemoteAuthException) {
                 if (!silent) {
                     updateTab(id) { if (it.path == path) it.copy(loading = false, entries = emptyList(), error = TabError(e.message ?: str(com.droid.wayfinder.R.string.error_sign_in_required), e.host)) else it }
-                    if (tab.id == id) promptAuth(e.host)
+                    if (tab.id == id && _state.value.tabById(id)?.path == path) promptAuth(e.host)
                 }
             } catch (e: Exception) {
                 if (!silent) {
@@ -3954,10 +3955,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
     }
 
-    private fun remapMarks(pairs: List<Pair<String, String>>) {
+    private fun remapMarks(pairs: List<Pair<String, String>>, preserveShortcutLabels: Boolean = false) {
         if (pairs.isEmpty()) return
         com.droid.wayfinder.widget.CollectionWidgetStore(app).remapEntryIsDirHints(pairs)
-        val remappedShortcuts = com.droid.wayfinder.widget.ShortcutWidgetStore(app).remapPaths(pairs)
+        val remappedShortcuts = com.droid.wayfinder.widget.ShortcutWidgetStore(app).remapPaths(
+            pairs,
+            preserveLabels = preserveShortcutLabels,
+        )
         SharedUi.updateMarks { m -> pairs.fold(m) { acc, (a, b) -> acc.renamed(a, b) } }
         _state.update { s ->
             val rootsNow = allKnownRootPaths(s)
@@ -6592,6 +6596,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             _state.update { it.copy(dropboxAuthError = str(com.droid.wayfinder.R.string.error_dropbox_invalid_app_key)) }
             return
         }
+        val reauthAccountId = (_state.value.dialog as? Dialog.ConnectDropbox)?.reauthAccountId
+        val forceReapprove = reauthAccountId != null || dropboxStore.accounts().isNotEmpty()
         dropboxStore.defaultAppKey = key
         dropboxAuthJob?.cancel()
         _state.update {
@@ -6604,14 +6610,16 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
         dropboxAuthJob = viewModelScope.launch {
             try {
-                val account = withContext(Dispatchers.IO) {
-                    dropboxAuth.authorizeViaRedirect(
+                val result = withContext(Dispatchers.IO) {
+                    dropboxAuth.authorizeViaRedirectResult(
                         appKeyInput = key,
                         aliasLabel = aliasLabel,
+                        reauthAccountId = reauthAccountId,
+                        forceReapprove = forceReapprove,
                         onLaunchBrowser = { url -> emit(UiEvent.OpenExternalUrl(url)) },
                     )
                 }
-                onDropboxAccountConnected(account)
+                onDropboxAccountConnected(result.account, result.migratedFromAccountId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -6631,8 +6639,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             _state.update { it.copy(dropboxAuthError = str(com.droid.wayfinder.R.string.error_dropbox_invalid_app_key)) }
             return
         }
+        val reauthAccountId = (_state.value.dialog as? Dialog.ConnectDropbox)?.reauthAccountId
+        val forceReapprove = reauthAccountId != null || dropboxStore.accounts().isNotEmpty()
         try {
-            val session = dropboxAuth.startCodePasteSession(key)
+            val session = dropboxAuth.startCodePasteSession(key, forceReapprove = forceReapprove)
             _state.update {
                 it.copy(
                     dropboxDefaultAppKey = key,
@@ -6659,6 +6669,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             _state.update { it.copy(dropboxAuthError = str(com.droid.wayfinder.R.string.error_dropbox_paste_valid_code)) }
             return
         }
+        val reauthAccountId = (_state.value.dialog as? Dialog.ConnectDropbox)?.reauthAccountId
         dropboxAuthJob?.cancel()
         _state.update {
             it.copy(
@@ -6668,12 +6679,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
         dropboxAuthJob = viewModelScope.launch {
             try {
-                val account = dropboxAuth.completeCodePasteSignIn(
+                val result = dropboxAuth.completeCodePasteSignInResult(
                     session = session,
                     pastedCode = code,
                     aliasLabel = aliasLabel,
+                    reauthAccountId = reauthAccountId,
                 )
-                onDropboxAccountConnected(account)
+                onDropboxAccountConnected(result.account, result.migratedFromAccountId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -6687,8 +6699,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
     }
 
-    private fun onDropboxAccountConnected(account: DropboxAccount) {
+    private fun onDropboxAccountConnected(account: DropboxAccount, migratedFromAccountId: String? = null) {
         dropbox.disconnect(account.accountId)
+        if (!migratedFromAccountId.isNullOrBlank() && migratedFromAccountId != account.accountId) {
+            remapDropboxAccountPaths(migratedFromAccountId, account.accountId)
+        }
         returnToSettingsSection = null
         _state.update {
             it.copy(
@@ -6709,9 +6724,101 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         toast(str(com.droid.wayfinder.R.string.toast_dropbox_connected, account.sidebarTitle))
     }
 
+    private fun migrateLegacyDropboxAccounts() {
+        val legacyIds = _state.value.dropboxAccounts.filter { it.isLegacyKey }.map { it.accountId }
+        if (legacyIds.isEmpty()) return
+        viewModelScope.launch {
+            var anyMigrated = false
+            val tabsToReload = LinkedHashSet<Long>()
+            for (oldId in legacyIds) {
+                val migrated = withContext(Dispatchers.IO) {
+                    runCatching { dropboxAuth.migrateLegacyAccount(oldId) }.getOrNull()
+                }
+                if (migrated != null && migrated.accountId != oldId) {
+                    tabsToReload += remapDropboxAccountPaths(oldId, migrated.accountId, dismissIdleReauthDialog = true)
+                    anyMigrated = true
+                }
+            }
+            if (anyMigrated) refreshMounts()
+            tabsToReload.forEach { load(it) }
+        }
+    }
+
+    internal fun remapDropboxAccountPaths(
+        oldAccountId: String,
+        newAccountId: String,
+        dismissIdleReauthDialog: Boolean = false,
+    ): List<Long> {
+        val oldKey = DropboxAccountStore.sanitizeAccountKey(oldAccountId)
+        val newKey = DropboxAccountStore.sanitizeAccountKey(newAccountId)
+        if (oldKey.isEmpty() || newKey.isEmpty() || oldKey == newKey) return emptyList()
+        val oldRoot = "${RemoteUri.DROPBOX_SCHEME}://$oldKey"
+        val newRoot = "${RemoteUri.DROPBOX_SCHEME}://$newKey"
+        val tabsToReload = (_state.value.tabs + listOfNotNull(_state.value.secondary))
+            .filter { FsPath.isWithin(oldRoot, it.path) && (it.loading || it.error != null) }
+            .map { it.id }
+        fun rewrite(p: String): String = when {
+            p == oldRoot -> newRoot
+            p.startsWith("$oldRoot/") -> newRoot + p.substring(oldRoot.length)
+            else -> p
+        }
+        fun rewriteEntry(e: FileEntry): FileEntry {
+            val mapped = rewrite(e.path)
+            return if (mapped == e.path) e else e.copy(path = mapped)
+        }
+        fun rewriteTab(t: TabState): TabState = t.copy(
+            path = rewrite(t.path),
+            back = t.back.map(::rewrite),
+            forward = t.forward.map(::rewrite),
+            entries = t.entries.map(::rewriteEntry),
+            selection = t.selection.mapTo(LinkedHashSet(), ::rewrite),
+            anchor = t.anchor?.let(::rewrite),
+            focused = t.focused?.let(::rewrite),
+            searchResults = t.searchResults?.map(::rewriteEntry),
+            error = t.error?.let { err ->
+                val mappedHost = err.authHost?.let(::rewrite)
+                if (mappedHost == err.authHost) err else err.copy(authHost = mappedHost)
+            },
+        )
+        dropbox.disconnect(oldKey)
+        _state.update { st ->
+            val matchingDialog = (st.dialog as? Dialog.ConnectDropbox)
+                ?.takeIf { it.reauthAccountId?.let(DropboxAccountStore::sanitizeAccountKey) == oldKey }
+            val updatedDialog = when {
+                matchingDialog == null -> st.dialog
+                dismissIdleReauthDialog && !st.dropboxSigningIn && st.dropboxCodeSession == null -> null
+                else -> Dialog.ConnectDropbox(newKey)
+            }
+            st.copy(
+                tabs = st.tabs.map(::rewriteTab),
+                secondary = st.secondary?.let(::rewriteTab),
+                tree = st.tree.copy(
+                    expanded = st.tree.expanded.mapTo(HashSet(), ::rewrite),
+                    loading = st.tree.loading.mapTo(HashSet(), ::rewrite),
+                    children = st.tree.children.entries.associate { (k, v) -> rewrite(k) to v.map(::rewriteEntry) },
+                ),
+                recentFolders = st.recentFolders.map(::rewrite).distinct(),
+                closedTabs = st.closedTabs.map(::rewrite),
+                clipboard = st.clipboard?.let { cb -> cb.copy(paths = cb.paths.map(::rewrite)) },
+                dialog = updatedDialog,
+                dropboxAccounts = dropboxStore.accounts(),
+            )
+        }
+        val savedTabs = settings.tabs
+        if (savedTabs.isNotEmpty()) {
+            val updatedTabs = savedTabs.map(::rewrite)
+            if (updatedTabs != savedTabs) settings.tabs = updatedTabs
+        }
+        if (secondaryWindow && picker == null) {
+            handle[STATE_SECONDARY_TABS] = ArrayList(_state.value.tabs.map { it.path })
+        }
+        remapMarks(listOf(oldRoot to newRoot), preserveShortcutLabels = true)
+        return tabsToReload
+    }
+
     fun signOutDropbox(accountId: String) {
         val acc = dropboxStore.getAccount(accountId)
-        val rootPath = "dropbox://$accountId"
+        val rootPath = acc?.rootPath ?: "${RemoteUri.DROPBOX_SCHEME}://${DropboxAccountStore.sanitizeAccountKey(accountId)}"
         dropboxStore.remove(accountId)
         dropbox.disconnect(accountId)
         val fallback = roots().firstOrNull()?.path ?: FsPath.RECENTS_ROOT
@@ -6728,15 +6835,22 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             )
         }
         refreshMounts()
-        toast(str(com.droid.wayfinder.R.string.toast_dropbox_signed_out, acc?.sidebarTitle ?: accountId))
+        toast(str(com.droid.wayfinder.R.string.toast_dropbox_signed_out, acc?.sidebarTitle ?: str(com.droid.wayfinder.R.string.dropbox_section)))
     }
 
     fun refreshDropboxQuota(accountId: String) {
+        val oldKey = DropboxAccountStore.sanitizeAccountKey(accountId)
         viewModelScope.launch {
             val updated = withContext(Dispatchers.IO) {
                 runCatching { dropboxAuth.refreshAccountQuota(accountId) }.getOrNull()
             }
+            val tabsToReload = if (updated != null && updated.accountId != oldKey) {
+                remapDropboxAccountPaths(oldKey, updated.accountId)
+            } else {
+                emptyList()
+            }
             refreshMounts()
+            tabsToReload.forEach { load(it) }
             if (updated != null) {
                 toast("${updated.sidebarTitle}: ${updated.sidebarSubtitle}")
             } else {
