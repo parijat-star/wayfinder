@@ -1107,7 +1107,9 @@ fun backgroundMenu(vm: BrowserViewModel, s: AppState): List<MenuEntry> {
     )
   if (tab.path == FsPath.TRASH_ROOT)
     return listOf(
-      item(vm.str(R.string.action_empty_trash), Icons.Outlined.DeleteForever) { vm.emptyTrash() },
+      item(vm.str(R.string.action_empty_trash), Icons.Outlined.DeleteForever) {
+        vm.requestEmptyTrash()
+      },
       item(vm.str(R.string.action_refresh), Icons.Outlined.Refresh, "F5") { vm.refresh() },
     )
   if (vm.isInTrash(tab.path))
@@ -1280,6 +1282,14 @@ fun sidebarMenu(vm: BrowserViewModel, s: AppState, path: String, pinned: Boolean
       )
       add(
         item(vm.str(R.string.action_open_in_new_window), Icons.Outlined.Web) { vm.newWindow(path) },
+      )
+    }
+    if (path == FsPath.TRASH_ROOT) {
+      add(MenuEntry.Divider)
+      add(
+        item(vm.str(R.string.action_empty_trash), Icons.Outlined.DeleteForever) {
+          vm.requestEmptyTrash()
+        },
       )
     }
     if (!FsPath.isVirtual(path) && !FsPath.isZip(path)) {

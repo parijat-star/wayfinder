@@ -409,7 +409,7 @@ object AppShortcutSync {
     val secretKey = IntentGuard.token(context)
     val pinned =
       pinnedOverride ?: Settings(context).pins ?: defaultStandardPinPaths(primaryStorageRoot)
-    val trashRoot = File(primaryStorageRoot, ".Wayfinder-Trash").path
+    val trashRoot = File(primaryStorageRoot, TrashManager.TRASH_DIR_NAME).path
     val allowedRoots = allowedRootsOverride ?: allowedLocalStorageRoots(context, primaryStorageRoot)
     return AppShortcuts.resolveTargetPath(
       secretKey = secretKey,

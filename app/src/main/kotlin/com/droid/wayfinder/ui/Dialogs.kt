@@ -201,6 +201,28 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
       ) {
         vm.confirmRootTransfer(d)
       }
+    Dialog.EmptyTrash ->
+      AlertDialog(
+        onDismissRequest = vm::dismissDialog,
+        title = { Text(stringResource(R.string.dialog_empty_trash_title)) },
+        text = { Text(stringResource(R.string.dialog_empty_trash_message)) },
+        confirmButton = {
+          TextButton(
+            onClick = vm::confirmEmptyTrash,
+            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+          ) {
+            Text(stringResource(R.string.action_empty_trash))
+          }
+        },
+        dismissButton = {
+          TextButton(
+            onClick = vm::dismissDialog,
+            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+          ) {
+            Text(stringResource(R.string.action_cancel))
+          }
+        },
+      )
     is Dialog.ConflictPrompt -> ConflictPromptDialog(d, vm)
     is Dialog.Properties ->
       PropertiesDialog(d, s, vm::dismissDialog) { text, what -> vm.copyValue(text, what) }

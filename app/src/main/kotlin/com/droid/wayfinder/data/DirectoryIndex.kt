@@ -523,7 +523,8 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
 
     private val SKIPPED_DIR_NAMES_LOWER =
       setOf(
-        ".wayfinder-trash",
+        TrashManager.TRASH_DIR_NAME.lowercase(Locale.ROOT),
+        TrashManager.LEGACY_TRASH_DIR_NAME.lowercase(Locale.ROOT),
         ".thumbnails",
         ".git",
         ".gradle",
@@ -594,9 +595,7 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
           val segs = normPath.split('/').filter { it.isNotEmpty() }
           segs.isNotEmpty() &&
             segs.size <= FsPath.MAX_DEPTH &&
-            segs.none {
-              it == "." || it == ".." || it.equals(".Wayfinder-Trash", ignoreCase = true)
-            }
+            segs.none { it == "." || it == ".." || TrashManager.isTrashDirName(it) }
         }
         FsPath.isPhone(normPath) -> {
           val sub = normPath.removePrefix(FsPath.PHONE_ROOT)
@@ -605,9 +604,7 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
             val segs = sub.split('/')
             segs.size <= FsPath.MAX_DEPTH &&
               segs.all {
-                FsPath.isSafeName(it) &&
-                  !it.contains('\\') &&
-                  !it.equals(".Wayfinder-Trash", ignoreCase = true)
+                FsPath.isSafeName(it) && !it.contains('\\') && !TrashManager.isTrashDirName(it)
               }
           }
         }
@@ -624,9 +621,7 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
           else {
             val segs = rel.split('/')
             segs.size <= FsPath.MAX_DEPTH &&
-              segs.none {
-                it == "." || it == ".." || it.equals(".Wayfinder-Trash", ignoreCase = true)
-              }
+              segs.none { it == "." || it == ".." || TrashManager.isTrashDirName(it) }
           }
         }
         else -> false

@@ -909,6 +909,13 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
       onCheckedChange = { if (s.showHidden != it) vm.toggleHidden() },
     )
     HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+    SettingsToggleRow(
+      title = stringResource(R.string.settings_trash_sound_title),
+      subtitle = stringResource(R.string.settings_trash_sound_subtitle),
+      checked = s.trashSound,
+      onCheckedChange = { vm.setTrashSound(it) },
+    )
+    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
     var confirmRoot by rememberSaveable { mutableStateOf(false) }
     SettingsToggleRow(
       title = stringResource(R.string.settings_root_title),

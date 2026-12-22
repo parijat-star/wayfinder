@@ -379,7 +379,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   private val docFs = DocFileSystem(app)
   private val phoneFs = PhoneFileSystem(app)
   private val primary: String = Environment.getExternalStorageDirectory().path
-  private val trash = TrashManager(File(primary, ".Wayfinder-Trash"))
+  internal val trash =
+    TrashManager(
+      root = File(primary, TrashManager.TRASH_DIR_NAME),
+      legacyRoot = File(primary, TrashManager.LEGACY_TRASH_DIR_NAME),
+      systemBridge = com.droid.wayfinder.data.AndroidSystemTrashBridge(app),
+    )
+  internal var trashSoundPlayer: () -> Unit = { playSystemTrashSound(app) }
   private val discovery = NetworkDiscovery(app, viewModelScope)
   private val repo =
     FileRepository(
@@ -762,6 +768,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         sidebarVisibility = initialVisibility,
         showSafMountTip = settings.showSafMountTip,
         localizedVirtualLabels = buildLocalizedVirtualLabels(),
+        trashSound = settings.trashSound,
       )
     refreshMounts()
     refreshDirectoryIndex()
@@ -1118,7 +1125,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       tabs = snapshots,
       localRoots = s.roots.map { it.path }.filter { FsPath.isLocalFile(it) },
       primaryRoot = primary,
-      trashDir = File(primary, ".Wayfinder-Trash").path,
+      trashDir = File(primary, TrashManager.TRASH_DIR_NAME).path,
       markedPaths = markedPaths,
       privateDirs = privateLocalDataDirs,
       showHidden = s.showHidden,
@@ -1263,12 +1270,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   }
 
   /**
-   * Removes cached downloads (open / picker results) older than TTL, and sweeps orphaned encrypted
-   * staging.
+   * Removes cached downloads (open / picker results) older than TTL, sweeps orphaned encrypted
+   * staging, and prunes expired Trash items.
    */
   private fun cleanCaches() {
     com.droid.wayfinder.data.CacheJanitor.sweepOrphanedEncryptedStaging(app.cacheDir)
     com.droid.wayfinder.data.CacheJanitor.pruneStaleCaches(app.cacheDir)
+    runCatching { trash.pruneExpired() }
   }
 
   private fun trackEncryptedStagedFile(dir: File, filePath: String) {
@@ -2626,9 +2634,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val now = System.currentTimeMillis()
         val since = now - RECENT_DAYS * 24L * 3600 * 1000
         val rootPaths = roots().map { it.path }.filter { FsPath.isLocalFile(it) }
-        val trashDir = File(primary, ".Wayfinder-Trash").path
         val skipFn: (File) -> Boolean = {
-          trash.isInTrash(it.path) || TrashManager.isWithinIgnoreCase(trashDir, it.path)
+          trash.isInTrash(it.path) || TrashManager.isTrashSegmentPath(it.path)
         }
 
         val prevEntries = _state.value.tabById(id)?.entries.orEmpty()
@@ -2754,9 +2761,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val now = System.currentTimeMillis()
         val since = now - RECENT_DAYS * 24L * 3600 * 1000
         val rootPaths = roots().map { it.path }.filter { FsPath.isLocalFile(it) }
-        val trashDir = File(primary, ".Wayfinder-Trash").path
         val skipFn: (File) -> Boolean = {
-          trash.isInTrash(it.path) || TrashManager.isWithinIgnoreCase(trashDir, it.path)
+          trash.isInTrash(it.path) || TrashManager.isTrashSegmentPath(it.path)
         }
 
         val merged =
@@ -2975,12 +2981,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
     val gen = recentsGeneration.get()
     val ctx = kotlin.coroutines.coroutineContext
-    val trashDir = File(primary, ".Wayfinder-Trash").path
     val since = now - RECENT_DAYS * 24L * 3600 * 1000
     val rootPaths = roots().map { it.path }.filter { FsPath.isLocalFile(it) }
     val privateDirs = RecentFiles.privateAppDirs(app)
     val skipFn: (File) -> Boolean = {
-      trash.isInTrash(it.path) || TrashManager.isWithinIgnoreCase(trashDir, it.path)
+      trash.isInTrash(it.path) || TrashManager.isTrashSegmentPath(it.path)
     }
     val media = queryMediaStoreCancellable(rootPaths, since, skipFn)
     val scanned =
@@ -5074,6 +5079,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     _state.update { it.copy(showSafMountTip = enabled) }
   }
 
+  fun setTrashSound(enabled: Boolean) {
+    settings.trashSound = enabled
+    _state.update { it.copy(trashSound = enabled) }
+  }
+
   fun sidebarModuleTitle(module: SidebarModule): String =
     when (module) {
       SidebarModule.GoogleDrive -> str(com.droid.wayfinder.R.string.google_drive_section)
@@ -6441,7 +6451,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         .associate { FsPath.normalize(it.path) to it.name }
     val rootLabels = knownDriveTitles + snapshot.rootLabels
     val primaryRoot = primary
-    val trashRoot = File(primaryRoot, ".Wayfinder-Trash").path
+    val trashRoot = File(primaryRoot, TrashManager.TRASH_DIR_NAME).path
     val gen = shortcutSyncGen.incrementAndGet()
     shortcutSyncJob?.cancel()
     shortcutSyncJob =
@@ -7537,6 +7547,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       },
       involvedPaths = paths,
     ) { res ->
+      if (res.isNotEmpty() && _state.value.trashSound) {
+        runCatching { trashSoundPlayer() }
+      }
       record(Undo.TrashOp(res))
       paths.forEach(::pruneBooklightVisitedWithin)
       res.forEach { pruneBooklightVisitedWithin(it.original) }
@@ -7632,6 +7645,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         com.droid.wayfinder.widget.ShortcutWidgetProvider.refreshAll(app)
       }
     }
+  }
+
+  fun requestEmptyTrash() = showDialog(Dialog.EmptyTrash)
+
+  fun confirmEmptyTrash() {
+    dismissDialog()
+    emptyTrash()
   }
 
   fun emptyTrash() {
@@ -8244,7 +8264,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         listOfNotNull(
           withContext(Dispatchers.IO) {
             try {
-              repo.fs(tab.path).stat(tab.path)
+              repo.fs(tab.path).stat(tab.path)?.let { st ->
+                if (trash.isInTrash(st.path)) trash.presentNestedEntry(st) else st
+              }
             } catch (_: Exception) {
               null
             }
@@ -9425,9 +9447,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         segs.isEmpty() ||
           segs.size > FsPath.MAX_DEPTH ||
           segs.any {
-            !FsPath.isSafeName(it) ||
-              it.contains('\\') ||
-              it.equals(".Wayfinder-Trash", ignoreCase = true)
+            !FsPath.isSafeName(it) || it.contains('\\') || TrashManager.isTrashDirName(it)
           }
       ) {
         return false
@@ -9937,8 +9957,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     if (trimmed.startsWith("/") || trimmed.startsWith("~") || trimmed.startsWith("\\")) return true
     val slashNorm = trimmed.replace('\\', '/')
     val rawSegs = slashNorm.split('/').filter { it.isNotEmpty() }
-    if (rawSegs.any { it == "." || it == ".." || it.equals(".Wayfinder-Trash", ignoreCase = true) })
-      return true
+    if (rawSegs.any { it == "." || it == ".." || TrashManager.isTrashDirName(it) }) return true
     if (DirectoryIndex.hasRestrictedAndroidAppSegment("/" + rawSegs.joinToString("/"))) return true
     if (
       slashNorm.equals("phone", ignoreCase = true) ||

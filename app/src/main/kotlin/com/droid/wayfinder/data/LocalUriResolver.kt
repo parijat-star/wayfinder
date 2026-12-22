@@ -437,7 +437,7 @@ object LocalUriResolver {
   }
 
   internal fun isTrashPath(path: String): Boolean =
-    FsPath.normalize(path).split('/').any { it.equals(".Wayfinder-Trash", ignoreCase = true) }
+    FsPath.normalize(path).split('/').any { TrashManager.isTrashDirName(it) }
 
   internal fun isExcludedFromExternalResolution(
     ctx: Context,
