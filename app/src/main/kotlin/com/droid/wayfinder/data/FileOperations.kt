@@ -148,7 +148,7 @@ class FileOperations(
     ): Pair<Long, Int> {
         val fs = repo.fs(path)
         val st = fs.stat(path) ?: return 0L to 0
-        if (skipAllLinks && st.isLink) return 0L to 0
+        if (skipAllLinks && isSymlinkSource(path, st)) return 0L to 0
         if (excludeHidden && isHiddenEntry(path, st)) return 0L to 0
         if (!st.isDir) return st.size.coerceAtLeast(0L) to 1
         if (depth > 0 && st.isLink) return 0L to 1 // linked folders are not followed below the top level
@@ -156,9 +156,10 @@ class FileOperations(
         var bytes = 0L
         var items = 0
         for (c in fs.list(path)) {
-            if (skipAllLinks && c.isLink) continue
+            if (skipAllLinks && isSymlinkSource(c.path, c)) continue
             if (excludeHidden && (c.isHidden || c.name.startsWith("."))) continue
-            val (b, i) = if (c.isDir && !c.isLink) sizeOf(c.path, depth + 1, excludeHidden, skipAllLinks) else (if (c.isDir) 0L else c.size.coerceAtLeast(0L)) to 1
+            val isChildLink = isSymlinkSource(c.path, c)
+            val (b, i) = if (c.isDir && !isChildLink) sizeOf(c.path, depth + 1, excludeHidden, skipAllLinks) else (if (c.isDir) 0L else c.size.coerceAtLeast(0L)) to 1
             bytes = saturatingAddBytes(bytes, b)
             items = (items.toLong() + i).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         }
@@ -181,6 +182,14 @@ class FileOperations(
         return bytes to items
     }
 
+    private fun isSymlinkSource(src: String, st: FileEntry?): Boolean {
+        if (st?.isLink == true) return true
+        if (FsPath.isLocalFile(src) && FileRepository.localTestOverride == null && FileInfo.isSymlink(src)) return true
+        val archiveOuter = FsPath.zipSplit(src)?.first
+        if (archiveOuter != null && FileRepository.localTestOverride == null && FileInfo.isSymlink(archiveOuter)) return true
+        return false
+    }
+
     suspend fun transfer(
         sources: List<String>,
         destDir: String,
@@ -191,17 +200,22 @@ class FileOperations(
         val title = if (move) "Moving" else "Copying"
         val results = mutableListOf<Transfer>()
         val (totalBytes, totalItems) = if (move && sources.all { repo.fs(it) === repo.fs(destDir) }) 0L to sources.size
-        else measure(sources)
+        else measure(sources, skipAllLinks = true)
         var state = Progress(title, 0, totalBytes, 0, totalItems)
         onProgress(state)
 
         for (src in sources) {
             check()
+            val srcFs = repo.fs(src)
+            val initialSrcStat = srcFs.stat(src)
+            if (isSymlinkSource(src, initialSrcStat)) {
+                throw IOException("Symbolic links cannot be copied")
+            }
             val name = FsPath.name(src)
             var target = FsPath.child(destDir, name)
             val destFs = repo.fs(destDir)
             val samePlace = FsPath.normalize(src) == FsPath.normalize(target)
-            if (FsPath.isWithin(src, destDir) && repo.fs(src) === destFs && repo.fs(src).stat(src)?.isDir == true) {
+            if (FsPath.isWithin(src, destDir) && srcFs === destFs && initialSrcStat?.isDir == true) {
                 throw IOException("Can't ${if (move) "move" else "copy"} \"$name\" into itself")
             }
             var replaceExisting = false
@@ -245,7 +259,10 @@ class FileOperations(
             }
             if (!done) {
                 if (replaceExisting) {
-                    val srcStat = repo.fs(src).stat(src) ?: throw IOException("${FsPath.name(src)} no longer exists")
+                    val srcStat = initialSrcStat ?: srcFs.stat(src) ?: throw IOException("${FsPath.name(src)} no longer exists")
+                    if (isSymlinkSource(src, srcStat)) {
+                        throw IOException("Symbolic links cannot be copied")
+                    }
                     val dstStat = destFs.stat(target)
                     if (usesInPlaceFileReplace(target) && !srcStat.isDir && dstStat?.isDir != true) {
                         state = replaceFileViaLocalStage(src, target, destFs, state, onProgress)
@@ -309,10 +326,15 @@ class FileOperations(
         start: Progress,
         onProgress: (Progress) -> Unit,
     ): Progress {
+        val srcFs = repo.fs(src)
+        val st = srcFs.stat(src)
+        if (isSymlinkSource(src, st)) {
+            throw IOException("Symbolic links cannot be copied")
+        }
         var state = start
         val localTemp = File.createTempFile("wf-replace-", ".tmp", stagingDir())
         try {
-            repo.fs(src).openInput(src).use { input ->
+            srcFs.openInput(src).use { input ->
                 localTemp.outputStream().buffered(256 * 1024).use { out ->
                     val buf = ByteArray(256 * 1024)
                     var lastReport = 0L
@@ -363,12 +385,12 @@ class FileOperations(
         var state = start
         val sfs = repo.fs(src)
         val st = sfs.stat(src) ?: throw IOException("${FsPath.name(src)} no longer exists")
+        if (isSymlinkSource(src, st)) return state
         if (st.isDir) {
-            if (depth > 0 && st.isLink) return state
             if (depth >= FsPath.MAX_DEPTH) throw IOException("Folders are nested too deeply")
             dstFile.mkdirs()
             for (c in sfs.list(src)) {
-                if (!FsPath.isSafeName(c.name)) continue
+                if (!FsPath.isSafeName(c.name) || c.isLink) continue
                 state = copyTreeToLocalStage(c.path, File(dstFile, c.name), state, onProgress, depth + 1)
             }
             return state
@@ -476,13 +498,17 @@ class FileOperations(
 
     /** Copies each source next to itself as "name copy.ext" ("name copy 2.ext", …); returns the created paths. */
     suspend fun duplicate(sources: List<String>, onProgress: (Progress) -> Unit): List<String> {
-        val (totalBytes, totalItems) = measure(sources)
+        val (totalBytes, totalItems) = measure(sources, skipAllLinks = true)
         var state = Progress("Duplicating", 0, totalBytes, 0, totalItems)
         onProgress(state)
         return sources.map { src ->
             val dir = FsPath.parent(src) ?: throw IOException("Can't duplicate ${FsPath.name(src)}")
             val fs = repo.fs(dir)
-            val isDir = repo.fs(src).stat(src)?.isDir ?: throw IOException("${FsPath.name(src)} no longer exists")
+            val srcStat = repo.fs(src).stat(src) ?: throw IOException("${FsPath.name(src)} no longer exists")
+            if (isSymlinkSource(src, srcStat)) {
+                throw IOException("Symbolic links cannot be copied")
+            }
+            val isDir = srcStat.isDir
             val target = FsPath.child(dir, duplicateName(FsPath.name(src), isDir) { fs.exists(FsPath.child(dir, it)) })
             state = copyTree(src, target, state.copy(current = FsPath.name(src)), onProgress)
             target
@@ -495,14 +521,13 @@ class FileOperations(
         val sfs = repo.fs(src)
         val dfs = repo.fs(dst)
         val st = sfs.stat(src) ?: throw IOException("${FsPath.name(src)} no longer exists")
+        if (isSymlinkSource(src, st)) return state
         if (st.isDir) {
-            // Linked folders are only followed when selected directly: nested links could loop or escape the tree.
-            if (depth > 0 && st.isLink) return state
             if (depth >= FsPath.MAX_DEPTH) throw IOException("Folders are nested too deeply")
             dfs.mkdir(dst)
             for (c in sfs.list(src)) {
                 // Names come from (possibly hostile) servers: never let them climb out of the destination.
-                if (!FsPath.isSafeName(c.name)) continue
+                if (!FsPath.isSafeName(c.name) || c.isLink) continue
                 state = copyTree(c.path, FsPath.child(dst, c.name), state, onProgress, depth + 1)
             }
             return state
@@ -577,14 +602,14 @@ class FileOperations(
                             val fs = repo.fs(path)
                             val st = fs.stat(path) ?: return
                             // Never follow symbolic links (files or directories, at any depth) when archiving.
-                            if (st.isLink) return
+                            if (isSymlinkSource(path, st)) return
                             if (options.excludeHidden && isHiddenEntry(path, st)) return
                             if (st.isDir) {
                                 if (depth >= FsPath.MAX_DEPTH) throw IOException("Folders are nested too deeply")
                                 zip.addDirectory(entryName, st.modified)
                                 for (c in fs.list(path)) {
                                     if (!FsPath.isSafeName(c.name)) continue
-                                    if (c.isLink) continue
+                                    if (isSymlinkSource(c.path, c)) continue
                                     if (options.excludeHidden && (c.isHidden || c.name.startsWith("."))) continue
                                     add(c.path, "$entryName/${c.name}", depth + 1)
                                 }

@@ -237,13 +237,23 @@ object CollectionWidgets {
     ): WidgetItemAction? {
         if (secretKey.isEmpty()) return null
         val col = WidgetCollection.fromId(collectionId) ?: return null
-        val rawPath = itemPath?.takeIf { it.isNotBlank() && it.length <= MAX_PATH_LEN } ?: return null
-        val expected = computeItemMac(secretKey, col.id, rawPath)
-        if (!constantTimeEquals(presentedMac, expected)) return null
+        val collectionPaths = pathsForCollection(marks, col, trashRoot)
+        val rawPath = if (!itemPath.isNullOrBlank()) {
+            if (itemPath.length > MAX_PATH_LEN) return null
+            val expected = computeItemMac(secretKey, col.id, itemPath)
+            if (!constantTimeEquals(presentedMac, expected)) return null
+            itemPath
+        } else {
+            val cleanMac = presentedMac?.takeIf { it.length == MAC_HEX_LEN } ?: return null
+            collectionPaths.firstOrNull { candidate ->
+                val normCandidate = FsPath.normalize(candidate)
+                constantTimeEquals(cleanMac, computeItemMac(secretKey, col.id, candidate)) ||
+                    (normCandidate != candidate && constantTimeEquals(cleanMac, computeItemMac(secretKey, col.id, normCandidate)))
+            } ?: return null
+        }
         if (!isEligibleWidgetPath(rawPath, trashRoot)) return null
 
         val norm = FsPath.normalize(rawPath)
-        val collectionPaths = pathsForCollection(marks, col, trashRoot)
         if (collectionPaths.none { FsPath.normalize(it) == norm }) return null
 
         val name = FsPath.name(norm)
@@ -275,8 +285,12 @@ object CollectionWidgets {
         if (path.split('/').any { it == "." || it == ".." }) return false
         val norm = FsPath.normalize(path)
         if (FsPath.isVirtual(norm)) return false
-        if (trashRoot != null && FsPath.isWithin(trashRoot, norm)) return false
-        if (FsPath.isLocal(norm) && !norm.startsWith("/")) return false
+        if ((trashRoot != null && TrashManager.isWithinIgnoreCase(trashRoot, norm)) ||
+            TrashManager.isTrashSegmentPath(norm)
+        ) {
+            return false
+        }
+        if (FsPath.isLocal(norm) && (!norm.startsWith("/") || DirectoryIndex.hasRestrictedAndroidAppSegment(norm))) return false
         return FsPath.isLocal(norm) || FsPath.isRemote(norm)
     }
 

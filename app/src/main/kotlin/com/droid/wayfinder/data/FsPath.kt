@@ -292,7 +292,7 @@ object FsPath {
         }
         // Hide internal `.Wayfinder-Trash/<slot>` segments so Miller columns, pane headers, and Location rows stay rooted at Trash.
         val allSegments = n.split('/').filter { it.isNotEmpty() }
-        val trashIdx = allSegments.indexOf(".Wayfinder-Trash")
+        val trashIdx = allSegments.indexOfFirst { it.equals(".Wayfinder-Trash", ignoreCase = true) }
         if (trashIdx >= 0 && allSegments.none { it == ".." }) {
             val trashLabel = rootLabels[TRASH_ROOT] ?: "Trash"
             val out = mutableListOf(trashLabel to TRASH_ROOT)
@@ -307,6 +307,34 @@ object FsPath {
             return out
         }
         val root = rootLabels.keys.filter { isWithin(it, n) }.maxByOrNull { it.length }
+        // Hide internal cache/private ancestors for staged `view-archive` or private-directory archives so
+        // Miller columns, toolbar breadcrumbs, and display labels stay rooted at the archive itself.
+        val zipParts = zipSplit(n)
+        if (zipParts != null) {
+            val archivePath = normalize(zipParts.first)
+            val archiveSegs = archivePath.split('/').filter { it.isNotEmpty() }
+            val isStagedViewArchive = root == null &&
+                archiveSegs.none { it == ".." } && (
+                (archiveSegs.size >= 3 && archiveSegs[archiveSegs.size - 3] == "view-archive") ||
+                    (archiveSegs.size >= 2 && archiveSegs[archiveSegs.size - 2] == "view-archive")
+                )
+            val lowerArchive = archivePath.lowercase(java.util.Locale.ROOT)
+            val isPrivateArchive = DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { isWithin(it, lowerArchive) } ||
+                DirectoryIndex.hasRestrictedAndroidAppSegment(archivePath) ||
+                lowerArchive == "/data" || lowerArchive.startsWith("/data/")
+            if (isStagedViewArchive || isPrivateArchive) {
+                val archiveRoot = zipRoot(archivePath)
+                val out = mutableListOf(name(archiveRoot) to archiveRoot)
+                if (zipParts.second.isNotEmpty()) {
+                    var cur = archiveRoot
+                    zipParts.second.split('/').filter { it.isNotEmpty() }.forEach { seg ->
+                        cur = "$cur/$seg"
+                        out += crumbLabel(seg) to cur
+                    }
+                }
+                return out
+            }
+        }
         val out = mutableListOf<Pair<String, String>>()
         var cur: String
         if (root != null) {

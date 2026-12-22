@@ -63,6 +63,7 @@ class DesktopHomeScreenDragTest {
 
     @Before
     fun setUp() {
+        InboundDropResolver.uriGrantCheckOverride = null
         LocalUriResolver.mediaScannerOverride = null
         LocalUriResolver.mediaGrantCheckOverride = null
         OutboundDragResolver.manageDocumentsOverride = null
@@ -75,6 +76,7 @@ class DesktopHomeScreenDragTest {
 
     @After
     fun tearDown() {
+        InboundDropResolver.uriGrantCheckOverride = null
         LocalUriResolver.mediaScannerOverride = null
         LocalUriResolver.mediaGrantCheckOverride = null
         OutboundDragResolver.manageDocumentsOverride = null
@@ -508,10 +510,11 @@ class DesktopHomeScreenDragTest {
         safProvider.addDir("child-sub", "Nested", listOf("child-b"))
         safProvider.addFile("child-b", "beta.txt", "beta-data")
 
-        h.vm.handleExternalDrop(listOf(dirDocUri), destDir.path)
+        var importDone = false
+        h.vm.handleExternalDrop(listOf(dirDocUri), destDir.path) { importDone = true }
         val importedBundle = File(destDir, "CloudBundle")
         h.until(what = "SAF tree folder imported recursively") {
-            File(importedBundle, "alpha.txt").exists() && File(importedBundle, "Nested/beta.txt").exists()
+            importDone && File(importedBundle, "alpha.txt").exists() && File(importedBundle, "Nested/beta.txt").exists()
         }
         assertEquals("alpha-data", File(importedBundle, "alpha.txt").readText())
         assertEquals("beta-data", File(importedBundle, "Nested/beta.txt").readText())
@@ -938,6 +941,72 @@ class DesktopHomeScreenDragTest {
         assertTrue(mixedParentPayload.desktopHomeScreenCompatible)
         assertNull(
             mixedParentPayload.clipData.description.extras!!.getString(OutboundDragResolver.CLIPPER_SRC_PARENT_EXTRA),
+        )
+    }
+
+    @Test
+    fun inboundDropSkipsUngrantedUrisAndRefusesMoveWithoutWritePermission() {
+        val h = harness()
+        val mediaProvider = Robolectric.setupContentProvider(FakeFilesMediaProvider::class.java, MediaStore.AUTHORITY)
+        val destDir = h.dir("DropDest")
+        val homeFile = h.file("Home screen/protected.txt", "secret")
+        val uri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY, 951L)
+        mediaProvider.seed(homeFile.canonicalPath, id = 951L, mimeType = "text/plain")
+
+        // (a) Ungranted URI (READ denied) is dropped/skipped completely (empty ContentImport).
+        InboundDropResolver.uriGrantCheckOverride = { _, _, _ -> false }
+        val deniedPlan = InboundDropResolver.resolve(
+            ctx = h.app,
+            uris = listOf(uri),
+            destDir = destDir.path,
+            primaryStorageRoot = h.root.path,
+        )
+        assertTrue(deniedPlan is InboundDropPlan.ContentImport)
+        assertTrue(
+            "Ungranted URI must not resolve locally or appear in ContentImport",
+            (deniedPlan as InboundDropPlan.ContentImport).items.isEmpty(),
+        )
+
+        // (b) Read-only URI (READ granted, WRITE denied) must resolve with move = false even if
+        // untrusted ClipDescription supplies clipper:opType = DOCS_UI_OP_MOVE.
+        InboundDropResolver.uriGrantCheckOverride = { _, _, mode ->
+            (mode and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0 &&
+                (mode and Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0
+        }
+        val moveClaimDesc = ClipDescription("", arrayOf("text/plain")).apply {
+            extras = PersistableBundle().apply {
+                putInt(InboundDropResolver.CLIPPER_OP_TYPE_EXTRA, InboundDropResolver.DOCS_UI_OP_MOVE)
+            }
+        }
+        val readOnlyPlan = InboundDropResolver.resolve(
+            ctx = h.app,
+            uris = listOf(uri),
+            destDir = destDir.path,
+            clipDescription = moveClaimDesc,
+            ctrlPressed = false,
+            primaryStorageRoot = h.root.path,
+        )
+        assertTrue(readOnlyPlan is InboundDropPlan.LocalTransfer)
+        assertFalse(
+            "Read-only URI must never move even when clipper:opType claims MOVE",
+            (readOnlyPlan as InboundDropPlan.LocalTransfer).move,
+        )
+
+        // (c) Gallery URI remains copy-only even when READ+WRITE are granted and clipper:opType claims MOVE.
+        InboundDropResolver.uriGrantCheckOverride = { _, _, _ -> true }
+        val galleryUri = Uri.parse("content://media/external/images/media/951")
+        val galleryMoveClaim = InboundDropResolver.resolve(
+            ctx = h.app,
+            uris = listOf(galleryUri),
+            destDir = destDir.path,
+            clipDescription = moveClaimDesc,
+            ctrlPressed = false,
+            primaryStorageRoot = h.root.path,
+        )
+        assertTrue(galleryMoveClaim is InboundDropPlan.LocalTransfer)
+        assertFalse(
+            "Gallery URI must not move when clipper:opType claims MOVE",
+            (galleryMoveClaim as InboundDropPlan.LocalTransfer).move,
         )
     }
 

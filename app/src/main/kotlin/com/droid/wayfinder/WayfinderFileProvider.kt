@@ -113,6 +113,13 @@ class WayfinderFileProvider : FileProvider() {
         return super.openFile(uri, mode)
     }
 
+    override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int {
+        if (uri.pathSegments.firstOrNull() in READ_ONLY_OPEN_SEGMENTS) {
+            throw SecurityException("Temporary staged files are read-only")
+        }
+        return super.delete(uri, selection, selectionArgs)
+    }
+
     private fun resolveConfiguredFile(uri: Uri): File? {
         val ctx = context ?: return null
         val segs = uri.pathSegments
