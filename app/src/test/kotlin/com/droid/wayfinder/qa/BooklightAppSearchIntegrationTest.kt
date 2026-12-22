@@ -201,11 +201,15 @@ class BooklightAppSearchIntegrationTest {
         assertEquals(R.xml.booklight_commands, resId)
 
         val tags = ArrayList<String>()
+        var scopeKeywords: String? = null
         ctx.resources.getXml(resId).use { parser ->
             var ev = parser.eventType
             while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
                 if (ev == org.xmlpull.v1.XmlPullParser.START_TAG) {
                     tags += parser.name
+                    if (parser.name == "scope") {
+                        scopeKeywords = parser.getAttributeValue(null, "keywords")
+                    }
                 }
                 ev = parser.next()
             }
@@ -214,6 +218,7 @@ class BooklightAppSearchIntegrationTest {
         assertTrue(tags.contains("scope"))
         assertTrue(tags.contains("command"))
         assertTrue(tags.contains("open"))
+        assertEquals("files,wf", scopeKeywords)
     }
 
     @Test
