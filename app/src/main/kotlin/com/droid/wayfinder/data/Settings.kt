@@ -20,6 +20,11 @@ class Settings(context: Context) {
         get() = list("tabs")
         set(v) = p.edit().putString("tabs", v.joinToString("\n")).apply()
 
+    /** The [tabs] another app asked for, which root mode never serves. */
+    var externalTabs: List<String>
+        get() = list("externalTabs")
+        set(v) = p.edit().putString("externalTabs", v.joinToString("\n")).apply()
+
     var activeTab: Int
         get() = p.getInt("activeTab", 0)
         set(v) = p.edit().putInt("activeTab", v).apply()

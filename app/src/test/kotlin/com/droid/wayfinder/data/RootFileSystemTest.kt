@@ -12,12 +12,16 @@ import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
-import java.io.PipedInputStream
-import java.io.PipedOutputStream
+import java.nio.channels.Channels
+import java.nio.channels.Pipe
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.random.Random
 
@@ -26,23 +30,9 @@ class RootFileSystemTest {
 
     private var connects = 0
 
-    /** Runs [RootHelper.serve] on a thread, talking over pipes the way the real helper talks over `su`. */
-    private fun helper(fs: FileSystem = LocalFileSystem()): RootConnection {
-        connects++
-        val requests = PipedInputStream(1 shl 20)
-        val clientOut = PipedOutputStream(requests)
-        val replies = PipedInputStream(1 shl 20)
-        val helperOut = PipedOutputStream(replies)
-        thread(isDaemon = true) {
-            try {
-                RootHelper.serve(DataInputStream(requests), DataOutputStream(helperOut), fs)
-            } catch (_: Throwable) {
-            } finally {
-                helperOut.close()
-            }
-        }
-        return RootConnection(DataInputStream(replies), DataOutputStream(clientOut))
-    }
+    private fun helper(fs: FileSystem = LocalFileSystem()): RootConnection { connects++; return pipedRootHelper(fs) }
+
+    private fun errorOf(block: () -> Unit) = (runCatching(block).exceptionOrNull() as? RootException)?.error
 
     @Test fun everyOperationRoundTrips() {
         val root = RootFileSystem { helper() }
@@ -92,7 +82,7 @@ class RootFileSystemTest {
         }
         val root = RootFileSystem { helper(crashing) }
         val e = runCatching { root.list(tmp.root.path) }.exceptionOrNull()
-        assertTrue("$e", e is IOException && e.message == "Root access was lost")
+        assertEquals(RootError.Lost, (e as? RootException)?.error)
         crash = false
         assertEquals(emptyList<FileEntry>(), root.list(tmp.root.path))
         assertEquals(2, connects)
@@ -104,6 +94,75 @@ class RootFileSystemTest {
         assertEquals(1, connects)
         runCatching { root.start() }
         assertEquals(2, connects)
+    }
+
+    @Test fun theReasonOfAFailureReachesTheApp() {
+        val refusing = object : FileSystem by LocalFileSystem() {
+            override fun list(path: String): List<FileEntry> = throw RootException(RootError.Link, "save.dat")
+        }
+        val e = runCatching { RootFileSystem { helper(refusing) }.list("/x") }.exceptionOrNull() as RootException
+        assertEquals(RootError.Link to "save.dat", e.error to e.detail)
+    }
+
+    @Test fun aStreamNeverTouchesAnotherHelpersFiles() {
+        val connections = mutableListOf<RootConnection>()
+        val root = RootFileSystem { helper().also { connections += it } }
+        val first = File(tmp.root, "first").apply { writeText("first") }
+        val second = File(tmp.root, "second").apply { writeText("second") }
+        val stale = root.openInput(first.path)
+        connections.single().close()
+        // The new helper gives its first stream the same number the old helper gave [stale].
+        val fresh = root.openInput(second.path)
+        assertEquals(RootError.Lost, errorOf { stale.read() })
+        stale.close()
+        assertEquals("second", fresh.use { it.readBytes() }.decodeToString())
+        assertEquals(2, connects)
+    }
+
+    @Test(timeout = 20_000) fun disconnectEndsACallThatHangsAndNothingReconnectsWhileOff() {
+        val listing = CountDownLatch(1)
+        val hanging = object : FileSystem by LocalFileSystem() {
+            override fun list(path: String): List<FileEntry> { listing.countDown(); Thread.sleep(60_000); return emptyList() }
+        }
+        val root = RootFileSystem { helper(hanging) }
+        val stream = root.openInput(File(tmp.root, "f").apply { writeText("f") }.path)
+        val blocked = CompletableFuture.supplyAsync { errorOf { root.list("/x") } }
+        listing.await()
+        val asked = System.nanoTime()
+        root.disconnect()
+        assertTrue("disconnect doesn't wait for the call", System.nanoTime() - asked < 2_000_000_000)
+        assertEquals(RootError.Off, blocked.get(10, TimeUnit.SECONDS))
+        assertEquals(RootError.Off, errorOf { stream.read() })
+        assertEquals(RootError.Off, errorOf { root.stat("/x") })
+        assertEquals(1, connects)
+        root.allow()
+        root.start()
+        assertEquals(2, connects)
+    }
+
+    @Test(timeout = 20_000) fun disconnectGivesUpOnAnUnansweredSuPrompt() {
+        val asking = CountDownLatch(1)
+        val root = RootFileSystem {
+            // A `su` that never answers: nothing is ever written to the pipe the app reads.
+            RootConnection(Channels.newInputStream(Pipe.open().source()), ByteArrayOutputStream()).also { asking.countDown() }
+        }
+        val start = CompletableFuture.supplyAsync { errorOf { root.start() } }
+        asking.await()
+        Thread.sleep(100)
+        root.disconnect()
+        assertEquals(RootError.Off, start.get(10, TimeUnit.SECONDS))
+    }
+
+    @Test(timeout = 20_000) fun anIdleHelperEndsUnlessAStreamIsOpen() {
+        val connections = mutableListOf<RootConnection>()
+        val root = RootFileSystem(idleMs = 50) { helper().also { connections += it } }
+        val stream = root.openInput(File(tmp.root, "f").apply { writeText("f") }.path)
+        Thread.sleep(300)
+        assertFalse(connections.single().closed)
+        assertEquals("f", stream.use { it.readBytes() }.decodeToString())
+        while (!connections.single().closed) Thread.sleep(10)
+        root.stat("/")
+        assertEquals("the next call starts another", 2, connects)
     }
 
     @Test fun rootRoutes() {
@@ -125,7 +184,14 @@ class RootFileSystemTest {
             "/" to RootRoute.LocalThenRoot,
             "/data/data/com.app/shared_prefs" to RootRoute.LocalThenRoot,
             "/system/etc/hosts" to RootRoute.LocalThenRoot,
+            "/sdcard/Download" to RootRoute.Local,
+            "/sdcard/Android/data" to RootRoute.Root,
         ).forEach { (path, route) -> assertEquals(path, route, rootRoute(path)) }
+        val own = listOf("/data/user/0/wf", "/storage/emulated/0/Android/data/wf")
+        assertEquals(RootRoute.Local, rootRoute("/data/user/0/wf/cache/x", own))
+        assertEquals(RootRoute.Local, rootRoute("/storage/emulated/0/Android/data/wf/files", own))
+        assertEquals(RootRoute.Root, rootRoute("/storage/emulated/0/Android/data/other", own))
+        assertEquals(RootRoute.Local, rootRoute("/mnt/linux/home", own, storage = listOf("/mnt/linux")))
     }
 
     /** Records which backend served each call; [denied] backends fail like a folder Android blocks. */
@@ -148,7 +214,7 @@ class RootFileSystemTest {
         val fs = RootAwareFileSystem(
             local = Backend("local", log, denied = true),
             root = { Backend("root", log) },
-            enabled = { on },
+            route = { if (on) rootRoute(it) else RootRoute.Local },
         )
         assertNull(fs.stat("/data/data/com.app"))
         assertTrue(runCatching { fs.list("/storage/emulated/0/Android/data") }.isFailure)
@@ -173,7 +239,7 @@ class RootFileSystemTest {
         val fs = RootAwareFileSystem(
             local = Backend("local", mutableListOf(), denied = true),
             root = { throw IOException("Root access isn't available on this device") },
-            enabled = { true },
+            route = { rootRoute(it) },
         )
         assertNull(fs.stat("/data/x"))
         try {
@@ -183,4 +249,38 @@ class RootFileSystemTest {
             assertEquals("Root access isn't available on this device", e.message)
         }
     }
+
+    @Test fun rootChangesItsFoldersEvenWhereTheAppCould() {
+        val log = mutableListOf<String>()
+        fun backend(name: String) = object : FileSystem by LocalFileSystem() {
+            override fun createFile(path: String) { log += "$name create" }
+            override fun move(src: String, dstPath: String): Boolean { log += "$name move"; return true }
+        }
+        val fs = RootAwareFileSystem(backend("local"), { backend("root") }) { rootRoute(it) }
+        // Plain file calls follow links that other apps may have put there.
+        fs.createFile("/data/local/tmp/x")
+        assertTrue(fs.move("/data/a/x", "/data/b/x"))
+        fs.createFile("/storage/emulated/0/x")
+        assertFalse("copied instead", fs.move("/storage/emulated/0/x", "/data/b/x"))
+        assertEquals(listOf("root create", "root move", "local create"), log)
+        assertTrue(fs.isPrivileged("/data/b/x"))
+        assertFalse(fs.isPrivileged("/storage/emulated/0/x"))
+    }
+}
+
+/** Runs [RootHelper.serve] on a thread, talking over pipes the way the real helper talks over `su`. */
+internal fun pipedRootHelper(fs: FileSystem): RootConnection {
+    // Real pipes: like the ones to a process, they wake a blocked reader when they are closed.
+    val requests = Pipe.open()
+    val replies = Pipe.open()
+    val helperOut = Channels.newOutputStream(replies.sink())
+    thread(isDaemon = true) {
+        try {
+            RootHelper.serve(DataInputStream(Channels.newInputStream(requests.source())), DataOutputStream(helperOut), fs)
+        } catch (_: Throwable) {
+        } finally {
+            helperOut.close()
+        }
+    }
+    return RootConnection(Channels.newInputStream(replies.source()), Channels.newOutputStream(requests.sink()))
 }

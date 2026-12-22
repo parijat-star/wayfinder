@@ -94,7 +94,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -374,12 +376,13 @@ private fun SettingsToggleRow(
     badge: String? = null,
     checked: Boolean,
     leading: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val rowShape = RoundedCornerShape(12.dp)
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .focusRing(rowShape)
@@ -801,24 +804,21 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
             onCheckedChange = { if (s.showHidden != it) vm.toggleHidden() },
         )
         HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
-        var confirmRoot by remember { mutableStateOf(false) }
+        var confirmRoot by rememberSaveable { mutableStateOf(false) }
         SettingsToggleRow(
-            title = "Root access",
-            subtitle = "Open folders Android blocks, such as Android/data, /data and /system. Needs a rooted device (Magisk, KernelSU or APatch).",
-            checked = s.rootAccess,
+            title = stringResource(R.string.settings_root_title),
+            subtitle = stringResource(if (s.rootStarting) R.string.settings_root_waiting else R.string.settings_root_subtitle),
+            checked = s.rootAccess || s.rootStarting,
+            // Read out when the wait begins and ends.
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             onCheckedChange = { if (it) confirmRoot = true else vm.setRootAccess(false) },
         )
         if (confirmRoot) {
             AlertDialog(
                 onDismissRequest = { confirmRoot = false },
-                title = { Text("Turn on root access?") },
-                text = {
-                    Text(
-                        "Wayfinder will be able to read, change and delete any file on this device, including system files and other apps' data. " +
-                            "A wrong change there can break apps or stop the device from starting. Files deleted there skip the Trash.",
-                    )
-                },
-                confirmButton = { TextButton({ confirmRoot = false; vm.setRootAccess(true) }) { Text("Turn on") } },
+                title = { Text(stringResource(R.string.dialog_root_title)) },
+                text = { Text(stringResource(R.string.dialog_root_message)) },
+                confirmButton = { TextButton({ confirmRoot = false; vm.setRootAccess(true) }) { Text(stringResource(R.string.dialog_root_confirm)) } },
                 dismissButton = { TextButton({ confirmRoot = false }) { Text(stringResource(R.string.action_cancel)) } },
             )
         }

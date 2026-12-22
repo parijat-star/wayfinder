@@ -18,6 +18,8 @@ data class TabError(val message: String, val authHost: String? = null)
 data class TabState(
     val id: Long,
     val path: String,
+    /** Another app asked for this tab: root mode never serves it, for as long as it is open. */
+    val external: Boolean = false,
     val back: List<String> = emptyList(),
     val forward: List<String> = emptyList(),
     val entries: List<FileEntry> = emptyList(),

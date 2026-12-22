@@ -112,7 +112,7 @@ object OutboundDragResolver {
         "application/vnd.android.task",
     )
 
-    private val STAGED_CACHE_SUBDIRS = listOf("remote-open", "zip-open", "picker")
+    private val STAGED_CACHE_SUBDIRS = listOf("remote-open", "root-open", "zip-open", "picker")
 
     private data class ResolvedDragItem(
         val uri: Uri,

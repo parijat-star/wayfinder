@@ -26,10 +26,12 @@ object SharedUi {
     private val _theme = MutableStateFlow(ThemeMode.System)
     private val _hideStatusBar = MutableStateFlow(false)
     private val _sidebarVisibility = MutableStateFlow(SidebarVisibility())
+    private val _rootAccess = MutableStateFlow(false)
     val marks: StateFlow<Marks> = _marks.asStateFlow()
     val theme: StateFlow<ThemeMode> = _theme.asStateFlow()
     val hideStatusBar: StateFlow<Boolean> = _hideStatusBar.asStateFlow()
     val sidebarVisibility: StateFlow<SidebarVisibility> = _sidebarVisibility.asStateFlow()
+    val rootAccess: StateFlow<Boolean> = _rootAccess.asStateFlow()
 
     @Synchronized
     fun init(context: Context) {
@@ -37,6 +39,7 @@ object SharedUi {
         if (settings != null && appContext === ctx) {
             val s = settings!!
             _sidebarVisibility.value = s.sidebarVisibility
+            _rootAccess.value = s.rootAccess
             return
         }
         appContext = ctx
@@ -47,6 +50,7 @@ object SharedUi {
         _theme.value = s.themeMode
         _hideStatusBar.value = s.hideStatusBar
         _sidebarVisibility.value = s.sidebarVisibility
+        _rootAccess.value = s.rootAccess
     }
 
     fun updateMarks(f: (Marks) -> Marks) {
@@ -66,6 +70,12 @@ object SharedUi {
     fun setHideStatusBar(hide: Boolean) {
         _hideStatusBar.value = hide
         settings?.hideStatusBar = hide
+    }
+
+    /** Saved first: a window that hears of the change reads the setting for every file it opens. */
+    fun setRootAccess(on: Boolean) {
+        settings?.rootAccess = on
+        _rootAccess.value = on
     }
 
     fun setSidebarVisibility(visibility: SidebarVisibility) {

@@ -10,6 +10,8 @@
     <external-files-path name="external_files" path="." />
     <!-- Network files downloaded for "Open", archive entries extracted for "Open", picker downloads. -->
     <cache-path name="remote" path="remote-open/" />
+    <!-- Copies of files opened with root access; wiped when root access is turned off. -->
+    <cache-path name="root" path="root-open/" />
     <cache-path name="zip" path="zip-open/" />
     <cache-path name="picker" path="picker/" />
 </paths>

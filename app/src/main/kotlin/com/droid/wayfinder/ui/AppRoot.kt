@@ -456,7 +456,7 @@ fun AppRoot(vm: BrowserViewModel) {
                     ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(e.what, e.text))
                     toasts.show(currentResources.getString(R.string.toast_copied_what, e.what))
                 }
-                is UiEvent.NewWindow -> openNewWindowOnDisplay(ctx, e.path, e.targetDisplayId)
+                is UiEvent.NewWindow -> openNewWindowOnDisplay(ctx, e.path, e.targetDisplayId, e.external)
                 is UiEvent.LaunchTransferredTabWindow -> openTransferredTabWindow(ctx, e)
                 is UiEvent.OpenExternalUrl -> {
                     val uri = runCatching { android.net.Uri.parse(e.url) }.getOrNull()

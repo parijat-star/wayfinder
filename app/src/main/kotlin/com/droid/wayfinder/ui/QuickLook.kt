@@ -275,6 +275,10 @@ private fun Body(vm: BrowserViewModel, e: FileEntry) {
         FolderPreview(vm, e)
         return
     }
+    if (vm.needsRoot(e.path)) {
+        Placeholder(e, stringResource(R.string.root_preview_unavailable))
+        return
+    }
     if (!FsPath.isLocalFile(e.path)) {
         if ((FsPath.isSaf(e.path) || FsPath.isDoc(e.path)) &&
             (e.kind == FileKind.Image || e.kind == FileKind.Video || e.kind == FileKind.Audio)

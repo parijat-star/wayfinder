@@ -28,7 +28,7 @@ import java.io.FileNotFoundException
  * before enabling in-place saving; standard [FileProvider.query] drops `COLUMN_FLAGS`,
  * causing those editors to fall back to Read-Only mode.
  *
- * Temporary staged files under `cacheDir` (`remote-open/`, `zip-open/`, `picker/`) never
+ * Temporary staged files under `cacheDir` (`remote-open/`, `root-open/`, `zip-open/`, `picker/`) never
  * advertise [DocumentsContract.Document.FLAG_SUPPORTS_WRITE] because modifications to staged
  * cache copies do not propagate back to the originating archive or remote server.
  */
@@ -123,6 +123,7 @@ class WayfinderFileProvider : FileProvider() {
             "external" -> Environment.getExternalStorageDirectory()
             "external_files" -> ctx.getExternalFilesDir(null)
             "remote" -> File(ctx.cacheDir, "remote-open")
+            "root" -> File(ctx.cacheDir, "root-open")
             "zip" -> File(ctx.cacheDir, "zip-open")
             "picker" -> File(ctx.cacheDir, "picker")
             else -> null
@@ -131,8 +132,8 @@ class WayfinderFileProvider : FileProvider() {
     }
 
     companion object {
-        private val STAGED_CACHE_SEGMENTS = setOf("remote", "zip", "picker")
-        private val READ_ONLY_OPEN_SEGMENTS = setOf("remote", "zip", "picker")
+        private val STAGED_CACHE_SEGMENTS = setOf("remote", "root", "zip", "picker")
+        private val READ_ONLY_OPEN_SEGMENTS = setOf("remote", "root", "zip", "picker")
         private val DEFAULT_COLUMNS = arrayOf(
             OpenableColumns.DISPLAY_NAME,
             OpenableColumns.SIZE,

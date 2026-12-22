@@ -147,8 +147,9 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
             }
         }
     }
-    val rootRows = remember(s.rootAccess, s.tree, s.showHidden) {
-        if (!s.rootAccess) emptyList() else buildList { flatten("/", "Root", Icons.Outlined.AdminPanelSettings, null, 0, s, this, "/") }
+    val rootLabel = stringResource(R.string.nav_root)
+    val rootRows = remember(s.rootAccess, s.tree, s.showHidden, rootLabel) {
+        if (!s.rootAccess) emptyList() else buildList { flatten("/", rootLabel, Icons.Outlined.AdminPanelSettings, null, 0, s, this, "/") }
     }
     val driveRows = remember(s.driveAccounts, s.tree, s.showHidden, vis.googleDrive) {
         if (!vis.googleDrive) emptyList() else buildList {
