@@ -3,6 +3,7 @@
 
 package com.droid.wayfinder.ui
 
+import com.droid.wayfinder.data.FileOpsBarMode
 import com.droid.wayfinder.data.ApkInfo
 import com.droid.wayfinder.data.Checksums
 import com.droid.wayfinder.data.ConnectConfig
@@ -196,8 +197,8 @@ data class AppState(
     /** Interface zoom factor (0.7–1.6). */
     val zoom: Float = 1f,
     val theme: ThemeMode = ThemeMode.System,
-    /** Always-visible file operations row above the file list (Settings switch). */
-    val fileOpsBar: Boolean = true,
+    /** File operations row above the file list; see [showsFileOpsBar]. */
+    val fileOpsBar: FileOpsBarMode = FileOpsBarMode.Auto,
     val touchHold: TouchHold = TouchHold.Auto,
     /** Optional Details-view columns. */
     val modifiedColumn: Boolean = true,
@@ -378,3 +379,10 @@ val Conflict.label: String
         Conflict.KeepBoth -> "Keep both"
         Conflict.Skip -> "Skip"
     }
+
+/** Whether the file operations row shows in a window of this kind. File pickers never show it. */
+internal fun AppState.showsFileOpsBar(compact: Boolean, hasDesktopCaption: Boolean): Boolean = picker == null && when (fileOpsBar) {
+    FileOpsBarMode.On -> true
+    FileOpsBarMode.Off -> false
+    FileOpsBarMode.Auto -> compact && !hasDesktopCaption
+}

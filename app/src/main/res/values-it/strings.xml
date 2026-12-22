@@ -1188,4 +1188,15 @@
     <string name="kind_apk">App Android</string>
     <string name="kind_text">File di testo</string>
     <string name="kind_other">File</string>
+    <string name="tooltip_paste">Incolla (Ctrl+V)</string>
+    <string name="tooltip_new_folder">Nuova cartella (Ctrl+Maiusc+N)</string>
+    <string name="tooltip_select_all">Seleziona tutto (Ctrl+A)</string>
+    <string name="tooltip_new_text_file">Nuovo file di testo (Ctrl+Maiusc+M)</string>
+    <string name="tooltip_duplicate">Duplica (Ctrl+D)</string>
+    <string name="tooltip_copy_path">Copia percorso (Ctrl+Maiusc+C)</string>
+    <string name="settings_file_ops_title">Pulsanti operazioni sui file</string>
+    <string name="settings_file_ops_subtitle">Mostra Taglia, Copia, Elimina, Rinomina e altre azioni in una riga sopra l’elenco dei file. Automatico li mostra solo sugli schermi touch stretti.</string>
+    <string name="settings_file_ops_auto">Automatico</string>
+    <string name="settings_file_ops_on">Attivo</string>
+    <string name="settings_file_ops_off">Disattivato</string>
 </resources>

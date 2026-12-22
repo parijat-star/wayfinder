@@ -72,8 +72,8 @@ import java.util.zip.ZipOutputStream
  *   Restore + Delete permanently instead of disabled Cut/Copy/Compress/Share buttons.
  * - Accessibility & localization: `Icon` `contentDescription` uses plain localized labels without shortcut hints.
  *
- * All of this applies with the file operations row switched off (it replaces these actions while on);
- * the row itself is covered by [FileOpsBarUiTest].
+ * On phones (< 600.dp) the file operations row replaces the compact bar by default, so those tests switch
+ * the row off; the row itself is covered by [FileOpsBarUiTest].
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -84,7 +84,7 @@ class SelectionToolbarUiTest {
 
     @After fun tearDown() { if (::h.isInitialized) h.close() }
 
-    private fun harness() = VmHarness().also { it.vm.setFileOpsBar(false) }
+    private fun harnessWithoutRow() = VmHarness().also { it.vm.setFileOpsBar(com.droid.wayfinder.data.FileOpsBarMode.Off) }
 
     private val viewButtonDescs = listOf(
         "Details view",
@@ -103,7 +103,7 @@ class SelectionToolbarUiTest {
     )
 
     private fun launch(dark: Boolean = false, setup: VmHarness.() -> Unit = {}) {
-        h = harness()
+        h = VmHarness()
         h.setup()
         h.settle()
         rule.setContent { WayfinderTheme(dark) { AppRoot(h.vm) } }
@@ -411,7 +411,7 @@ class SelectionToolbarUiTest {
 
     @Test
     fun landscapePhoneAndMediumWindowsReplaceToolbarInPlaceWithoutVerticalShift() {
-        h = harness()
+        h = VmHarness()
         h.dir("SubFolder")
         h.file("first.txt", "1")
         h.file("second.txt", "2")
@@ -487,7 +487,7 @@ class SelectionToolbarUiTest {
 
     @Test
     fun portraitPhone360dpLongPressEntersSelectionModeWithoutContextMenuAndMoreOpensFullMenu() {
-        h = harness()
+        h = harnessWithoutRow()
         h.file("a.txt", "a")
         h.file("b.txt", "b")
         h.file("c.txt", "c")
@@ -578,7 +578,7 @@ class SelectionToolbarUiTest {
 
     @Test
     fun narrowWindowKeyboardShortcutsForAddressAndSearchTakePrecedenceOverSelectionBar() {
-        h = harness()
+        h = VmHarness()
         h.file("alpha.txt", "a")
         h.file("beta.txt", "b")
         h.navigate(h.root.path)
@@ -649,7 +649,7 @@ class SelectionToolbarUiTest {
 
     @Test
     fun portraitPhoneSearchResultsKeepSearchBarAndLongPressOpensContextMenu() {
-        h = harness()
+        h = harnessWithoutRow()
         h.file("alpha.txt", "a")
         h.file("beta.txt", "b")
         h.navigate(h.root.path)

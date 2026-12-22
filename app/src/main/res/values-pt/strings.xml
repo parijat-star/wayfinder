@@ -1188,4 +1188,15 @@
     <string name="kind_apk">App Android</string>
     <string name="kind_text">Arquivo de texto</string>
     <string name="kind_other">Arquivo</string>
+    <string name="tooltip_paste">Colar (Ctrl+V)</string>
+    <string name="tooltip_new_folder">Nova pasta (Ctrl+Shift+N)</string>
+    <string name="tooltip_select_all">Selecionar tudo (Ctrl+A)</string>
+    <string name="tooltip_new_text_file">Novo ficheiro de texto (Ctrl+Shift+M)</string>
+    <string name="tooltip_duplicate">Duplicar (Ctrl+D)</string>
+    <string name="tooltip_copy_path">Copiar caminho (Ctrl+Shift+C)</string>
+    <string name="settings_file_ops_title">Botões de operações de ficheiros</string>
+    <string name="settings_file_ops_subtitle">Mostra Cortar, Copiar, Eliminar, Mudar o nome e outras ações numa linha acima da lista de ficheiros. Automático só os mostra em ecrãs táteis estreitos.</string>
+    <string name="settings_file_ops_auto">Automático</string>
+    <string name="settings_file_ops_on">Ativado</string>
+    <string name="settings_file_ops_off">Desativado</string>
 </resources>

@@ -793,7 +793,7 @@ fun AppRoot(vm: BrowserViewModel) {
                     wasToolbar -> {
                         val moved = fm.moveFocus(FocusDirection.Next)
                         if (!moved || !toolbarZoneFocused) {
-                            if (!focusCoord.focusFileList()) {
+                            if (!focusCoord.requestFileOpsFirst() && !focusCoord.focusFileList()) {
                                 focusCoord.requestTitleBarFirst()
                             }
                         }
@@ -1096,7 +1096,7 @@ fun AppRoot(vm: BrowserViewModel) {
                         } else Box(Modifier.width(8.dp))
                         // The file operations row spans only the file list, so the sidebar runs up beside it.
                         Column(Modifier.weight(1f).fillMaxSize()) {
-                            if (s.fileOpsBar) FileOpsBar(vm, s)
+                            if (s.showsFileOpsBar(compact, hasDesktopCaption)) FileOpsBar(vm, s, compact)
                             ContentCard(vm, s, Modifier.weight(1f).fillMaxWidth().onFocusChanged { contentZoneFocused = it.hasFocus })
                         }
                         if (showPreview) {

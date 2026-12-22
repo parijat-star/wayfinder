@@ -11,7 +11,6 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
@@ -168,23 +167,14 @@ class RecentsFilterUiTest {
             androidx.compose.ui.semantics.SemanticsProperties.ToggleableState in dateChipSemantics,
         )
 
-        // Keyboard path: in Grid view, Shift+Tab from Recents file list passes the file operations row above it
-        // (only 'Select all' applies in Recents) and then reaches the active 'Clear filters' button,
+        // Keyboard path: in Grid view, Shift+Tab from Recents file list reaches the active 'Clear filters' button,
         // and Enter clears it while transferring focus onto the 'Last 30 days' ModifiedRange chip:
         harness.vm.setViewMode(com.droid.wayfinder.data.ViewMode.Grid)
         idle(harness)
-        fun shiftTab() {
-            rule.onNode(isFocused()).performKeyInput {
-                withKeyDown(Key.ShiftLeft) { pressKey(Key.Tab) }
-            }
-            idle(harness)
+        rule.onNode(isFocused()).performKeyInput {
+            withKeyDown(Key.ShiftLeft) { pressKey(Key.Tab) }
         }
-        shiftTab()
-        assertTrue(
-            "Shift+Tab from the Recents list first stops on the file operations row",
-            isFocused().matches(rule.onNodeWithContentDescription("Select all").fetchSemanticsNode()),
-        )
-        shiftTab()
+        idle(harness)
         rule.onNode(isFocused()).performKeyInput { pressKey(Key.Enter) }
         idle(harness)
         assertTrue("Keyboard Enter on 'Clear filters' resets RecentsFilter", harness.s.active.recentsFilter.isDefault)
