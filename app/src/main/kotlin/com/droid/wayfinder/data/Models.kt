@@ -25,8 +25,8 @@ val DEFAULT_COLUMN_WIDTHS: Map<SortKey, Float> = mapOf(
     SortKey.Modified to 168f,
     SortKey.Type to 132f,
     SortKey.Size to 88f,
-    SortKey.Tags to 84f,
-    SortKey.Permissions to 100f,
+    SortKey.Tags to 96f,
+    SortKey.Permissions to 118f,
 )
 
 fun defaultColumnWidth(key: SortKey): Float = DEFAULT_COLUMN_WIDTHS[key] ?: 100f
@@ -47,6 +47,9 @@ val SortKey.headerLabel: String
     }
 
 enum class ThemeMode(val label: String) { System("System"), Light("Light"), Dark("Dark") }
+
+/** What a touch tap-and-hold on a file does. Auto: select on compact (< 600.dp) screens, open the menu elsewhere. */
+enum class TouchHold(val label: String) { Auto("Auto"), Menu("Menu"), Select("Select") }
 
 enum class SidebarModule {
     GoogleDrive,
@@ -101,7 +104,10 @@ data class DriveAccount(
     val title: String = "Drive",
     val mountPath: String? = null,
     val isMounted: Boolean = mountPath != null,
-)
+    val unlinkedSqlId: String? = null,
+) {
+    val isAccountLinked: Boolean get() = unlinkedSqlId == null && email.contains('@')
+}
 
 enum class PhoneTransport {
     QUICK_ACCESS,

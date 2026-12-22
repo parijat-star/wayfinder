@@ -7,10 +7,14 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -159,6 +163,7 @@ object ImageInspector {
         openInput: () -> InputStream,
         maxBytes: Long = REMOTE_INSPECT_MAX_BYTES,
     ): ImageInfo? = withTimeout(INSPECT_TIMEOUT_MS) {
+        currentCoroutineContext().ensureActive()
         val prefix = openInput().use { raw ->
             readPrefix(raw, maxBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
         }
@@ -343,17 +348,20 @@ object ImageInspector {
         opts.outWidth.takeIf { it > 0 } to opts.outHeight.takeIf { it > 0 }
     }.getOrDefault(null to null)
 
-    private fun readPrefix(input: InputStream, limit: Int): ByteArray {
+    private suspend fun readPrefix(input: InputStream, limit: Int): ByteArray = runInterruptible {
         val buf = ByteArray(minOf(64 * 1024, limit.coerceAtLeast(1)))
         val out = java.io.ByteArrayOutputStream()
         var remaining = limit
         while (remaining > 0) {
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedIOException("Image inspection cancelled")
+            }
             val n = input.read(buf, 0, minOf(buf.size, remaining))
             if (n < 0) break
             out.write(buf, 0, n)
             remaining -= n
         }
-        return out.toByteArray()
+        out.toByteArray()
     }
 
     private val ALL_READ_TAGS = arrayOf(

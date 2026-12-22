@@ -339,6 +339,86 @@ class DialogsUiTest {
         assertNull(h.s.dialog)
     }
 
+    @Test
+    @Config(sdk = [35], qualifiers = "w1360dp-h1000dp-land-xhdpi")
+    fun propertiesDialogLeavesNoEmptyGapAboveCloseButtonWhenScrollable() {
+        launch {
+            file("wallpapers/Dark_Bot holding laptop left.jpg", "jpeg-bytes")
+            navigate(pathOf("wallpapers")); select("wallpapers/Dark_Bot holding laptop left.jpg")
+        }
+        val entry = h.s.active.entries.single { it.name == "Dark_Bot holding laptop left.jpg" }
+        val sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        h.vm.showDialog(
+            Dialog.Properties(
+                entries = listOf(entry),
+                bytes = 278_455L,
+                space = com.droid.wayfinder.data.FsSpace(free = 234_000_000_000L, total = 447_000_000_000L),
+                posix = com.droid.wayfinder.data.PosixInfo(mode = 432, inode = 14327822L, links = 1L, uid = 1010198, gid = 1023),
+                imageInfo = com.droid.wayfinder.data.ImageInfo(
+                    width = 3840,
+                    height = 2160,
+                    camera = "Google Pixel 9",
+                    lens = "24mm f/1.8",
+                    aperture = "f/1.8",
+                    shutterSpeed = "1/250 s",
+                    iso = "ISO 100",
+                    focalLength = "6.8 mm (24 mm equiv.)",
+                    exposureBias = "+0.3 EV",
+                    whiteBalance = "Auto",
+                    location = "37.42200° N, 122.08400° W",
+                ),
+                checksums = com.droid.wayfinder.data.Checksums(sha256 = sha, crc32 = "352441c2"),
+            ),
+        )
+        idle()
+
+        val densityPx = rule.density.density
+        val scrollNode = rule.onNode(
+            androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange) and
+                androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog()),
+            useUnmergedTree = true,
+        ).fetchSemanticsNode()
+        val trackBounds = rule.onNode(
+            androidx.compose.ui.test.hasTestTag(com.droid.wayfinder.ui.SCROLLBAR_TRACK_TAG_PREFIX + "propertiesDialog"),
+            useUnmergedTree = true,
+        ).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val closeBounds = rule.onNode(
+            hasText("Close") and androidx.compose.ui.test.hasClickAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog()),
+        ).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+
+        val scrollBounds = scrollNode.boundsInRoot
+        val gapToCloseDp = (closeBounds.top - scrollBounds.bottom) / densityPx
+        assertTrue(
+            "Expected Close button flush below properties scroll viewport (<= 8dp layout gap), but found ${gapToCloseDp}dp gap",
+            gapToCloseDp in 0f..8f,
+        )
+        assertEquals(scrollBounds.top, trackBounds.top - 4f * densityPx, 2f * densityPx)
+        assertEquals(scrollBounds.bottom, trackBounds.bottom + 4f * densityPx, 2f * densityPx)
+
+        // Short Properties content (non-overflowing) also keeps Close immediately beneath the content with no scrollbar.
+        h.vm.showDialog(Dialog.Properties(entries = listOf(entry), bytes = 278_455L))
+        idle()
+        val shortScrollBounds = rule.onNode(
+            androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange) and
+                androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog()),
+            useUnmergedTree = true,
+        ).fetchSemanticsNode().boundsInRoot
+        val shortCloseBounds = rule.onNode(
+            hasText("Close") and androidx.compose.ui.test.hasClickAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isDialog()),
+        ).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val shortGapDp = (shortCloseBounds.top - shortScrollBounds.bottom) / densityPx
+        assertTrue(
+            "Expected Close button flush below non-overflowing properties content (<= 8dp layout gap), got ${shortGapDp}dp",
+            shortGapDp in 0f..8f,
+        )
+        rule.onNode(
+            androidx.compose.ui.test.hasTestTag(com.droid.wayfinder.ui.SCROLLBAR_TRACK_TAG_PREFIX + "propertiesDialog"),
+            useUnmergedTree = true,
+        ).assertDoesNotExist()
+        rule.onNodeWithText("Close").performClick(); idle()
+        assertNull(h.s.dialog)
+    }
+
     @Test fun propertiesDialogDisplaysApkMetadataAndSigningCertificate() {
         launch {
             file("apps/sample.apk", "not-a-real-apk")
@@ -441,25 +521,21 @@ class DialogsUiTest {
         idle()
         assertEquals(Dialog.DefaultHandler, h.s.dialog)
 
-        // Renders default-eligible actions and clarified system File Picker note (no "Save As" takeover claim).
-        rule.onNodeWithText("Make Wayfinder your default file handler?").assertIsDisplayed()
-        rule.onNodeWithText("Actions Wayfinder can handle by default").assertIsDisplayed()
+        // Renders clean Open-with explanation and system File Picker note (no confusing "Test Open-With Prompt").
+        rule.onNodeWithText("Handle “Open with” prompts").assertIsDisplayed()
         rule.onNodeWithText("Folders & Downloads", substring = true).assertExists()
         rule.onNodeWithText("Archives (.zip, .tar.gz, .tgz, .tar)", substring = true).assertExists()
-        rule.onNodeWithText("Android reserves default Open and Save As file picker prompts for the system Files app", substring = true).assertExists()
-        rule.onNodeWithText("left sidebar", substring = true).assertExists()
-        rule.onNodeWithText("Attach or save files when prompted by browsers", substring = true).assertDoesNotExist()
-        rule.onNodeWithText("separately for each action and format", substring = true).assertExists()
-        rule.onNodeWithText("first time you open one from another app", substring = true).assertExists()
+        rule.onNodeWithText("System Open / Save As pickers stay managed by Android’s Files app", substring = true).assertExists()
+        rule.onNodeWithText("Test Open-With Prompt", substring = true).assertDoesNotExist()
 
         // On wide viewports, all three buttons align on a single horizontal row from left to right.
         val wideNotNow = rule.onNodeWithText("Not now").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val wideTestPrompt = rule.onNodeWithText("Test Open-With Prompt").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val wideAppSettings = rule.onNodeWithText("App Default Settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        assertEquals(wideNotNow.center.y, wideTestPrompt.center.y, 4f * rule.density.density)
-        assertEquals(wideTestPrompt.center.y, wideAppSettings.center.y, 4f * rule.density.density)
-        assertTrue(wideNotNow.right < wideTestPrompt.left)
-        assertTrue(wideTestPrompt.right < wideAppSettings.left)
+        val wideAppSettings = rule.onNodeWithText("App settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val wideSetup = rule.onNodeWithText("Set up “Open with”").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertEquals(wideNotNow.center.y, wideAppSettings.center.y, 4f * rule.density.density)
+        assertEquals(wideAppSettings.center.y, wideSetup.center.y, 4f * rule.density.density)
+        assertTrue(wideNotNow.right < wideAppSettings.left)
+        assertTrue(wideAppSettings.right < wideSetup.left)
 
         // "Not now" dismisses cleanly without launching any external intent.
         rule.onNodeWithText("Not now").performClick()
@@ -467,10 +543,10 @@ class DialogsUiTest {
         assertNull(h.s.dialog)
         assertNull(shadowActivity.nextStartedActivity)
 
-        // "Test Open-With Prompt" fires DownloadManager.ACTION_VIEW_DOWNLOADS and dismisses the dialog.
+        // Primary "Set up “Open with”" button fires DownloadManager.ACTION_VIEW_DOWNLOADS and dismisses the dialog.
         h.vm.showDialog(Dialog.DefaultHandler)
         idle()
-        rule.onNodeWithText("Test Open-With Prompt").performClick()
+        rule.onNodeWithText("Set up “Open with”").performClick()
         idle()
         assertNull(h.s.dialog)
         val started = shadowActivity.nextStartedActivity
@@ -489,27 +565,27 @@ class DialogsUiTest {
         idle()
 
         val densityPx = rule.density.density
-        val appSettingsBounds = rule.onNodeWithText("App Default Settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val testPromptBounds = rule.onNodeWithText("Test Open-With Prompt").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val setupBounds = rule.onNodeWithText("Set up “Open with”").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val appSettingsBounds = rule.onNodeWithText("App settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val notNowBounds = rule.onNodeWithText("Not now").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
 
         // None of the buttons may squish into a multi-line vertical strip or overlap each other.
         for ((label, rect) in listOf(
-            "App Default Settings" to appSettingsBounds,
-            "Test Open-With Prompt" to testPromptBounds,
+            "Set up “Open with”" to setupBounds,
+            "App settings" to appSettingsBounds,
             "Not now" to notNowBounds,
         )) {
             assertTrue("$label width (${rect.width / densityPx}dp) should stay wide enough for a single-line label", rect.width >= 80f * densityPx)
             assertTrue("$label height (${rect.height / densityPx}dp) should stay single-line (<= 64dp)", rect.height <= 64f * densityPx)
         }
-        assertFalse("App Default Settings and Test Open-With Prompt must not overlap", appSettingsBounds.overlaps(testPromptBounds))
-        assertFalse("Test Open-With Prompt and Not now must not overlap", testPromptBounds.overlaps(notNowBounds))
-        assertFalse("App Default Settings and Not now must not overlap", appSettingsBounds.overlaps(notNowBounds))
-        assertTrue("Primary button sits above secondary button in stacked compact layout", appSettingsBounds.top < testPromptBounds.top)
-        assertTrue("Secondary button sits above dismiss button in stacked compact layout", testPromptBounds.top < notNowBounds.top)
+        assertFalse("Set up Open with and App settings must not overlap", setupBounds.overlaps(appSettingsBounds))
+        assertFalse("App settings and Not now must not overlap", appSettingsBounds.overlaps(notNowBounds))
+        assertFalse("Set up Open with and Not now must not overlap", setupBounds.overlaps(notNowBounds))
+        assertTrue("Primary button sits above secondary button in stacked compact layout", setupBounds.top < appSettingsBounds.top)
+        assertTrue("Secondary button sits above dismiss button in stacked compact layout", appSettingsBounds.top < notNowBounds.top)
 
-        // Clicking "App Default Settings" opens application details settings and dismisses the dialog.
-        rule.onNodeWithText("App Default Settings").performClick()
+        // Clicking "App settings" opens application details settings and dismisses the dialog.
+        rule.onNodeWithText("App settings").performClick()
         idle()
         assertNull(h.s.dialog)
         val started = shadowActivity.nextStartedActivity
@@ -525,14 +601,14 @@ class DialogsUiTest {
         idle()
 
         val densityPx = rule.density.density
-        rule.onNodeWithText("Actions Wayfinder can handle by default").assertIsDisplayed()
+        rule.onNodeWithText("Handle “Open with” prompts").assertIsDisplayed()
         val notNowBounds = rule.onNodeWithText("Not now").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val testPromptBounds = rule.onNodeWithText("Test Open-With Prompt").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val appSettingsBounds = rule.onNodeWithText("App Default Settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val appSettingsBounds = rule.onNodeWithText("App settings").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val setupBounds = rule.onNodeWithText("Set up “Open with”").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
 
-        assertEquals(notNowBounds.center.y, testPromptBounds.center.y, 4f * densityPx)
-        assertEquals(testPromptBounds.center.y, appSettingsBounds.center.y, 4f * densityPx)
-        assertTrue(notNowBounds.right < testPromptBounds.left)
-        assertTrue(testPromptBounds.right < appSettingsBounds.left)
+        assertEquals(notNowBounds.center.y, appSettingsBounds.center.y, 4f * densityPx)
+        assertEquals(appSettingsBounds.center.y, setupBounds.center.y, 4f * densityPx)
+        assertTrue(notNowBounds.right < appSettingsBounds.left)
+        assertTrue(appSettingsBounds.right < setupBounds.left)
     }
 }

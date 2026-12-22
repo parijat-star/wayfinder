@@ -36,7 +36,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.imageResource
 import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FileKind
 import java.text.DateFormat
@@ -152,49 +156,23 @@ fun formatDateFull(ms: Long, locale: Locale = Locale.getDefault()): String =
     if (ms <= 0) "—" else DateFormat.getDateTimeInstance(DateFormat.LONG, DateFormat.SHORT, locale).format(Date(ms))
 
 /**
- * Authentic 3-color Google Drive emblem (Yellow, Green, Blue) rendered via Canvas.
+ * Official unaltered Google Drive product logo (`drive_2026/v2`), resized cleanly to fit [modifier]
+ * in compliance with the Google Drive API branding guidelines.
  */
 @Composable
 fun GoogleDriveIcon(modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.defaultMinSize(minWidth = 20.dp, minHeight = 20.dp).semantics { contentDescription = "Google Drive" }) {
-        val w = size.width
-        val h = size.height
-
-        // Colors of Google Drive: Yellow (#FFBA00), Green (#00AC47), Blue (#0066DA)
-        val yellow = Color(0xFFFFBA00)
-        val green = Color(0xFF00AC47)
-        val blue = Color(0xFF0066DA)
-
-        // Yellow segment (left slanted)
-        val pYellow = Path().apply {
-            moveTo(w * 0.33f, h * 0.12f)
-            lineTo(w * 0.52f, h * 0.12f)
-            lineTo(w * 0.22f, h * 0.74f)
-            lineTo(w * 0.03f, h * 0.74f)
-            close()
-        }
-        drawPath(pYellow, yellow)
-
-        // Green segment (right slanted)
-        val pGreen = Path().apply {
-            moveTo(w * 0.52f, h * 0.12f)
-            lineTo(w * 0.71f, h * 0.12f)
-            lineTo(w * 0.97f, h * 0.74f)
-            lineTo(w * 0.78f, h * 0.74f)
-            close()
-        }
-        drawPath(pGreen, green)
-
-        // Blue segment (bottom horizontal)
-        val pBlue = Path().apply {
-            moveTo(w * 0.22f, h * 0.86f)
-            lineTo(w * 0.78f, h * 0.86f)
-            lineTo(w * 0.88f, h * 0.64f)
-            lineTo(w * 0.32f, h * 0.64f)
-            close()
-        }
-        drawPath(pBlue, blue)
+    val bitmap = ImageBitmap.imageResource(com.droid.wayfinder.R.drawable.ic_logo_google_drive)
+    val painter = androidx.compose.runtime.remember(bitmap) {
+        BitmapPainter(
+            image = bitmap,
+            filterQuality = FilterQuality.High,
+        )
     }
+    androidx.compose.foundation.Image(
+        painter = painter,
+        contentDescription = "Google Drive",
+        modifier = modifier.defaultMinSize(minWidth = 20.dp, minHeight = 20.dp),
+    )
 }
 
 /**

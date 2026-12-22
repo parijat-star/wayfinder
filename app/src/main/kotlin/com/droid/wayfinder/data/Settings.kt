@@ -64,6 +64,9 @@ class Settings(context: Context) {
     var fileOpsBar: Boolean
         get() = p.getBoolean("fileOpsBar", true)
         set(v) = p.edit().putBoolean("fileOpsBar", v).apply()
+    var touchHold: TouchHold
+        get() = runCatching { TouchHold.valueOf(p.getString("touchHold", null) ?: "") }.getOrDefault(TouchHold.Auto)
+        set(v) = p.edit().putString("touchHold", v.name).apply()
 
     /** Interface zoom factor (1.0 = 100%). */
     var zoom: Float
@@ -166,6 +169,43 @@ class Settings(context: Context) {
         get() = SafMount.parse(p.getString("safMounts", null))
         set(v) = p.edit().putString("safMounts", SafMount.serialize(v)).apply()
 
+    /** Canonicalizes and deduplicates any legacy persisted SAF mounts in-place, returning `oldId -> newId` redirects. */
+    fun deduplicatePersistedSafMounts(): Map<String, String> {
+        val raw = p.getString("safMounts", null) ?: return emptyMap()
+        val (deduped, redirects) = SafMount.deduplicateWithRedirects(SafMount.parseRaw(raw))
+        val serialized = SafMount.serialize(deduped)
+        if (serialized != raw) {
+            p.edit().putString("safMounts", serialized).apply()
+        }
+        return redirects
+    }
+
+    /** Confirmed 1-to-1 Google Drive `acc=<sqlId>;` root ID -> account email bindings. */
+    var driveAccountRoots: Map<String, String>
+        get() = p.getString("driveAccountRoots", null).orEmpty()
+            .split('\n')
+            .mapNotNull { line ->
+                val idx = line.indexOf('\t')
+                if (idx <= 0 || idx >= line.lastIndex) {
+                    null
+                } else {
+                    val cleanKey = line.substring(0, idx).replace(Regex("[\\r\\n\\t]"), "").trim()
+                    val cleanEmail = GoogleDriveManager.extractEmail(line.substring(idx + 1))
+                    if (cleanKey.isNotEmpty() && cleanEmail != null) cleanKey to cleanEmail else null
+                }
+            }
+            .toMap(LinkedHashMap())
+        set(v) {
+            val serialized = v.entries
+                .mapNotNull { (k, email) ->
+                    val cleanKey = k.replace(Regex("[\\r\\n\\t]"), "").trim()
+                    val cleanEmail = GoogleDriveManager.extractEmail(email)
+                    if (cleanKey.isNotEmpty() && cleanEmail != null) "$cleanKey\t$cleanEmail" else null
+                }
+                .joinToString("\n")
+            p.edit().putString("driveAccountRoots", serialized).apply()
+        }
+
     /** Whether to show the SAF pre-flight helper dialog before launching the system folder picker. */
     var showSafMountTip: Boolean
         get() = p.getBoolean("showSafMountTip", true)
@@ -180,6 +220,35 @@ class Settings(context: Context) {
     var shownDefaultHandlerPrompt: Boolean
         get() = p.getBoolean("shownDefaultHandlerPrompt", false)
         set(v) = p.edit().putBoolean("shownDefaultHandlerPrompt", v).apply()
+
+    /** Whether the user has finished or skipped the first-run onboarding flow. */
+    var onboardingCompleted: Boolean
+        get() = p.getBoolean("onboardingCompleted", false)
+        set(v) = p.edit().putBoolean("onboardingCompleted", v).apply()
+
+    /**
+     * Persisted when onboarding opens Android's All-files-access settings screen so that even if
+     * the OS restarts the app process after granting the permission, Wayfinder resumes directly
+     * at the Open-with setup step instead of replaying the Welcome screen.
+     */
+    var onboardingAwaitingFileAccess: Boolean
+        get() = p.getBoolean("onboardingAwaitingFileAccess", false)
+        set(v) = p.edit().putBoolean("onboardingAwaitingFileAccess", v).apply()
+
+    /** Persisted while onboarding sits on the Open-with step so process death resumes there cleanly. */
+    var onboardingAtOpenWith: Boolean
+        get() = p.getBoolean("onboardingAtOpenWith", false)
+        set(v) = p.edit().putBoolean("onboardingAtOpenWith", v).apply()
+
+    /** Timestamp (epoch ms) when onboarding launched the Open-with chooser, surviving process death. */
+    var onboardingOpenWithAwaitingSinceMs: Long
+        get() = p.getLong("onboardingOpenWithAwaitingSinceMs", 0L)
+        set(v) = p.edit().putLong("onboardingOpenWithAwaitingSinceMs", v).apply()
+
+    /** True when Wayfinder consumed an onboarding Open-with chooser selection across activities/processes. */
+    var onboardingOpenWithHandled: Boolean
+        get() = p.getBoolean("onboardingOpenWithHandled", false)
+        set(v) = p.edit().putBoolean("onboardingOpenWithHandled", v).apply()
 
     /** Optional sidebar modules hidden by user preference (all visible when empty). */
     var sidebarVisibility: SidebarVisibility

@@ -70,6 +70,7 @@ class AboutDialogAndIconTest {
         assertTrue("versionName must be readable", !versionName.isNullOrBlank())
         rule.onNodeWithText("Version $versionName").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("Apache License, Version 2.0", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Google Drive is a trademark of Google LLC.", substring = true).performScrollTo().assertIsDisplayed()
 
         // Toggle Open-source licenses view and verify bundled asset text loads
         rule.onNodeWithText("Open-source licenses").performScrollTo().performClick()
@@ -106,5 +107,10 @@ class AboutDialogAndIconTest {
         assertTrue(launcherXml.contains("@drawable/ic_launcher_monochrome"))
         assertTrue(roundXml.contains("@drawable/ic_launcher_monochrome"))
         assertFalse(launcherXml.contains("monochrome android:drawable=\"@drawable/ic_launcher_foreground\""))
+
+        val driveLogo = android.graphics.BitmapFactory.decodeResource(ctx.resources, R.drawable.ic_logo_google_drive)
+        assertNotNull("Official Google Drive product logo drawable must decode", driveLogo)
+        assertEquals(128, driveLogo.width)
+        assertEquals(128, driveLogo.height)
     }
 }

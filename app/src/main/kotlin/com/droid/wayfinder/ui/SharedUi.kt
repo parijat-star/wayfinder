@@ -53,6 +53,9 @@ object SharedUi {
         val m = _marks.updateAndGet(f)
         TagIndex.marks = m
         settings?.marks = m.serialize()
+        appContext?.let { ctx ->
+            com.droid.wayfinder.widget.CollectionWidgetProvider.refreshAll(ctx)
+        }
     }
 
     fun setTheme(t: ThemeMode) {

@@ -16,39 +16,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
-import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.FolderOpen
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.droid.wayfinder.ui.AppRoot
 import com.droid.wayfinder.data.ThemeMode
 import com.droid.wayfinder.ui.BrowserViewModel
 import com.droid.wayfinder.ui.SharedUi
+import com.droid.wayfinder.ui.activeLocale
 import com.droid.wayfinder.ui.theme.WayfinderTheme
 
 class MainActivity : ComponentActivity() {
@@ -61,10 +43,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null &&
+            intent?.action == android.app.DownloadManager.ACTION_VIEW_DOWNLOADS &&
+            com.droid.wayfinder.ui.OnboardingOpenWithBridge.consumeIfAwaiting(this)
+        ) {
+            finish()
+            return
+        }
         PrivilegedDocumentsAlias.sync(this)
         persistIncomingTreeGrant(intent)
         if (!prepareIntentExtras(isInitialLaunch = savedInstanceState == null)) {
             finish()
+            return
+        }
+        if (maybeRelaunchMaximizedForOnboarding(savedInstanceState)) {
             return
         }
         // Video frame decoding for thumbnails and Quick Look.
@@ -106,27 +98,104 @@ class MainActivity : ComponentActivity() {
                 }
             }
             WayfinderTheme(dark) {
+                val appSettings = remember { com.droid.wayfinder.data.Settings(this@MainActivity) }
                 var granted by remember { mutableStateOf(hasAccess()) }
+                val showWelcomeBeforeAccess = rememberSaveable {
+                    !isPickerActivityIntent(intent) &&
+                        !appSettings.onboardingCompleted &&
+                        !appSettings.shownDefaultHandlerPrompt &&
+                        !appSettings.onboardingAwaitingFileAccess &&
+                        !appSettings.onboardingAtOpenWith
+                }
+                var sawPreAccessHost by rememberSaveable { mutableStateOf(!granted) }
+                var attemptedGrant by rememberSaveable { mutableStateOf(false) }
+                var returnedWithoutGrant by rememberSaveable { mutableStateOf(false) }
                 LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                     PrivilegedDocumentsAlias.sync(this@MainActivity)
-                    granted = hasAccess()
+                    val nowGranted = hasAccess()
+                    if (attemptedGrant && !nowGranted) {
+                        returnedWithoutGrant = true
+                    }
+                    if (sawPreAccessHost && nowGranted) {
+                        sawPreAccessHost = false
+                        if (!isPickerActivityIntent(intent) &&
+                            !appSettings.onboardingCompleted &&
+                            !appSettings.shownDefaultHandlerPrompt
+                        ) {
+                            appSettings.onboardingAwaitingFileAccess = true
+                        }
+                    }
+                    granted = nowGranted
                     applyStatusBarVisibility(SharedUi.hideStatusBar.value)
+                    if (nowGranted &&
+                        vmOrNull?.state?.value?.onboarding?.phase == com.droid.wayfinder.data.OnboardingPhase.OpenWith
+                    ) {
+                        if (com.droid.wayfinder.ui.OnboardingOpenWithBridge.consumeHandledSignal(this@MainActivity)) {
+                            vmOrNull?.onboardingStartSpotlight()
+                        } else {
+                            com.droid.wayfinder.ui.OnboardingOpenWithBridge.disarmAwaiting(this@MainActivity)
+                        }
+                    }
                     vmOrNull?.refreshAll()
                 }
                 if (granted) {
                     val vm: BrowserViewModel by viewModels()
                     vmOrNull = vm
+                    val activeLocaleTag = activeLocale().toLanguageTag()
+                    androidx.compose.runtime.LaunchedEffect(vm, activeLocaleTag) {
+                        vm.onLocaleChanged(activeLocaleTag)
+                    }
+                    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                    androidx.compose.runtime.DisposableEffect(vm, lifecycleOwner) {
+                        val lifecycle = lifecycleOwner.lifecycle
+                        vm.setLiveWatchActive(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+                        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                            when (event) {
+                                Lifecycle.Event.ON_START -> vm.setLiveWatchActive(true)
+                                Lifecycle.Event.ON_STOP -> vm.setLiveWatchActive(false)
+                                else -> {}
+                            }
+                        }
+                        lifecycle.addObserver(observer)
+                        onDispose {
+                            lifecycle.removeObserver(observer)
+                            vm.setLiveWatchActive(false)
+                        }
+                    }
                     androidx.compose.runtime.LaunchedEffect(vm) {
-                        if (intent?.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT) {
+                        if (intent?.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT ||
+                            intent?.action == com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_COLLECTION ||
+                            intent?.action == com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_ITEM ||
+                            intent?.action == com.droid.wayfinder.data.ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET
+                        ) {
                             intent?.removeExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB)
                             intent?.removeExtra(BrowserViewModel.EXTRA_PATH)
+                            intent?.removeExtra(BrowserViewModel.EXTRA_WIDGET_OPEN_FILE)
                         }
-                        if (hasAccessOverride == null) {
-                            vm.maybeShowDefaultHandlerPrompt()
+                        val shouldAutoStartOnboarding = onboardingAutoStartOverride
+                            ?: (hasAccessOverride == null ||
+                                appSettings.onboardingAwaitingFileAccess ||
+                                appSettings.onboardingAtOpenWith)
+                        if (shouldAutoStartOnboarding) {
+                            vm.maybeStartOnboarding()
                         }
                     }
                     AppRoot(vm)
-                } else PermissionScreen(onGrant = ::requestAccess)
+                } else {
+                    sawPreAccessHost = true
+                    com.droid.wayfinder.ui.PreAccessOnboardingHost(
+                        showWelcomeFirst = showWelcomeBeforeAccess,
+                        returnedWithoutGrant = returnedWithoutGrant,
+                        onGrantFileAccess = {
+                            attemptedGrant = true
+                            returnedWithoutGrant = false
+                            if (!isPickerActivityIntent(intent) && !appSettings.onboardingCompleted) {
+                                appSettings.onboardingAwaitingFileAccess = true
+                            }
+                            requestAccess()
+                        },
+                    )
+                }
             }
         }
     }
@@ -155,7 +224,7 @@ class MainActivity : ComponentActivity() {
                 }
                 Intent.ACTION_CREATE_DOCUMENT -> {
                     val title = runCatching { i.getStringExtra(Intent.EXTRA_TITLE) }.getOrNull()
-                        ?.takeIf { it.isNotBlank() }?.take(255) ?: "Untitled"
+                        ?.takeIf { it.isNotBlank() }?.take(255) ?: getString(R.string.untitled_file_default)
                     val mimes = listOfNotNull(i.type?.takeIf { it.isNotBlank() })
                     i.putExtra(BrowserViewModel.EXTRA_PICKER, true)
                     i.putExtra(BrowserViewModel.EXTRA_PICKER_MODE, com.droid.wayfinder.data.PickerMode.CreateDocument.name)
@@ -184,8 +253,43 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_COLLECTION -> {
+                    if (isInitialLaunch) {
+                        val collection = resolveIncomingWidgetCollection(this, i)
+                        if (collection != null) {
+                            i.putExtra(BrowserViewModel.EXTRA_PATH, collection.path)
+                            i.putExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, true)
+                        }
+                    }
+                }
+                com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_ITEM -> {
+                    if (isInitialLaunch) {
+                        val item = resolveIncomingWidgetItem(this, i)
+                        if (item != null) {
+                            i.putExtra(BrowserViewModel.EXTRA_PATH, item.path)
+                            i.putExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, true)
+                            if (item.openFile) {
+                                i.putExtra(BrowserViewModel.EXTRA_WIDGET_OPEN_FILE, true)
+                            }
+                        }
+                    }
+                }
+                com.droid.wayfinder.data.ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET -> {
+                    if (isInitialLaunch) {
+                        val item = resolveIncomingShortcutWidget(this, i)
+                        if (item != null) {
+                            i.putExtra(BrowserViewModel.EXTRA_PATH, item.path)
+                            i.putExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, true)
+                            if (item.openFile) {
+                                i.putExtra(BrowserViewModel.EXTRA_WIDGET_OPEN_FILE, true)
+                            }
+                        }
+                    }
+                }
                 Intent.ACTION_MAIN -> {
-                    if ((i.flags and Intent.FLAG_ACTIVITY_MULTIPLE_TASK) != 0) {
+                    if ((i.flags and Intent.FLAG_ACTIVITY_MULTIPLE_TASK) != 0 &&
+                        !i.getBooleanExtra(EXTRA_ONBOARDING_MAXIMIZED, false)
+                    ) {
                         i.putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
                     }
                 }
@@ -230,11 +334,140 @@ class MainActivity : ComponentActivity() {
     private fun hasAccess(): Boolean =
         hasAccessOverride?.invoke() ?: runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
 
+    /**
+     * On Googlebooks and other large-screen desktop-windowing devices, first-run onboarding looks
+     * best in a maximized window without forcing regular subsequent launches to always maximize.
+     * When the initial unmaximized task opens before onboarding is complete, relaunch once into a
+     * fresh maximized root task via [android.app.ActivityOptions.setLaunchBounds] and remove the
+     * transient unmaximized task.
+     */
+    private fun maybeRelaunchMaximizedForOnboarding(savedInstanceState: Bundle?): Boolean {
+        if (savedInstanceState != null) return false
+        val appSettings = com.droid.wayfinder.data.Settings(this)
+        val i = intent
+        val isPicker = isPickerActivityIntent(i) || i?.getBooleanExtra(BrowserViewModel.EXTRA_PICKER, false) == true
+        val isSecondaryOrExternal = (i?.action != null && i.action != Intent.ACTION_MAIN) ||
+            i?.data != null ||
+            i?.clipData != null ||
+            i?.getBooleanExtra(BrowserViewModel.EXTRA_NEW_WINDOW, false) == true ||
+            i?.getBooleanExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, false) == true ||
+            i?.getStringExtra(BrowserViewModel.EXTRA_PATH) != null ||
+            i?.getStringExtra(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID) != null
+        val alreadyAttempted = i?.getBooleanExtra(EXTRA_ONBOARDING_MAXIMIZED, false) == true
+        val alreadyPromptedLegacy = appSettings.shownDefaultHandlerPrompt &&
+            !appSettings.onboardingAwaitingFileAccess &&
+            !appSettings.onboardingAtOpenWith
+        val snapshot = readDesktopWindowSnapshot()
+        val targetBounds = com.droid.wayfinder.data.computeFirstRunMaximizeLaunchBounds(
+            onboardingCompleted = appSettings.onboardingCompleted,
+            isPickerIntent = isPicker,
+            isSecondaryOrExternalLaunch = isSecondaryOrExternal,
+            alreadyAttemptedMaximizedLaunch = alreadyAttempted,
+            isInMultiWindowMode = snapshot.isInMultiWindowMode,
+            supportsDesktopFreeform = snapshot.supportsDesktopFreeform,
+            smallestDisplayWidthDp = snapshot.smallestDisplayWidthDp,
+            currentBounds = snapshot.currentBounds,
+            stableMaxBounds = snapshot.stableMaxBounds,
+            isChromeOsArc = snapshot.isChromeOsArc,
+            alreadyPromptedLegacyDefaultHandler = alreadyPromptedLegacy,
+        ) ?: return false
+
+        val relaunch = Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+            putExtra(EXTRA_ONBOARDING_MAXIMIZED, true)
+        }
+        IntentGuard.sign(this, relaunch)
+        val opts = android.app.ActivityOptions.makeBasic().apply {
+            setLaunchBounds(android.graphics.Rect(targetBounds.left, targetBounds.top, targetBounds.right, targetBounds.bottom))
+            if (snapshot.displayId != android.view.Display.INVALID_DISPLAY) {
+                setLaunchDisplayId(snapshot.displayId)
+            }
+        }
+        val launched = runCatching {
+            startActivity(relaunch, opts.toBundle())
+            true
+        }.getOrDefault(false)
+        if (!launched) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        }
+        finishAndRemoveTask()
+        return true
+    }
+
+    private fun readDesktopWindowSnapshot(): DesktopWindowSnapshot {
+        firstRunDesktopSnapshotOverride?.let { return it() }
+        val wm = windowManager
+        val curMetrics = wm.currentWindowMetrics
+        val maxMetrics = wm.maximumWindowMetrics
+        val curRect = curMetrics.bounds
+        val maxRect = maxMetrics.bounds
+        val stableInsets = maxMetrics.windowInsets.getInsetsIgnoringVisibility(
+            android.view.WindowInsets.Type.statusBars() or
+                android.view.WindowInsets.Type.navigationBars() or
+                android.view.WindowInsets.Type.displayCutout(),
+        )
+        val rawStable = com.droid.wayfinder.data.WindowPixelBounds(
+            left = maxRect.left + stableInsets.left,
+            top = maxRect.top + stableInsets.top,
+            right = maxRect.right - stableInsets.right,
+            bottom = maxRect.bottom - stableInsets.bottom,
+        )
+        val stableBounds = if (rawStable.isEmpty) {
+            com.droid.wayfinder.data.WindowPixelBounds(maxRect.left, maxRect.top, maxRect.right, maxRect.bottom)
+        } else {
+            rawStable
+        }
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val smallestDisplayWidthDp = minOf(maxRect.width(), maxRect.height()) / density
+        val pm = packageManager
+        val isChromeOsArc = pm.hasSystemFeature("org.chromium.arc") ||
+            pm.hasSystemFeature("org.chromium.arc.device_management")
+        val captionTop = curMetrics.windowInsets.getInsetsIgnoringVisibility(
+            android.view.WindowInsets.Type.captionBar(),
+        ).top
+        val supportsDesktopFreeform =
+            pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT) ||
+                isChromeOsArc ||
+                captionTop > 0
+        val displayId = runCatching { display?.displayId ?: android.view.Display.INVALID_DISPLAY }
+            .getOrDefault(android.view.Display.INVALID_DISPLAY)
+        return DesktopWindowSnapshot(
+            isInMultiWindowMode = isInMultiWindowMode,
+            supportsDesktopFreeform = supportsDesktopFreeform,
+            smallestDisplayWidthDp = smallestDisplayWidthDp,
+            currentBounds = com.droid.wayfinder.data.WindowPixelBounds(
+                curRect.left,
+                curRect.top,
+                curRect.right,
+                curRect.bottom,
+            ),
+            stableMaxBounds = stableBounds,
+            isChromeOsArc = isChromeOsArc,
+            displayId = displayId,
+        )
+    }
+
     /** Location requested by an external "show/open this" intent, or null if [i] isn't one. */
     private fun externalTargetPath(i: Intent): String? = externalTargetPath(this, i)
 
+    internal data class DesktopWindowSnapshot(
+        val isInMultiWindowMode: Boolean,
+        val supportsDesktopFreeform: Boolean,
+        val smallestDisplayWidthDp: Float,
+        val currentBounds: com.droid.wayfinder.data.WindowPixelBounds,
+        val stableMaxBounds: com.droid.wayfinder.data.WindowPixelBounds,
+        val isChromeOsArc: Boolean,
+        val displayId: Int = android.view.Display.INVALID_DISPLAY,
+    )
+
     companion object {
+        internal const val EXTRA_ONBOARDING_MAXIMIZED = "com.droid.wayfinder.extra.ONBOARDING_MAXIMIZED"
         internal var hasAccessOverride: (() -> Boolean)? = null
+        internal var onboardingAutoStartOverride: Boolean? = null
+        internal var firstRunDesktopSnapshotOverride: (() -> DesktopWindowSnapshot)? = null
 
         private val ARCHIVE_MIMES = setOf(
             "application/zip",
@@ -318,11 +551,113 @@ class MainActivity : ComponentActivity() {
             return runCatching { intent.getBooleanExtra(BrowserViewModel.EXTRA_PICKER, false) }.getOrDefault(false)
         }
 
-        private fun launchShortcutInSeparateWindow(context: android.content.Context, targetPath: String): Boolean {
+        internal data class ResolvedWidgetItemIntent(val path: String, val openFile: Boolean)
+
+        internal fun resolveIncomingWidgetCollection(
+            context: android.content.Context,
+            intent: Intent,
+        ): com.droid.wayfinder.data.WidgetCollection? {
+            if (intent.action != com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_COLLECTION) return null
+            val colId = runCatching {
+                intent.getStringExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_COLLECTION)
+            }.getOrNull()
+            val mac = runCatching {
+                intent.getStringExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_MAC)
+            }.getOrNull()
+            return com.droid.wayfinder.data.CollectionWidgets.resolveCollectionTarget(
+                secretKey = IntentGuard.token(context),
+                collectionId = colId,
+                presentedMac = mac,
+            )
+        }
+
+        internal fun resolveIncomingWidgetItem(
+            context: android.content.Context,
+            intent: Intent,
+        ): ResolvedWidgetItemIntent? {
+            if (intent.action != com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_ITEM) return null
+            val colId = runCatching {
+                intent.getStringExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_COLLECTION)
+            }.getOrNull()
+            val path = runCatching {
+                intent.getStringExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_ITEM_PATH)
+            }.getOrNull()
+            val mac = runCatching {
+                intent.getStringExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_MAC)
+            }.getOrNull()
+            val openFileHint = runCatching {
+                intent.getBooleanExtra(com.droid.wayfinder.data.CollectionWidgets.EXTRA_WIDGET_OPEN_FILE, false)
+            }.getOrDefault(false)
+            val marks = com.droid.wayfinder.widget.CollectionWidgetItemsLoader.loadMarks(context)
+            val trash = com.droid.wayfinder.widget.CollectionWidgetItemsLoader.trashRoot()
+            val resolved = com.droid.wayfinder.data.CollectionWidgets.resolveItemTarget(
+                secretKey = IntentGuard.token(context),
+                collectionId = colId,
+                itemPath = path,
+                presentedMac = mac,
+                marks = marks,
+                trashRoot = trash,
+                isDirHint = !openFileHint,
+                isSafeLocalPath = { p -> com.droid.wayfinder.widget.CollectionWidgetItemsLoader.isSafeLocalPath(context, p) },
+                isLocalDirectory = { p -> runCatching { java.io.File(p).isDirectory }.getOrDefault(false) },
+            ) ?: return null
+            return when (resolved) {
+                is com.droid.wayfinder.data.WidgetItemAction.OpenLocalFile ->
+                    ResolvedWidgetItemIntent(resolved.path, openFile = false)
+                is com.droid.wayfinder.data.WidgetItemAction.OpenInWayfinder ->
+                    ResolvedWidgetItemIntent(resolved.path, openFile = resolved.openFile)
+            }
+        }
+
+        internal fun resolveIncomingShortcutWidget(
+            context: android.content.Context,
+            intent: Intent,
+        ): ResolvedWidgetItemIntent? {
+            if (intent.action != com.droid.wayfinder.data.ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET) return null
+            val appWidgetId = runCatching {
+                intent.getIntExtra(
+                    com.droid.wayfinder.data.ShortcutWidgets.EXTRA_SHORTCUT_WIDGET_ID,
+                    android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID,
+                )
+            }.getOrDefault(android.appwidget.AppWidgetManager.INVALID_APPWIDGET_ID)
+            val path = runCatching {
+                intent.getStringExtra(com.droid.wayfinder.data.ShortcutWidgets.EXTRA_SHORTCUT_WIDGET_PATH)
+            }.getOrNull()
+            val mac = runCatching {
+                intent.getStringExtra(com.droid.wayfinder.data.ShortcutWidgets.EXTRA_SHORTCUT_WIDGET_MAC)
+            }.getOrNull()
+            val stored = com.droid.wayfinder.widget.ShortcutWidgetStore(context).load(appWidgetId)
+            val trash = com.droid.wayfinder.widget.CollectionWidgetItemsLoader.trashRoot()
+            val resolved = com.droid.wayfinder.data.ShortcutWidgets.resolveTarget(
+                secretKey = IntentGuard.token(context),
+                appWidgetId = appWidgetId,
+                targetPath = path,
+                presentedMac = mac,
+                storedConfig = stored,
+                trashRoot = trash,
+                isSafeLocalPath = { p -> com.droid.wayfinder.widget.CollectionWidgetItemsLoader.isSafeLocalPath(context, p) },
+                isLocalDirectory = { p -> runCatching { java.io.File(p).isDirectory }.getOrDefault(false) },
+            ) ?: return null
+            return when (resolved) {
+                is com.droid.wayfinder.data.ShortcutWidgetAction.OpenLocalFile ->
+                    ResolvedWidgetItemIntent(resolved.path, openFile = false)
+                is com.droid.wayfinder.data.ShortcutWidgetAction.OpenInWayfinder ->
+                    ResolvedWidgetItemIntent(resolved.path, openFile = resolved.openFile)
+            }
+        }
+
+        private fun launchShortcutInSeparateWindow(
+            context: android.content.Context,
+            targetPath: String,
+            openWidgetFile: Boolean = false,
+        ): Boolean {
             val out = Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
                 .putExtra(BrowserViewModel.EXTRA_PATH, targetPath)
+            if (openWidgetFile) {
+                out.putExtra(BrowserViewModel.EXTRA_WIDGET_OPEN_FILE, true)
+            }
             IntentGuard.sign(context, out)
             return runCatching {
                 context.startActivity(out)
@@ -339,6 +674,33 @@ class MainActivity : ComponentActivity() {
                     return launchShortcutInSeparateWindow(context, target)
                 }
                 vm.openShortcutPath(target)
+                return true
+            }
+            if (i.action == com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_COLLECTION) {
+                val collection = runCatching { resolveIncomingWidgetCollection(context, i) }.getOrNull() ?: return false
+                if (vm == null) return false
+                if (vm.state.value.picker != null) {
+                    return launchShortcutInSeparateWindow(context, collection.path)
+                }
+                vm.openWidgetCollection(collection.path)
+                return true
+            }
+            if (i.action == com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_ITEM) {
+                val item = runCatching { resolveIncomingWidgetItem(context, i) }.getOrNull() ?: return false
+                if (vm == null) return false
+                if (vm.state.value.picker != null) {
+                    return launchShortcutInSeparateWindow(context, item.path, openWidgetFile = item.openFile)
+                }
+                vm.openWidgetTarget(item.path, item.openFile)
+                return true
+            }
+            if (i.action == com.droid.wayfinder.data.ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET) {
+                val item = runCatching { resolveIncomingShortcutWidget(context, i) }.getOrNull() ?: return false
+                if (vm == null) return false
+                if (vm.state.value.picker != null) {
+                    return launchShortcutInSeparateWindow(context, item.path, openWidgetFile = item.openFile)
+                }
+                vm.openWidgetTarget(item.path, item.openFile)
                 return true
             }
             val tearSid = runCatching { i.getStringExtra(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID) }.getOrNull()
@@ -421,10 +783,12 @@ class MainActivity : ComponentActivity() {
          */
         internal fun localPathForContentUri(context: android.content.Context, uri: Uri, primaryStorageRoot: String): String? {
             if (uri.authority == "${context.packageName}.fileprovider") return null
-            fun ok(p: String?): String? = p?.takeIf {
-                (it.startsWith("/storage/") || com.droid.wayfinder.data.FsPath.isWithin(primaryStorageRoot, it)) &&
-                    !it.contains('\u0000') && ".." !in it.split('/') && java.io.File(it).exists()
-            }?.let { com.droid.wayfinder.data.FsPath.normalize(it) }
+            if (com.droid.wayfinder.data.InboundDropResolver.isMediaAuthority(uri)) {
+                return com.droid.wayfinder.data.InboundDropResolver
+                    .resolveMediaStoreLocalPath(context, uri, primaryStorageRoot)
+            }
+            fun ok(p: String?): String? =
+                com.droid.wayfinder.data.InboundDropResolver.validateLocalSharedPath(context, p, primaryStorageRoot)
             var displayName: String? = null
             runCatching {
                 context.contentResolver.query(uri, null, null, null, null)?.use { c ->
@@ -549,13 +913,43 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val vm = vmOrNull
+        if (intent.action == android.app.DownloadManager.ACTION_VIEW_DOWNLOADS &&
+            vm?.state?.value?.onboarding?.phase == com.droid.wayfinder.data.OnboardingPhase.OpenWith
+        ) {
+            com.droid.wayfinder.ui.OnboardingOpenWithBridge.clear(this)
+            vm.onboardingStartSpotlight()
+            return
+        }
         if (vm?.state?.value?.picker != null || isPickerActivityIntent(this.intent)) {
             // Never allow incoming intents to overwrite or steer an active picker window.
-            if (intent.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT) {
-                val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
-                val target = clean?.let { runCatching { AppShortcutSync.resolveIncomingShortcut(this, it) }.getOrNull() }
-                if (target != null) {
-                    launchShortcutInSeparateWindow(this, target)
+            when (intent.action) {
+                com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT -> {
+                    val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                    val target = clean?.let { runCatching { AppShortcutSync.resolveIncomingShortcut(this, it) }.getOrNull() }
+                    if (target != null) {
+                        launchShortcutInSeparateWindow(this, target)
+                    }
+                }
+                com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_COLLECTION -> {
+                    val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                    val col = clean?.let { runCatching { resolveIncomingWidgetCollection(this, it) }.getOrNull() }
+                    if (col != null) {
+                        launchShortcutInSeparateWindow(this, col.path)
+                    }
+                }
+                com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_ITEM -> {
+                    val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                    val item = clean?.let { runCatching { resolveIncomingWidgetItem(this, it) }.getOrNull() }
+                    if (item != null) {
+                        launchShortcutInSeparateWindow(this, item.path, openWidgetFile = item.openFile)
+                    }
+                }
+                com.droid.wayfinder.data.ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET -> {
+                    val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                    val item = clean?.let { runCatching { resolveIncomingShortcutWidget(this, it) }.getOrNull() }
+                    if (item != null) {
+                        launchShortcutInSeparateWindow(this, item.path, openWidgetFile = item.openFile)
+                    }
                 }
             }
             return
@@ -607,7 +1001,7 @@ class MainActivity : ComponentActivity() {
             }
             val isTree = runCatching { android.provider.DocumentsContract.isTreeUri(cleanUri) }.getOrDefault(false)
             if (persisted && isTree && !com.droid.wayfinder.data.PhoneDetector.isPhoneAuthority(cleanUri.authority)) {
-                mountedTreeUri = cleanUri
+                mountedTreeUri = com.droid.wayfinder.data.SafMount.canonicalTreeUri(cleanUri)
             }
         }
         return mountedTreeUri
@@ -617,27 +1011,5 @@ class MainActivity : ComponentActivity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         vmOrNull?.refreshAll()
-    }
-}
-
-@Composable
-private fun PermissionScreen(onGrant: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLow).windowInsetsPadding(WindowInsets.safeDrawing).padding(32.dp),
-        Arrangement.Center, Alignment.CenterHorizontally,
-    ) {
-        Icon(Icons.Outlined.FolderOpen, null, Modifier.size(72.dp), tint = MaterialTheme.colorScheme.primary)
-        Text(
-            "Allow access to all files",
-            Modifier.padding(top = 16.dp),
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        Text(
-            "Wayfinder needs “All files access” to browse, copy and organise folders on this device. " +
-                "Nothing leaves your device except files you explicitly copy to a network share.",
-            Modifier.padding(top = 8.dp, bottom = 24.dp), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Button(onGrant) { Text("Open settings") }
     }
 }

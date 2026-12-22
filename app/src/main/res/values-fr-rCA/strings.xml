@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 The Wayfinder Authors -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<resources>
+    <string name="network_and_cloud_section">Réseau et infonuagique</string>
+    <string name="palette_mount_provider">Monter un fournisseur infonuagique / stockage</string>
+    <string name="dialog_delete_permanent_title">Supprimer définitivement?</string>
+    <string name="shortcuts_trackpad_heading">Pavé tactile</string>
+    <string name="saf_tip_generic_title">Monter un stockage infonuagique ou externe</string>
+    <string name="saf_tip_drive_callout_title">Pourquoi ne pas monter Mon Drive?</string>
+    <string name="saf_tip_drive_why_body">Wayfinder n’étant pas une application préinstallée, le modèle de sécurité Android l’empêche de monter la racine de votre Google Drive (« Mon Drive »). Dans le sélecteur de dossiers, le bouton « Utiliser ce dossier » reste désactivé à la racine. Il s’agit d’une restriction Android, et non d’un bogue de Wayfinder.</string>
+    <string name="default_handler_title">Définir Wayfinder comme gestionnaire par défaut?</string>
+    <string name="palette_customize_sidebar_desc">Afficher ou masquer infonuagique, réseau, téléphone, Linux et étiquettes</string>
+    <string name="shortcut_cloud_storage">Stockage infonuagique</string>
+    <string name="settings_integrations_intro">Choisissez les comptes infonuagiques, appareils et sections affichés dans la barre latérale. Masquer une section conserve vos connexions et montages.</string>
+    <string name="settings_saf_tip_subtitle">Afficher un guide avant d’ouvrir le sélecteur Android pour un stockage infonuagique ou externe</string>
+    <string name="settings_about_description">Gestionnaire de fichiers de classe bureau pour ordinateurs, tablettes et téléphones Android avec onglets, double volet, archives et stockage infonuagique / LAN.</string>
+    <string name="settings_open_source_licenses">Licences de logiciels libres</string>
+    <string name="settings_hide_open_source_licenses">Masquer les licences de logiciels libres</string>
+    <string name="settings_notices_unavailable">Avis de logiciels libres indisponibles.</string>
+    <string name="onedrive_mode_device_code_desc">Affiche un code Microsoft à 8 caractères à approuver sur microsoft.com/devicelogin depuis votre téléphone ou ordinateur — idéal pour clés matérielles, clés d’accès ou accès conditionnel.</string>
+    <string name="sidebar_mount_cloud_saf">Monter infonuagique / SAF…</string>
+    <string name="shortcuts_dialog_title">Raccourcis clavier et pavé tactile</string>
+    <string name="quicklook_no_preview_remote">Aperçu indisponible pour les fichiers réseau et infonuagiques. Appuyez sur Entrée pour ouvrir.</string>
+    <string name="mount_cloud_provider_subtitle">Fournisseur infonuagique / stockage</string>
+    <string name="palette_about_desc">Version et licences de logiciels libres</string>
+</resources>

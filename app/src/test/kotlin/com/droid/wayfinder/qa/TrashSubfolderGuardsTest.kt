@@ -7,7 +7,9 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.MainActivity
@@ -154,10 +156,14 @@ class TrashSubfolderGuardsTest {
         harness.vm.setSelection(setOf(trashedNoteEntry.path))
         idle(harness)
 
-        // PreviewPane hides Rename/Pin/Share buttons when inspecting a trashed file
+        // PreviewPane hides Rename/Pin/Star/Share controls when inspecting a trashed file, while keeping Properties
         rule.onNodeWithText("notes.txt")
         rule.onAllNodesWithText("Rename").assertCountEquals(0)
         rule.onAllNodesWithText("Share").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("Rename").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("Pin to sidebar").assertCountEquals(0)
+        rule.onAllNodesWithContentDescription("Add to Starred").assertCountEquals(0)
+        rule.onNodeWithContentDescription("Properties").assertIsDisplayed()
         rule.onNodeWithText("Trash / OldProject / nested").assertIsDisplayed()
 
         val nestedFileItems = fileMenu(harness.vm, harness.s, trashedNoteEntry).filterIsInstance<MenuEntry.Item>()

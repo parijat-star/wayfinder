@@ -188,7 +188,7 @@ class DetailsColumnsCustomizationTest {
         val initialCmds = paletteCommands(harness.vm, harness.s)
         val initialSortNames = initialCmds.filter { it.name.startsWith("Sort by ") }.map { it.name }
         assertEquals(
-            listOf("Sort by name", "Sort by date modified", "Sort by type", "Sort by size"),
+            listOf("Sort by Name", "Sort by Date modified", "Sort by Type", "Sort by Size"),
             initialSortNames,
         )
 
@@ -217,7 +217,7 @@ class DetailsColumnsCustomizationTest {
             .filter { it.name.startsWith("Sort by ") }
             .map { it.name }
         assertEquals(
-            listOf("Sort by name", "Sort by type", "Sort by size", "Sort by permissions"),
+            listOf("Sort by Name", "Sort by Type", "Sort by Size", "Sort by Permissions"),
             updatedSortNames,
         )
 
@@ -475,7 +475,7 @@ class DetailsColumnsCustomizationTest {
             harness.vm.setViewMode(mode)
             val sortNames = paletteCommands(harness.vm, harness.s).filter { it.name.startsWith("Sort by ") }.map { it.name }
             assertEquals(
-                listOf("Sort by name", "Sort by date modified", "Sort by type", "Sort by size", "Sort by tags", "Sort by permissions"),
+                listOf("Sort by Name", "Sort by Date modified", "Sort by Type", "Sort by Size", "Sort by Tags", "Sort by Permissions"),
                 sortNames,
             )
         }

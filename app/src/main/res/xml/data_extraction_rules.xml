@@ -12,6 +12,8 @@
         <exclude domain="sharedpref" path="dropbox_accounts.xml" />
         <exclude domain="sharedpref" path="intent_guard.xml" />
         <exclude domain="sharedpref" path="settings.xml" />
+        <exclude domain="sharedpref" path="collection_widgets.xml" />
+        <exclude domain="sharedpref" path="shortcut_widgets.xml" />
         <exclude domain="file" path="." />
         <exclude domain="database" path="." />
     </cloud-backup>
@@ -21,6 +23,8 @@
         <exclude domain="sharedpref" path="dropbox_accounts.xml" />
         <exclude domain="sharedpref" path="intent_guard.xml" />
         <exclude domain="sharedpref" path="settings.xml" />
+        <exclude domain="sharedpref" path="collection_widgets.xml" />
+        <exclude domain="sharedpref" path="shortcut_widgets.xml" />
         <exclude domain="file" path="." />
         <exclude domain="database" path="." />
     </device-transfer>

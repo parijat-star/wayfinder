@@ -134,7 +134,10 @@ object MediaInspector {
         if (uri == null) return false
         return when (uri.scheme?.lowercase(Locale.ROOT)) {
             "file" -> true
-            "content" -> uri.authority in LOCAL_SEEKABLE_CONTENT_AUTHORITIES
+            "content" -> {
+                val cleanAuth = uri.authority?.substringAfter('@')?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                cleanAuth in LOCAL_SEEKABLE_CONTENT_AUTHORITIES || GooglebookEcosystem.isLinuxAuthority(cleanAuth)
+            }
             else -> false
         }
     }
