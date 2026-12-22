@@ -91,6 +91,17 @@ class ParserFuzzTest {
         val (h, p) = RemoteUri.splitAuthority(s, 21)
         assertTrue(p in 1..65535)
         assertNotNull(h)
+        // Android 17 local-network host & path classifier must also be total and consistent with RemoteUri.
+        com.droid.wayfinder.data.LocalNetworkAccess.isLocalNetworkHost(s)
+        com.droid.wayfinder.data.LocalNetworkAccess.isLocalNetworkHost(h)
+        com.droid.wayfinder.data.LocalNetworkAccess.hostOfRemotePath(s)
+        com.droid.wayfinder.data.LocalNetworkAccess.requiresPermissionForServerPath(s)
+        if (a != null) {
+            assertEquals(
+                com.droid.wayfinder.data.LocalNetworkAccess.requiresPermission(a.protocol, a.host),
+                com.droid.wayfinder.data.LocalNetworkAccess.requiresPermissionForServerPath(a.rootPath),
+            )
+        }
     }
 
     // ------------------------------------------------------------------ FsPath

@@ -1188,4 +1188,10 @@
     <string name="kind_apk">Android-app</string>
     <string name="kind_text">Tekstbestand</string>
     <string name="kind_other">Bestand</string>
+    <string name="local_network_needed_title">Toegang tot lokaal netwerk vereist</string>
+    <string name="local_network_tab_body">Sta toegang tot het lokale netwerk toe zodat Wayfinder verbinding kan maken met SMB-, FTP- en WebDAV-servers op je wifi- of ethernetnetwerk. Lokale bestanden en cloudopslag gebruiken deze toestemming niet.</string>
+    <string name="local_network_discovery_body">Sta toegang tot het lokale netwerk toe zodat Wayfinder SMB-shares in de buurt op je wifi- of ethernetnetwerk kan vinden.</string>
+    <string name="local_network_settings_hint">Toegang tot het lokale netwerk is uitgeschakeld in de Android-instellingen. Open de app-instellingen en sta Apparaten in de buurt of Lokaal netwerk toe om te verbinden.</string>
+    <string name="action_allow_local_network">Toegang toestaan</string>
+    <string name="action_open_app_settings">App-instellingen openen</string>
 </resources>

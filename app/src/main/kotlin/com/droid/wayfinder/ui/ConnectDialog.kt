@@ -23,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.WifiFind
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Checkbox
@@ -32,11 +33,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,6 +57,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.ConnectConfig
+import com.droid.wayfinder.data.LocalNetworkAccess
 import com.droid.wayfinder.data.Protocol
 import com.droid.wayfinder.data.RemoteUri
 import com.droid.wayfinder.data.SavedServer
@@ -66,6 +70,7 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<SavedServer>, onDismiss: () -> Unit) {
+    val s by vm.state.collectAsState()
     val cs = MaterialTheme.colorScheme
     val res = LocalResources.current
     var protocol by remember { mutableStateOf(initial?.protocol ?: Protocol.SMB) }
@@ -158,6 +163,40 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                             port, { v -> port = v.filter { it.isDigit() }.take(5); result = null }, Modifier.width(92.dp), singleLine = true,
                             label = { Text(stringResource(R.string.connect_port_label)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         )
+                    }
+                    if (host.isNotBlank() && !s.localNetworkPermissionGranted && LocalNetworkAccess.requiresPermission(protocol, host.trim())) {
+                        Surface(
+                            Modifier.fillMaxWidth(),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                            color = cs.surfaceContainerHigh,
+                        ) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Outlined.WifiFind, null, Modifier.size(18.dp), tint = cs.primary)
+                                    Text(stringResource(R.string.local_network_needed_title), style = MaterialTheme.typography.labelLarge, color = cs.onSurface)
+                                }
+                                Text(
+                                    stringResource(
+                                        if (s.localNetworkPermissionPermanentlyDenied) {
+                                            R.string.local_network_settings_hint
+                                        } else {
+                                            R.string.local_network_tab_body
+                                        },
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                )
+                                if (s.localNetworkPermissionPermanentlyDenied) {
+                                    OutlinedButton(onClick = { vm.openAppDetailsSettings() }) {
+                                        Text(stringResource(R.string.action_open_app_settings))
+                                    }
+                                } else {
+                                    OutlinedButton(onClick = { vm.requestLocalNetworkPermission(directPrompt = true) }) {
+                                        Text(stringResource(R.string.action_allow_local_network))
+                                    }
+                                }
+                            }
+                        }
                     }
                     OutlinedTextField(
                         path, { path = it; result = null }, Modifier.fillMaxWidth(), singleLine = true,

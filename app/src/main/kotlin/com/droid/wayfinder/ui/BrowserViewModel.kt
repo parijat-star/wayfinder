@@ -50,6 +50,7 @@ import com.droid.wayfinder.data.InboundContentItem
 import com.droid.wayfinder.data.InboundDropPlan
 import com.droid.wayfinder.data.InboundDropResolver
 import com.droid.wayfinder.data.LocalFileSystem
+import com.droid.wayfinder.data.LocalNetworkAccess
 import com.droid.wayfinder.data.LocalUriResolver
 import com.droid.wayfinder.data.NetworkDiscovery
 import com.droid.wayfinder.data.DropboxAccount
@@ -137,6 +138,11 @@ private sealed interface Undo {
     data class TrashOp(val items: List<Trashed>) : Undo
     data class Created(val paths: List<String>) : Undo
     data class SidebarModuleToggle(val module: SidebarModule, val previousVisible: Boolean) : Undo
+}
+
+private sealed interface PendingLocalNetworkAction {
+    data class ReloadTab(val tabId: Long, val rescanNetwork: Boolean = false) : PendingLocalNetworkAction
+    data class ExpandTree(val path: String) : PendingLocalNetworkAction
 }
 
 /**
@@ -308,6 +314,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private var pendingLinkMountId: String? = null
     private var reopenSafTipAfterAccountPick: Boolean = false
     private var returnToSettingsSection: SettingsSection? = null
+    private var pendingLocalNetworkAction: PendingLocalNetworkAction? = null
     private var sidebarVisibleBeforeOnboarding: Boolean? = null
     internal val isNetworkDiscoveryRunning: Boolean get() = discovery.isStarted
     internal var phoneConnectRetryDelaysMs: LongArray = longArrayOf(0L, 1_000L, 3_000L, 6_000L)
@@ -421,6 +428,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val initialDrive = discoverDriveAccounts()
         val initialPhone = detectPhone(emptyList(), safMounts)
         val initialBtGranted = PhoneDetector.hasBluetoothConnectPermission(app)
+        val initialLocalNetGranted = LocalNetworkAccess.hasPermission(app)
         val initialQuickAccess = PhoneDetector.isQuickAccessProviderAvailable(app)
         val initialLinux = GooglebookEcosystem.discoverLinuxRoot(app, primary, safMounts = safMounts)?.path
         val initialLinuxProvider = GooglebookEcosystem.findInstalledLinuxProviderAuthority(app)
@@ -454,6 +462,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             pairedPhone = initialPhone,
             phoneConnected = initialPhone != null,
             bluetoothPermissionGranted = initialBtGranted,
+            localNetworkPermissionGranted = initialLocalNetGranted,
             quickAccessAvailable = initialQuickAccess,
             linuxRootPath = initialLinux,
             linuxProviderAuthority = initialLinuxProvider,
@@ -482,7 +491,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
         revealInTree(_state.value.active.path)
         roots.firstOrNull()?.let { ensureChildren(it.path) }
-        if (initialVisibility.networkAndCloud) {
+        if (initialVisibility.networkAndCloud && initialLocalNetGranted) {
             discovery.start()
         }
         viewModelScope.launch {
@@ -904,6 +913,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         pendingSilentReloadAfterExplicit.clear()
         pendingSilentRecentsDirsByTab.clear()
         pendingSilentRecentsOverflowTabs.clear()
+        pendingLocalNetworkAction = null
         stale.clear()
         discovery.stop()
         zipVerifyJob?.cancel()
@@ -1044,11 +1054,124 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
 
     fun onBluetoothPermissionResult(granted: Boolean) {
-        _state.update { it.copy(bluetoothPermissionGranted = granted || PhoneDetector.hasBluetoothConnectPermission(app)) }
+        val localNetNow = LocalNetworkAccess.hasPermission(app)
+        _state.update {
+            it.copy(
+                bluetoothPermissionGranted = granted || PhoneDetector.hasBluetoothConnectPermission(app),
+                localNetworkPermissionGranted = localNetNow,
+                localNetworkPermissionPermanentlyDenied = if (localNetNow) false else it.localNetworkPermissionPermanentlyDenied,
+            )
+        }
+        if (localNetNow && _state.value.sidebarVisibility.networkAndCloud && !discovery.isStarted) {
+            discovery.start()
+        }
         if (granted) {
             PhoneDetector.warmConnectedClassicProfiles(app) { refreshPhoneStatus() }
         }
         refreshPhoneStatus(stagedRetry = granted)
+    }
+
+    fun requestLocalNetworkPermission(
+        directPrompt: Boolean = true,
+        rescanOnGrant: Boolean = false,
+        reloadTabId: Long? = null,
+    ) {
+        if (LocalNetworkAccess.hasPermission(app)) {
+            onLocalNetworkPermissionResult(granted = true)
+            return
+        }
+        if (reloadTabId != null || rescanOnGrant) {
+            pendingLocalNetworkAction = PendingLocalNetworkAction.ReloadTab(
+                tabId = reloadTabId ?: tab.id,
+                rescanNetwork = rescanOnGrant,
+            )
+        }
+        if (_state.value.localNetworkPermissionPermanentlyDenied) {
+            if (directPrompt) {
+                openAppDetailsSettings()
+            } else {
+                showDialog(Dialog.LocalNetworkPermission(forDiscovery = rescanOnGrant))
+            }
+            return
+        }
+        if (directPrompt) {
+            emit(UiEvent.RequestLocalNetworkPermission)
+        } else {
+            showDialog(Dialog.LocalNetworkPermission(forDiscovery = rescanOnGrant))
+        }
+    }
+
+    fun confirmLocalNetworkRationale() {
+        val pending = pendingLocalNetworkAction
+        if (_state.value.dialog is Dialog.LocalNetworkPermission) {
+            showDialog(null)
+            pendingLocalNetworkAction = pending
+        }
+        if (_state.value.localNetworkPermissionPermanentlyDenied) {
+            openAppDetailsSettings()
+        } else {
+            emit(UiEvent.RequestLocalNetworkPermission)
+        }
+    }
+
+    fun dismissLocalNetworkRationale() {
+        pendingLocalNetworkAction = null
+        dismissDialog()
+    }
+
+    fun openAppDetailsSettings() {
+        pendingLocalNetworkAction = null
+        if (_state.value.dialog is Dialog.LocalNetworkPermission) {
+            showDialog(null)
+        }
+        emit(UiEvent.OpenAppDetailsSettings)
+    }
+
+    fun onLocalNetworkPermissionResult(granted: Boolean, permanentlyDenied: Boolean = false) {
+        val effectiveGranted = granted || LocalNetworkAccess.hasPermission(app)
+        val btGranted = PhoneDetector.hasBluetoothConnectPermission(app)
+        _state.update {
+            it.copy(
+                localNetworkPermissionGranted = effectiveGranted,
+                localNetworkPermissionPermanentlyDenied = if (effectiveGranted) false else permanentlyDenied,
+                bluetoothPermissionGranted = btGranted,
+            )
+        }
+        val action = pendingLocalNetworkAction
+        pendingLocalNetworkAction = null
+        if (!effectiveGranted) return
+
+        if (_state.value.sidebarVisibility.networkAndCloud && !discovery.isStarted) {
+            discovery.start()
+        }
+        var handledTabId: Long? = null
+        when (action) {
+            is PendingLocalNetworkAction.ReloadTab -> {
+                handledTabId = action.tabId
+                if (action.rescanNetwork) {
+                    if (!discovery.isStarted) discovery.start()
+                    discovery.scan(force = true)
+                }
+                load(action.tabId, keepSelection = true)
+            }
+            is PendingLocalNetworkAction.ExpandTree -> {
+                expandTree(action.path)
+            }
+            null -> Unit
+        }
+        val s = _state.value
+        val visIds = visibleTabIds(s)
+        for (t in s.tabs + listOfNotNull(s.secondary)) {
+            if (t.id == handledTabId) continue
+            val waitedOnLocalNet = t.error?.requiresLocalNetwork == true ||
+                LocalNetworkAccess.requiresPermissionForServerPath(t.path)
+            if (!waitedOnLocalNet) continue
+            if (t.id in visIds) {
+                load(t.id, keepSelection = true)
+            } else {
+                stale += t.id
+            }
+        }
     }
 
     fun refreshPhoneStatus(stagedRetry: Boolean = false, disconnectRetry: Boolean = false) {
@@ -1492,6 +1615,27 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             }
             return
         }
+        if (LocalNetworkAccess.requiresPermissionForServerPath(path) && !LocalNetworkAccess.hasPermission(app)) {
+            _state.update { it.copy(localNetworkPermissionGranted = false) }
+            activeExplicitLoadTokens.remove(id)
+            if (!silent) {
+                updateTab(id) { cur ->
+                    if (cur.path == path) {
+                        cur.copy(
+                            loading = false,
+                            entries = emptyList(),
+                            error = TabError(
+                                message = str(com.droid.wayfinder.R.string.local_network_tab_body),
+                                requiresLocalNetwork = true,
+                            ),
+                        )
+                    } else {
+                        cur
+                    }
+                }
+            }
+            return
+        }
         val explicitToken = if (!silent) {
             val tok = ++loadSeq
             activeExplicitLoadTokens[id] = tok
@@ -1571,6 +1715,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     if (searchTabId == id && _state.value.tabById(id)?.searchFilter?.scope == SearchScope.Folder) {
                         searchJob?.cancel()
                     }
+                    val blockedByLocalNet = isLocalNetworkBlockedException(path, e)
+                    if (blockedByLocalNet) {
+                        _state.update { it.copy(localNetworkPermissionGranted = false) }
+                    }
                     updateTabPruningVisible(id) { cur, _ ->
                         if (cur.path == path) {
                             val nextSearch = pruneSearchResultsForMissingFolder(cur, path)
@@ -1579,7 +1727,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                                 entries = emptyList(),
                                 searching = if (cur.searchFilter.scope == SearchScope.Folder) false else cur.searching,
                                 searchResults = nextSearch,
-                                error = TabError(e.message ?: str(com.droid.wayfinder.R.string.error_cannot_open_folder)),
+                                error = if (blockedByLocalNet) {
+                                    TabError(
+                                        message = str(com.droid.wayfinder.R.string.local_network_tab_body),
+                                        requiresLocalNetwork = true,
+                                    )
+                                } else {
+                                    TabError(e.message ?: str(com.droid.wayfinder.R.string.error_cannot_open_folder))
+                                },
                             )
                         } else {
                             cur
@@ -1615,6 +1770,23 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     }
                 }
             }
+        }
+    }
+
+    private fun isLocalNetworkBlockedException(path: String, t: Throwable): Boolean {
+        if (RemoteUri.protocolOf(path) == null) return false
+        if (LocalNetworkAccess.hasPermission(app)) return false
+        if (LocalNetworkAccess.requiresPermissionForServerPath(path)) return true
+        return generateSequence(t) { it.cause }.any { cause ->
+            cause is SecurityException ||
+                (cause is android.system.ErrnoException &&
+                    (cause.errno == android.system.OsConstants.EPERM || cause.errno == android.system.OsConstants.EACCES)) ||
+                cause.message?.let { msg ->
+                    msg.contains("EPERM", ignoreCase = true) ||
+                        msg.contains("EACCES", ignoreCase = true) ||
+                        msg.contains("Operation not permitted", ignoreCase = true) ||
+                        msg.contains("Permission denied", ignoreCase = true)
+                } == true
         }
     }
 
@@ -2131,8 +2303,15 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun refresh() {
         val t = tab
         if (t.path == FsPath.SMB_ROOT) {
-            if (!discovery.isStarted) discovery.start()
-            discovery.scan(force = true)
+            if (LocalNetworkAccess.hasPermission(app)) {
+                if (!discovery.isStarted) discovery.start()
+                discovery.scan(force = true)
+            } else {
+                _state.update { it.copy(localNetworkPermissionGranted = false) }
+                pendingLocalNetworkAction = PendingLocalNetworkAction.ReloadTab(t.id, rescanNetwork = true)
+                showDialog(Dialog.LocalNetworkPermission(forDiscovery = true))
+                return
+            }
         }
         if (t.path == FsPath.RECENTS_ROOT) invalidateRecentsCache()
         if (_state.value.sidebarVisibility.phone) refreshPhoneStatus()
@@ -2143,6 +2322,18 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
 
     fun refreshAll() {
+        val localNetNow = LocalNetworkAccess.hasPermission(app)
+        if (localNetNow != _state.value.localNetworkPermissionGranted || (localNetNow && _state.value.localNetworkPermissionPermanentlyDenied)) {
+            _state.update {
+                it.copy(
+                    localNetworkPermissionGranted = localNetNow,
+                    localNetworkPermissionPermanentlyDenied = if (localNetNow) false else it.localNetworkPermissionPermanentlyDenied,
+                )
+            }
+        }
+        if (localNetNow && _state.value.sidebarVisibility.networkAndCloud && !discovery.isStarted) {
+            discovery.start()
+        }
         invalidateRecentsCache()
         refreshMounts()
         if (_state.value.sidebarVisibility.phone) {
@@ -2719,8 +2910,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             }
         }
         revealHiddenFor(p, requestedFile)
-        if ((p == FsPath.SMB_ROOT || FsPath.isSmb(p)) && !discovery.isStarted) {
-            discovery.start()
+        if ((p == FsPath.SMB_ROOT || FsPath.isSmb(p)) && LocalNetworkAccess.hasPermission(app)) {
+            if (!discovery.isStarted) discovery.start()
             if (p == FsPath.SMB_ROOT) discovery.scan(force = true)
         }
         updateTab(id) { it.navigatedTo(p) }
@@ -3379,6 +3570,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             pendingZipRemoteStamp = null
             onCancel?.invoke()
         }
+        if (d !is Dialog.LocalNetworkPermission) {
+            pendingLocalNetworkAction = null
+        }
         if (d != null) cancelAddressAutocomplete()
         _state.update {
             it.copy(
@@ -3440,7 +3634,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
         if (!vis.networkAndCloud) {
             discovery.stop()
-        } else if (!discovery.isStarted) {
+        } else if (!discovery.isStarted && LocalNetworkAccess.hasPermission(app)) {
             discovery.start()
         }
         if (!vis.phone) {
@@ -4129,7 +4323,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             _state.update { it.copy(tree = it.tree.copy(expanded = it.tree.expanded - path)) }
         } else {
             _state.update { it.copy(tree = it.tree.copy(expanded = it.tree.expanded + path)) }
-            ensureChildren(path)
+            ensureChildren(path, interactive = true)
         }
     }
 
@@ -4138,10 +4332,23 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         ensureChildren(path)
     }
 
-    private fun ensureChildren(path: String, force: Boolean = false) {
+    private fun ensureChildren(path: String, force: Boolean = false, interactive: Boolean = false) {
         val t = _state.value.tree
         if ((!force && path in t.children) || path in t.loading) return
         if (FsPath.isLocal(path) && isLexicalPrivateLocalPath(path)) return
+        if (LocalNetworkAccess.requiresPermissionForServerPath(path) && !LocalNetworkAccess.hasPermission(app)) {
+            _state.update {
+                it.copy(
+                    localNetworkPermissionGranted = false,
+                    tree = it.tree.copy(expanded = it.tree.expanded - path, loading = it.tree.loading - path),
+                )
+            }
+            if (interactive) {
+                pendingLocalNetworkAction = PendingLocalNetworkAction.ExpandTree(path)
+                showDialog(Dialog.LocalNetworkPermission(forDiscovery = false))
+            }
+            return
+        }
         _state.update { it.copy(tree = it.tree.copy(loading = it.tree.loading + path)) }
         viewModelScope.launch {
             var accessDenied = false
@@ -5699,6 +5906,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     suspend fun testConnection(cfg: ConnectConfig): Result<Long> = withContext(Dispatchers.IO) {
         val addr = cfg.address
         if (!RemoteUri.isValidHost(addr.host)) return@withContext Result.failure(java.io.IOException(str(com.droid.wayfinder.R.string.error_enter_valid_server)))
+        if (LocalNetworkAccess.requiresPermission(addr.protocol, addr.host) && !LocalNetworkAccess.hasPermission(app)) {
+            _state.update { it.copy(localNetworkPermissionGranted = false) }
+            return@withContext Result.failure(java.io.IOException(str(com.droid.wayfinder.R.string.local_network_tab_body)))
+        }
         val cred = effectiveCred(cfg)
         val creds = CredentialProvider { cred }
         val fs: RemoteFileSystem = when {
@@ -5739,6 +5950,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (addr.protocol == Protocol.SMB) recentHosts += addr.authority
         refreshMounts()
         navigate(addr.rootPath)
+        if (LocalNetworkAccess.requiresPermission(addr.protocol, addr.host) &&
+            !LocalNetworkAccess.hasPermission(app) &&
+            !_state.value.localNetworkPermissionPermanentlyDenied
+        ) {
+            requestLocalNetworkPermission(directPrompt = true, reloadTabId = tab.id)
+        }
     }
 
     /**
@@ -6014,8 +6231,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 }
                 val children = withContext(Dispatchers.IO) {
                     if (isRemoteParent) {
-                        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
-                            runCatching { repo.list(parentPath) }.getOrNull()
+                        if (LocalNetworkAccess.requiresPermissionForServerPath(parentPath) && !LocalNetworkAccess.hasPermission(app)) {
+                            null
+                        } else {
+                            kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+                                runCatching { repo.list(parentPath) }.getOrNull()
+                            }
                         }
                     } else if (isUnsafeLocalAddressTarget(parentPath, knownRoots)) {
                         null

@@ -108,6 +108,17 @@ internal object CollectionWidgetItemViews {
         return rv
     }
 
+    internal fun effectiveCollectionBitmapBudgetBytes(context: Context): Int {
+        val dm = context.resources.displayMetrics
+        val screenPixels = dm.widthPixels.toLong().coerceAtLeast(320L) * dm.heightPixels.toLong().coerceAtLeast(320L)
+        // Android 17 enforces a strict 6 * screenW * screenH byte limit across RemoteViews bitmaps;
+        // cap inline thumbnails at half that display budget (and MAX_COLLECTION_BITMAP_BYTES).
+        val dynamicCap = (screenPixels * 3L)
+            .coerceIn(128L * 1024L, CollectionWidgets.MAX_COLLECTION_BITMAP_BYTES.toLong())
+            .toInt()
+        return minOf(CollectionWidgets.MAX_COLLECTION_BITMAP_BYTES, dynamicCap)
+    }
+
     @RequiresApi(Build.VERSION_CODES.S)
     fun buildRemoteCollectionItems(
         context: Context,
@@ -119,7 +130,7 @@ internal object CollectionWidgetItemViews {
         val builder = RemoteViews.RemoteCollectionItems.Builder()
             .setHasStableIds(true)
             .setViewTypeCount(1)
-        val remainingBitmapBudget = intArrayOf(if (allowBitmaps) CollectionWidgets.MAX_COLLECTION_BITMAP_BYTES else 0)
+        val remainingBitmapBudget = intArrayOf(if (allowBitmaps) effectiveCollectionBitmapBudgetBytes(context) else 0)
         for (item in items) {
             val itemRv = buildItemRemoteView(
                 context = context,

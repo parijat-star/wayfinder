@@ -102,6 +102,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.WifiFind
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.draw.clip
@@ -166,7 +167,52 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
         Dialog.About -> AboutDialog(vm::dismissDialog)
         Dialog.DefaultHandler -> DefaultHandlerDialog(vm::dismissDialog)
         is Dialog.Settings -> SettingsDialog(vm, s, d.initialSection)
+        is Dialog.LocalNetworkPermission -> LocalNetworkPermissionDialog(
+            forDiscovery = d.forDiscovery,
+            permanentlyDenied = s.localNetworkPermissionPermanentlyDenied,
+            onAllow = vm::confirmLocalNetworkRationale,
+            onOpenSettings = vm::openAppDetailsSettings,
+            onDismiss = vm::dismissLocalNetworkRationale,
+        )
     }
+}
+
+@Composable
+private fun LocalNetworkPermissionDialog(
+    forDiscovery: Boolean,
+    permanentlyDenied: Boolean,
+    onAllow: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val bodyRes = when {
+        permanentlyDenied -> R.string.local_network_settings_hint
+        forDiscovery -> R.string.local_network_discovery_body
+        else -> R.string.local_network_tab_body
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Outlined.WifiFind, null, Modifier.size(28.dp), tint = cs.primary) },
+        title = { Text(stringResource(R.string.local_network_needed_title)) },
+        text = { Text(stringResource(bodyRes)) },
+        confirmButton = {
+            if (permanentlyDenied) {
+                Button(onClick = onOpenSettings) {
+                    Text(stringResource(R.string.action_open_app_settings))
+                }
+            } else {
+                Button(onClick = onAllow) {
+                    Text(stringResource(R.string.action_allow_local_network))
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

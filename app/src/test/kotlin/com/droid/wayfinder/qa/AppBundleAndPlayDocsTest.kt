@@ -42,6 +42,7 @@ class AppBundleAndPlayDocsTest {
         assertTrue(html.contains("<!DOCTYPE html>"))
         assertTrue(html.contains("MANAGE_EXTERNAL_STORAGE"))
         assertTrue(html.contains("BLUETOOTH_CONNECT"))
+        assertTrue("docs/privacy.html must disclose ACCESS_LOCAL_NETWORK", html.contains("ACCESS_LOCAL_NETWORK"))
         assertTrue("docs/privacy.html must disclose REQUEST_INSTALL_PACKAGES", html.contains("REQUEST_INSTALL_PACKAGES"))
         assertTrue(html.contains("neverForLocation"))
         assertTrue(html.contains("AndroidKeyStore"))
@@ -56,6 +57,7 @@ class AppBundleAndPlayDocsTest {
     fun playStoreSubmissionListingCopyFitsGooglePlayCharacterLimits() {
         val submissionMd = File(projectRoot(), "docs/PLAY_STORE_SUBMISSION.md").readText()
         assertTrue(submissionMd.contains("MANAGE_EXTERNAL_STORAGE"))
+        assertTrue(submissionMd.contains("ACCESS_LOCAL_NETWORK"))
         assertTrue(submissionMd.contains("Data Safety"))
         assertTrue(submissionMd.contains("bundleRelease"))
 
