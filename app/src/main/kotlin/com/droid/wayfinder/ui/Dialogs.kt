@@ -152,7 +152,8 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
             d.host, d.user, d.domain, askAddress = false, confirm = stringResource(R.string.action_sign_in), onDismiss = vm::dismissDialog,
             // Domains only exist for SMB; other protocols use `scheme://host` credential keys.
             askDomain = !d.host.contains("://"),
-        ) { _, u, p, dom, r -> vm.submitAuth(d.host, u, p, dom, r) }
+            allowLegacy0 = d.allowLegacy,
+        ) { _, u, p, dom, r, legacy, guest -> vm.submitAuth(d.host, u, p, dom, r, legacy, guest) }
         Dialog.Shortcuts -> ShortcutsDialog(vm::dismissDialog)
         is Dialog.SafMountTip -> SafMountTipDialog(
             accountEmail = d.accountEmail,
@@ -1081,16 +1082,20 @@ private fun Row2(label: String, value: String, mono: Boolean = false, onCopy: ((
 private fun SmbDialog(
     title: String, hint: String, address0: String, user0: String, domain0: String,
     askAddress: Boolean, confirm: String, onDismiss: () -> Unit, askDomain: Boolean = true,
-    onConfirm: (address: String, user: String, password: String, domain: String, remember: Boolean) -> Unit,
+    allowLegacy0: Boolean = false,
+    onConfirm: (address: String, user: String, password: String, domain: String, remember: Boolean, allowLegacy: Boolean, guest: Boolean) -> Unit,
 ) {
     var address by remember { mutableStateOf(address0) }
     var user by remember { mutableStateOf(user0) }
     var pass by remember { mutableStateOf("") }
     var domain by remember { mutableStateOf(domain0) }
     var rememberPw by remember { mutableStateOf(true) }
+    var allowLegacy by remember { mutableStateOf(askDomain && allowLegacy0) }
+    var guest by remember { mutableStateOf(false) }
     val fr = remember { FocusRequester() }
     LaunchedEffect(Unit) { fr.requestFocus() }
-    val go = { onConfirm(address, user, pass, domain, rememberPw) }
+    val canConfirm = (!askAddress || address.isNotBlank()) && (!askDomain || guest || user.isNotBlank())
+    val go = { if (canConfirm) onConfirm(address, user, pass, domain, rememberPw, allowLegacy, guest) }
     AlertDialog(
         onDismissRequest = onDismiss, title = { Text(title) },
         text = {
@@ -1100,27 +1105,66 @@ private fun SmbDialog(
                     address, { address = it }, Modifier.fillMaxWidth().focusRequester(fr), singleLine = true, label = { Text(stringResource(R.string.dialog_server_address_label)) },
                     placeholder = { Text("smb://server/share") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                 )
+                if (askDomain) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            allowLegacy = !allowLegacy
+                            if (!allowLegacy) guest = false
+                        }.padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        androidx.compose.material3.Switch(allowLegacy, {
+                            allowLegacy = it
+                            if (!it) guest = false
+                        })
+                        Text(
+                            stringResource(R.string.connect_allow_legacy_smb_label),
+                            Modifier.padding(start = 8.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    if (allowLegacy) {
+                        Text(
+                            stringResource(R.string.connect_legacy_smb_warning),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Row(
+                            Modifier.fillMaxWidth().clickable { guest = !guest }.padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            androidx.compose.material3.Switch(guest, { guest = it })
+                            Text(
+                                stringResource(R.string.connect_guest_label),
+                                Modifier.padding(start = 8.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     user, { user = it }, Modifier.fillMaxWidth().then(if (!askAddress) Modifier.focusRequester(fr) else Modifier),
-                    singleLine = true, label = { Text(stringResource(R.string.dialog_username_guest_label)) }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    enabled = !guest, singleLine = true,
+                    label = { Text(stringResource(if (askDomain) R.string.connect_username_label else R.string.dialog_username_guest_label)) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                 )
                 OutlinedTextField(
-                    pass, { pass = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.dialog_password_label)) },
+                    pass, { pass = it }, Modifier.fillMaxWidth(), enabled = !guest, singleLine = true, label = { Text(stringResource(R.string.dialog_password_label)) },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { go() }),
                 )
                 if (askDomain) OutlinedTextField(
-                    domain, { domain = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.dialog_domain_optional_label)) },
+                    domain, { domain = it }, Modifier.fillMaxWidth(), enabled = !guest, singleLine = true, label = { Text(stringResource(R.string.dialog_domain_optional_label)) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { go() }),
                 )
-                Row(Modifier.fillMaxWidth().clickable { rememberPw = !rememberPw }, verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(rememberPw, { rememberPw = it })
+                Row(Modifier.fillMaxWidth().clickable(enabled = !guest) { rememberPw = !rememberPw }, verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(rememberPw, { rememberPw = it }, enabled = !guest)
                     Text(stringResource(R.string.dialog_remember_password), style = MaterialTheme.typography.bodyMedium)
                 }
             }
         },
-        confirmButton = { TextButton({ go() }, enabled = !askAddress || address.isNotBlank()) { Text(confirm) } },
+        confirmButton = { TextButton({ go() }, enabled = canConfirm) { Text(confirm) } },
         dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.action_cancel)) } },
     )
 }

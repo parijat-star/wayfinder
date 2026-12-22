@@ -34,9 +34,13 @@ object FtpMapping {
 
     /** Absolute server path for an `ftp://authority/rel` path; throws if it can't be sent safely as an argument. */
     fun serverPath(path: String): String {
-        val p = "/" + RemoteUri.relOf(path)
-        if (hasControl(p)) throw IOException("Invalid characters in path")
-        return p
+        val rel = RemoteUri.relOf(path)
+        if (hasControl(rel)) throw IOException("Invalid characters in path")
+        val segs = rel.split('/').filter { it.isNotEmpty() }
+        if (segs.any { !FsPath.isSafeName(it) || it.contains('\\') }) {
+            throw IOException("Invalid path")
+        }
+        return "/" + segs.joinToString("/")
     }
 }
 
@@ -45,39 +49,78 @@ object FtpMapping {
  * encoding. A small per-server pool of logged-in connections is kept; every operation borrows one exclusively
  * (streams hold theirs until closed), so concurrent copies never share a control connection.
  */
-class FtpFileSystem(private val creds: CredentialProvider) : RemoteFileSystem {
+class FtpFileSystem(
+    private val creds: CredentialProvider,
+    private val allowCleartextServer: (String) -> Boolean = { RemoteUri.isLoopbackCredKey(it) },
+) : RemoteFileSystem {
     private val idle = HashMap<String, ArrayDeque<FTPClient>>()
     private val features = HashMap<String, Boolean>()
 
-    private fun key(path: String) = RemoteUri.credKeyOf(path) ?: throw IOException("Not an FTP path: $path")
+    private fun key(path: String): String {
+        val proto = RemoteUri.protocolOf(path)
+        if (proto?.isFtp != true) throw IOException("Invalid FTP path")
+        val authority = path.substringAfter("://").substringBefore('/')
+        if (authority.isEmpty() || authority.any { it.isWhitespace() || it < ' ' || it == '\u007f' || it in "@?#" }) {
+            throw IOException("Invalid FTP path")
+        }
+        val (host, _) = RemoteUri.splitAuthority(authority, proto.defaultPort)
+        if (!RemoteUri.isValidHost(host)) throw IOException("Invalid FTP path")
+        return RemoteUri.credKeyOf(path) ?: throw IOException("Invalid FTP path")
+    }
+
+    internal companion object {
+        internal fun verifyFtpsDataSocket(
+            socket: java.net.Socket,
+            connectHost: String,
+            verifier: javax.net.ssl.HostnameVerifier?,
+        ): java.net.Socket {
+            if (socket !is javax.net.ssl.SSLSocket || verifier?.verify(connectHost, socket.session) != true) {
+                runCatching { socket.close() }
+                throw javax.net.ssl.SSLHandshakeException("FTPS data channel hostname does not match certificate")
+            }
+            return socket
+        }
+    }
+
+    internal fun createFtpsClient(connectHost: String): FTPSClient = object : FTPSClient(false) {
+        override fun _openDataConnection_(command: String?, arg: String?): java.net.Socket? {
+            val s = super._openDataConnection_(command, arg) ?: return null
+            return verifyFtpsDataSocket(s, connectHost, hostnameVerifier)
+        }
+    }.apply {
+        // commons-net's default trust manager only checks certificate dates: use the platform trust store
+        // and verify that the certificate matches the host name.
+        trustManager = try {
+            TrustManagerUtils.getDefaultTrustManager(null)
+        } catch (e: java.security.GeneralSecurityException) {
+            throw IOException("No trusted certificates available: ${e.message}", e)
+        }
+        hostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
+        isEndpointCheckingEnabled = true
+    }
 
     private fun connect(path: String): FTPClient {
+        val credKey = key(path)
         val secure = path.startsWith("ftps://")
         val proto = if (secure) Protocol.FTPS else Protocol.FTP
         val (host, port) = RemoteUri.splitAuthority(path.substringAfter("://").substringBefore('/'), proto.defaultPort)
-        val cred = creds.get(key(path))
-        val user = cred?.user?.takeIf { it.isNotBlank() }
+        val connectHost = host.removePrefix("[").removeSuffix("]")
+        if (!secure && !RemoteUri.isLoopbackHost(connectHost) && !allowCleartextServer(credKey)) {
+            throw IOException("Cleartext FTP is disabled; use ftps:// or add the server explicitly")
+        }
+        val cred = creds.get(credKey) ?: throw RemoteAuthException(credKey)
+        val user = cred.user.takeIf { it.isNotBlank() }
         // USER / PASS are sent verbatim on the control connection.
         if (user != null && (FtpMapping.hasControl(user) || FtpMapping.hasControl(cred.password))) {
             throw IOException("The user name or password contains invalid characters")
         }
-        val c: FTPClient = if (secure) {
-            FTPSClient(false).apply {
-                // commons-net's default trust manager only checks certificate dates: use the platform trust store
-                // and verify that the certificate matches the host name.
-                trustManager = try { TrustManagerUtils.getDefaultTrustManager(null) } catch (e: java.security.GeneralSecurityException) {
-                    throw IOException("No trusted certificates available: ${e.message}", e)
-                }
-                hostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
-                isEndpointCheckingEnabled = true
-            }
-        } else FTPClient()
+        val c: FTPClient = if (secure) createFtpsClient(connectHost) else FTPClient()
         c.controlEncoding = "UTF-8"
         c.connectTimeout = 15_000
         c.setDefaultTimeout(60_000)
         c.setDataTimeout(Duration.ofSeconds(60))
         try {
-            c.connect(host.removePrefix("[").removeSuffix("]"), port)
+            c.connect(connectHost, port)
             if (!FTPReply.isPositiveCompletion(c.replyCode)) throw IOException("Server refused the connection (${c.replyCode})")
             if (c is FTPSClient) {
                 c.execPBSZ(0)
@@ -137,8 +180,9 @@ class FtpFileSystem(private val creds: CredentialProvider) : RemoteFileSystem {
 
     @Synchronized
     override fun disconnect(key: String) {
-        idle.remove(key)?.forEach { c -> runCatching { c.disconnect() } }
-        features.remove(key)
+        val k = RemoteUri.canonicalizeCredKey(key)
+        idle.remove(k)?.forEach { c -> runCatching { c.disconnect() } }
+        features.remove(k)
     }
 
     private fun hasMlsd(path: String, c: FTPClient): Boolean {
@@ -165,13 +209,14 @@ class FtpFileSystem(private val creds: CredentialProvider) : RemoteFileSystem {
 
     override fun stat(path: String): FileEntry? {
         val p = FsPath.normalize(path)
-        if (RemoteUri.relOf(p).isEmpty()) {
+        val sp = FtpMapping.serverPath(p)
+        if (sp == "/") {
             withClient(p) { } // verifies that we can connect and sign in
             return FileEntry(p, FsPath.name(p), true, isServer = true)
         }
         return withClient(p) { c ->
             if (hasMlsd(p, c)) {
-                val f = runCatching { c.mlistFile(FtpMapping.serverPath(p)) }.getOrNull()
+                val f = runCatching { c.mlistFile(sp) }.getOrNull()
                 if (f != null) return@withClient FtpMapping.entry(FsPath.parent(p)!!, f.apply { name = FsPath.name(p) })
                 if (FTPReply.isPositiveCompletion(c.replyCode)) return@withClient null
             }
@@ -201,11 +246,14 @@ class FtpFileSystem(private val creds: CredentialProvider) : RemoteFileSystem {
     }
 
     override fun delete(path: String) {
-        val st = stat(path) ?: return
-        withClient(path) { c -> deleteTree(path, st.isDir, c) }
+        val norm = FsPath.normalize(path)
+        if (FtpMapping.serverPath(norm) == "/") throw IOException("Cannot delete FTP server root")
+        val st = stat(norm) ?: return
+        withClient(norm) { c -> deleteTree(norm, st.isDir && !st.isLink, c, depth = 0) }
     }
 
-    private fun deleteTree(path: String, dir: Boolean, c: FTPClient) {
+    private fun deleteTree(path: String, dir: Boolean, c: FTPClient, depth: Int) {
+        if (depth > FsPath.MAX_DEPTH) throw IOException("Folder nesting is too deep to delete")
         val sp = FtpMapping.serverPath(path)
         if (!dir) {
             if (!c.deleteFile(sp)) replyError(c, "Couldn't delete ${FsPath.name(path)}")
@@ -213,23 +261,29 @@ class FtpFileSystem(private val creds: CredentialProvider) : RemoteFileSystem {
         }
         for (f in listRaw(path, c)) {
             val e = FtpMapping.entry(path, f) ?: continue
-            deleteTree(e.path, e.isDir && !f.isSymbolicLink, c)
+            deleteTree(e.path, e.isDir && !f.isSymbolicLink, c, depth + 1)
         }
         if (!c.removeDirectory(sp)) replyError(c, "Couldn't delete ${FsPath.name(path)}")
     }
 
     override fun rename(path: String, newName: String): String {
         if (!FsPath.isSafeName(newName)) throw IOException("Invalid name")
-        val dst = FsPath.child(FsPath.parent(path)!!, newName)
+        val norm = FsPath.normalize(path)
+        if (FtpMapping.serverPath(norm) == "/") throw IOException("Cannot rename FTP server root")
+        val parent = FsPath.parent(norm) ?: throw IOException("Cannot rename FTP server root")
+        val dst = FsPath.child(parent, newName)
         if (exists(dst)) throw IOException("\"$newName\" already exists")
-        if (!move(path, dst)) throw IOException("Couldn't rename ${FsPath.name(path)}")
+        if (!move(norm, dst)) throw IOException("Couldn't rename ${FsPath.name(norm)}")
         return dst
     }
 
     override fun move(src: String, dstPath: String): Boolean {
-        if (RemoteUri.rootOf(src) != RemoteUri.rootOf(dstPath) || RemoteUri.relOf(src).isEmpty()) return false
+        if (RemoteUri.rootOf(src) != RemoteUri.rootOf(dstPath)) return false
+        val srcServer = runCatching { FtpMapping.serverPath(src) }.getOrNull() ?: return false
+        val dstServer = runCatching { FtpMapping.serverPath(dstPath) }.getOrNull() ?: return false
+        if (srcServer == "/" || dstServer == "/") return false
         if (exists(dstPath)) return false
-        return withClient(src) { c -> c.rename(FtpMapping.serverPath(src), FtpMapping.serverPath(dstPath)) }
+        return withClient(src) { c -> c.rename(srcServer, dstServer) }
     }
 
     override fun openInput(path: String): InputStream {

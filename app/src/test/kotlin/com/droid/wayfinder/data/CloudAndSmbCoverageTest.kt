@@ -8,6 +8,7 @@ import android.net.ConnectivityManager
 import android.net.LinkAddress
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import androidx.test.core.app.ApplicationProvider
@@ -238,14 +239,28 @@ class CloudAndSmbCoverageTest {
 
     private class FakeSmbContext {
         var connected = true
+        var connectCalls = 0
         var failNextListWithIo = false
         var failNextListWithSmbRuntime = false
         var failAuthWithSmbApi = false
         var forceClosedConnections = 0
+        var sessionAnonymous = false
+        var sessionGuest = false
+        var sessionSigningRequired = true
+        var sessionEncryptData = true
+        var sessionHasEncryptionKey = true
+        var sessionHasDecryptionKey = true
+        var sessionHasSigningKey = true
+        var lastSession: Session? = null
+        var closedSessions = 0
+        var rmdirCalled = false
         val files = mutableMapOf(
             "docs\\readme.txt" to "hello smb".toByteArray(),
         )
         val dirs = mutableSetOf("docs", "empty_dir")
+        val links = mutableSetOf<String>()
+        val customListings = mutableMapOf<String, List<String>>()
+        val openOptionsByPath = mutableMapOf<String, MutableList<Set<SMB2CreateOptions>>>()
         var sharesList: List<NetShareInfo1> = listOf(
             NetShareInfo1("Public", 0, "Public Share"),
             NetShareInfo1("IPC$", 3, "IPC"),
@@ -260,6 +275,7 @@ class CloudAndSmbCoverageTest {
         val client = object : SMBClient(config, bus) {
             override fun connect(hostname: String): Connection = connect(hostname, SMBClient.DEFAULT_PORT)
             override fun connect(hostname: String, port: Int): Connection {
+                connectCalls++
                 if (hostname == "unreachable.local") throw IOException("Host down")
                 return createConnection()
             }
@@ -283,16 +299,33 @@ class CloudAndSmbCoverageTest {
             }
         }
 
-        fun createSession(conn: Connection, authContext: AuthenticationContext?): Session =
-            object : Session(conn, config, authContext ?: AuthenticationContext.guest(), bus, null, null, null) {
+        fun createSession(conn: Connection, authContext: AuthenticationContext?): Session {
+            val session = object : Session(conn, config, authContext ?: AuthenticationContext.guest(), bus, null, null, null) {
+                override fun isAnonymous(): Boolean = sessionAnonymous
+                override fun isGuest(): Boolean = sessionGuest
+                override fun isSigningRequired(): Boolean = sessionContext.isSigningRequired
+                override fun shouldEncryptData(): Boolean = sessionEncryptData
                 override fun connectShare(shareName: String): Share {
                     if (shareName == "denied") {
                         throw SMBApiException(NtStatus.STATUS_ACCESS_DENIED.value, SMB2MessageCommandCode.SMB2_TREE_CONNECT, "Denied", null)
                     }
                     return createDiskShare(this, shareName)
                 }
-                override fun close() {}
+                override fun close() {
+                    closedSessions++
+                }
             }
+            val key = javax.crypto.spec.SecretKeySpec(ByteArray(16) { 1 }, "AES")
+            session.sessionContext.apply {
+                isEncryptData = sessionEncryptData
+                isSigningRequired = sessionSigningRequired
+                if (sessionHasEncryptionKey) encryptionKey = key
+                if (sessionHasDecryptionKey) decryptionKey = key
+                if (sessionHasSigningKey) signingKey = key
+            }
+            lastSession = session
+            return session
+        }
 
         fun createDiskShare(session: Session, shareName: String): DiskShare {
             val ctxCtor = ConnectionContext::class.java.declaredConstructors.first().apply { isAccessible = true }
@@ -318,20 +351,55 @@ class CloudAndSmbCoverageTest {
                     }
                     val ctor = FileIdBothDirectoryInformation::class.java.declaredConstructors.first().apply { isAccessible = true }
                     val now = FileTime.ofEpochMillis(1700000000000L)
-                    return listOf(
+                    customListings[path]?.let { names ->
+                        return names.mapIndexed { idx, name ->
+                            ctor.newInstance(
+                                0L, 0L, name, now, now, now, now, 0L, 0L,
+                                FileAttributes.FILE_ATTRIBUTE_NORMAL.value, 0L, name, idx.toLong() + 1L,
+                            ) as FileIdBothDirectoryInformation
+                        }
+                    }
+                    if (path.isEmpty()) {
+                        return listOf(
+                            ctor.newInstance(
+                                0L, 0L, "docs", now, now, now, now, 0L, 0L,
+                                FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value, 0L, "docs", 1L,
+                            ) as FileIdBothDirectoryInformation,
+                            ctor.newInstance(
+                                0L, 0L, ".hidden.txt", now, now, now, now, 9L, 9L,
+                                FileAttributes.FILE_ATTRIBUTE_HIDDEN.value, 0L, "hidden", 2L,
+                            ) as FileIdBothDirectoryInformation,
+                            ctor.newInstance(
+                                0L, 0L, "../escape", now, now, now, now, 1L, 1L,
+                                0L, 0L, "esc", 3L,
+                            ) as FileIdBothDirectoryInformation,
+                        )
+                    }
+                    val prefix = "$path\\"
+                    val childNames = LinkedHashSet<String>()
+                    (dirs + links + files.keys).forEach { entry ->
+                        if (entry.startsWith(prefix)) {
+                            val tail = entry.removePrefix(prefix)
+                            if (tail.isNotEmpty() && !tail.contains('\\')) {
+                                childNames += tail
+                            }
+                        }
+                    }
+                    return childNames.mapIndexed { idx, name ->
+                        val full = "$prefix$name"
+                        val attrs = when {
+                            full in links && full in dirs ->
+                                FileAttributes.FILE_ATTRIBUTE_REPARSE_POINT.value or FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value
+                            full in links -> FileAttributes.FILE_ATTRIBUTE_REPARSE_POINT.value
+                            full in dirs -> FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value
+                            else -> FileAttributes.FILE_ATTRIBUTE_NORMAL.value
+                        }
+                        val size = files[full]?.size?.toLong() ?: 0L
                         ctor.newInstance(
-                            0L, 0L, "docs", now, now, now, now, 0L, 0L,
-                            FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value, 0L, "docs", 1L,
-                        ) as FileIdBothDirectoryInformation,
-                        ctor.newInstance(
-                            0L, 0L, ".hidden.txt", now, now, now, now, 9L, 9L,
-                            FileAttributes.FILE_ATTRIBUTE_HIDDEN.value, 0L, "hidden", 2L,
-                        ) as FileIdBothDirectoryInformation,
-                        ctor.newInstance(
-                            0L, 0L, "../escape", now, now, now, now, 1L, 1L,
-                            0L, 0L, "esc", 3L,
-                        ) as FileIdBothDirectoryInformation,
-                    )
+                            0L, 0L, name, now, now, now, now, size, size,
+                            attrs, 0L, name, idx.toLong() + 10L,
+                        ) as FileIdBothDirectoryInformation
+                    }
                 }
 
                 override fun fileExists(path: String): Boolean = files.containsKey(path)
@@ -340,7 +408,9 @@ class CloudAndSmbCoverageTest {
                 override fun getFileInformation(path: String): FileAllInformation {
                     val now = FileTime.ofEpochMillis(1700000000000L)
                     val isDir = dirs.contains(path)
-                    val attrs = if (isDir) FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value else FileAttributes.FILE_ATTRIBUTE_NORMAL.value
+                    val isLink = links.contains(path)
+                    var attrs = if (isDir) FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value else FileAttributes.FILE_ATTRIBUTE_NORMAL.value
+                    if (isLink) attrs = attrs or FileAttributes.FILE_ATTRIBUTE_REPARSE_POINT.value
                     val basic = FileBasicInformation(now, now, now, now, attrs)
                     val stdCtor = FileStandardInformation::class.java.declaredConstructors.first().apply { isAccessible = true }
                     val size = files[path]?.size?.toLong() ?: 0L
@@ -354,6 +424,7 @@ class CloudAndSmbCoverageTest {
                 }
 
                 override fun rmdir(path: String, recursive: Boolean) {
+                    rmdirCalled = true
                     dirs.remove(path)
                 }
 
@@ -369,7 +440,19 @@ class CloudAndSmbCoverageTest {
                     createDisposition: SMB2CreateDisposition?,
                     createOptions: MutableSet<SMB2CreateOptions>?,
                 ): DiskEntry {
+                    openOptionsByPath.getOrPut(path) { mutableListOf() } += createOptions?.toSet().orEmpty()
+                    val shareRef = this
                     return object : TestSmbFile(SMB2FileId(byteArrayOf(1), byteArrayOf(1)), this, SmbjPath(smbPath, path)) {
+                        override fun getFileInformation(): FileAllInformation = shareRef.getFileInformation(path)
+                        override fun deleteOnClose() {
+                            if (links.remove(path)) {
+                                dirs.remove(path)
+                                files.remove(path)
+                            } else {
+                                dirs.remove(path)
+                                files.remove(path)
+                            }
+                        }
                         override fun rename(newName: String) {
                             if (dirs.remove(path)) dirs.add(newName)
                             files.remove(path)?.let { files[newName] = it }
@@ -491,7 +574,6 @@ class CloudAndSmbCoverageTest {
 
         // Auth failure throws SmbAuthException
         fs.disconnect("nas.local")
-        creds = null
         fake.failAuthWithSmbApi = true
         try {
             fs.list("smb://nas.local/Public")
@@ -499,6 +581,198 @@ class CloudAndSmbCoverageTest {
         } catch (e: SmbAuthException) {
             assertEquals("nas.local", e.host)
         }
+    }
+
+    @Test
+    fun smbSessionValidationRejectsAnonymousGuestUnsignedAndUnencryptedSessions() {
+        val creds = SmbCred("alice", "secret", "WORKGROUP")
+
+        // Missing or blank credentials throw SmbAuthException before attempting any network connect.
+        for (badCred in listOf(null, SmbCred("", "", ""), SmbCred("   ", "pw", ""))) {
+            val fake = FakeSmbContext()
+            val fs = SmbFileSystem(creds = CredentialProvider { badCred }, client = fake.client)
+            try {
+                fs.list("smb://nas.local/Public")
+                org.junit.Assert.fail("Expected SmbAuthException for missing/blank SMB credentials")
+            } catch (e: SmbAuthException) {
+                assertEquals("nas.local", e.host)
+            }
+            assertEquals("Must not connect when SMB credentials are missing or blank", 0, fake.connectCalls)
+        }
+
+        fun assertRejected(configure: FakeSmbContext.() -> Unit, expectedMsgFragment: String) {
+            val fake = FakeSmbContext().apply(configure)
+            val fs = SmbFileSystem(creds = CredentialProvider { creds }, client = fake.client)
+            try {
+                fs.list("smb://nas.local/Public")
+                org.junit.Assert.fail("Expected IOException for insecure SMB session")
+            } catch (e: IOException) {
+                assertTrue("Unexpected message: ${e.message}", e.message!!.contains(expectedMsgFragment))
+            }
+            assertEquals("Policy/encryption rejection must not trigger reconnect retry", 1, fake.connectCalls)
+            assertTrue("Rejected session must be closed", fake.closedSessions > 0)
+        }
+
+        assertRejected({ sessionAnonymous = true }, "Refusing unauthenticated SMB session")
+        assertRejected({ sessionGuest = true }, "Refusing unauthenticated SMB session")
+        assertRejected({
+            sessionSigningRequired = false
+            sessionEncryptData = false
+        }, "SMB 3 encryption")
+        assertRejected({
+            sessionSigningRequired = true
+            sessionEncryptData = false
+        }, "SMB 3 encryption")
+        assertRejected({ sessionHasEncryptionKey = false }, "SMB 3 encryption")
+        assertRejected({ sessionHasDecryptionKey = false }, "SMB 3 encryption")
+        assertRejected({ sessionHasSigningKey = false }, "SMB 3 encryption")
+
+        // Valid encrypted SMB3 session re-enables signingRequired even if smbj cleared it.
+        val validFake = FakeSmbContext().apply {
+            sessionEncryptData = true
+            sessionSigningRequired = false
+        }
+        val validFs = SmbFileSystem(creds = CredentialProvider { creds }, client = validFake.client)
+        assertEquals(2, validFs.list("smb://nas.local/Public").size)
+        assertTrue(
+            "Encrypted SMB3 session must re-enable sessionContext.isSigningRequired",
+            validFake.lastSession!!.sessionContext.isSigningRequired,
+        )
+
+        // Deleting an SMB share root is rejected before opening the share or retrying reconnect.
+        val connectCallsBeforeRootDelete = validFake.connectCalls
+        try {
+            validFs.delete("smb://nas.local/Public")
+            org.junit.Assert.fail("Expected IOException when deleting SMB share root")
+        } catch (e: IOException) {
+            assertEquals("Cannot delete SMB share root", e.message)
+        }
+        assertEquals(connectCallsBeforeRootDelete, validFake.connectCalls)
+
+        // Canonical credKey session/share caching: smb://NAS.LOCAL:445/Public reuses smb://nas.local/Public
+        // and disconnect("nas.local") drops and closes the session/share created via smb://NAS.LOCAL:445/Public.
+        val connectsBeforeAlias = validFake.connectCalls
+        assertEquals(2, validFs.list("smb://NAS.LOCAL:445/Public").size)
+        assertEquals("Alias host casing and default port :445 must reuse cached SMB session", connectsBeforeAlias, validFake.connectCalls)
+        val closedBeforeDisconnect = validFake.closedSessions
+        validFs.disconnect("nas.local")
+        assertEquals("disconnect(nas.local) must drop session cached under canonical credKey", closedBeforeDisconnect + 1, validFake.closedSessions)
+        assertEquals(2, validFs.list("smb://NAS.LOCAL:445/Public").size)
+        assertEquals("Subsequent access after disconnect must establish a fresh connection", connectsBeforeAlias + 1, validFake.connectCalls)
+
+        // Default SmbFileSystem disables SMBv1 multi-protocol negotiate so SMB3 is negotiated directly.
+        val defaultFs = SmbFileSystem(creds = CredentialProvider { creds })
+        val clientField = SmbFileSystem::class.java.getDeclaredField("client").apply { isAccessible = true }
+        val defaultClient = clientField.get(defaultFs) as SMBClient
+        val configField = SMBClient::class.java.getDeclaredField("config").apply { isAccessible = true }
+        val defaultConfig = configField.get(defaultClient) as SmbConfig
+        assertFalse(
+            "Default SmbFileSystem must disable SMBv1 multiProtocolNegotiate",
+            defaultConfig.isUseMultiProtocolNegotiate,
+        )
+    }
+
+    @Test
+    fun smbLegacyOptInAllowsGuestAndUnsignedSmb2PerServerOnly() {
+        val secureFake = FakeSmbContext().apply {
+            sessionGuest = true
+            sessionSigningRequired = false
+            sessionEncryptData = false
+        }
+        val legacyFake = FakeSmbContext().apply {
+            sessionGuest = true
+            sessionSigningRequired = false
+            sessionEncryptData = false
+        }
+        val fs = SmbFileSystem(
+            creds = CredentialProvider { key ->
+                if (key == "legacy-nas.local") SmbCred("", "", "") else SmbCred("alice", "secret")
+            },
+            client = secureFake.client,
+            allowLegacyCheck = { key -> key == "legacy-nas.local" },
+            legacyClient = legacyFake.client,
+        )
+
+        // Opted-in legacy server connects through legacyClient with guest + unencrypted SMB2.
+        assertEquals(2, fs.list("smb://legacy-nas.local/Public").size)
+        assertEquals(1, legacyFake.connectCalls)
+        assertEquals(0, secureFake.connectCalls)
+
+        // Non-opted-in server still uses secureClient and rejects guest/unencrypted sessions.
+        try {
+            fs.list("smb://strict-nas.local/Public")
+            org.junit.Assert.fail("Expected strict server to reject guest/unencrypted session")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("Refusing unauthenticated SMB session"))
+        }
+        assertEquals(1, secureFake.connectCalls)
+
+        // Legacy config still disables SMBv1 multi-protocol negotiate.
+        val legacyCfg = SmbFileSystem.legacyConfig()
+        assertFalse(legacyCfg.isUseMultiProtocolNegotiate)
+        assertFalse(legacyCfg.isSigningRequired)
+        assertFalse(legacyCfg.isEncryptData)
+    }
+
+    @Test
+    fun smbDeleteUnlinksJunctionSafelyWithReparsePointAndRejectsUnsafeListings() {
+        val fake = FakeSmbContext()
+        val fs = SmbFileSystem(
+            creds = CredentialProvider { SmbCred("alice", "secret", "WORKGROUP") },
+            client = fake.client,
+        )
+
+        // Directory junction / reparse point must unlink ONLY the reparse point without recursing into target files.
+        fake.links.add("junction_dir")
+        fake.dirs.add("junction_dir")
+        fake.files["junction_dir\\victim.txt"] = "precious".toByteArray()
+
+        fs.delete("smb://nas.local/Public/junction_dir")
+        assertFalse("Junction must be unlinked", fake.links.contains("junction_dir"))
+        assertFalse("sh.rmdir(recursive=true) must never be called", fake.rmdirCalled)
+        assertTrue("Target file behind junction must remain intact", fake.files.containsKey("junction_dir\\victim.txt"))
+        val junctionOpens = fake.openOptionsByPath["junction_dir"].orEmpty()
+        assertTrue(
+            "Junction must be opened with FILE_OPEN_REPARSE_POINT",
+            junctionOpens.isNotEmpty() && junctionOpens.all { SMB2CreateOptions.FILE_OPEN_REPARSE_POINT in it },
+        )
+
+        // Malicious child entry name returned by SMB server during directory deletion must throw IOException
+        // without dropping or reconnecting the cached SMB session.
+        val connectsBeforeEvil = fake.connectCalls
+        val forceClosedBeforeEvil = fake.forceClosedConnections
+        fake.dirs.add("evil_dir")
+        fake.customListings["evil_dir"] = listOf("..\\escape")
+        try {
+            fs.delete("smb://nas.local/Public/evil_dir")
+            org.junit.Assert.fail("Expected IOException on unsafe SMB child name")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("Unsafe name on SMB share"))
+        }
+        assertEquals("Non-retryable unsafe child name must not reconnect", connectsBeforeEvil, fake.connectCalls)
+        assertEquals("Non-retryable unsafe child name must not drop cached connection", forceClosedBeforeEvil, fake.forceClosedConnections)
+        assertTrue("Directory with malicious listing must not be silently removed", fake.dirs.contains("evil_dir"))
+
+        // Invalid path characters in win() must also fail without reconnecting.
+        try {
+            fs.list("smb://nas.local/Public/..")
+            org.junit.Assert.fail("Expected IOException on traversal segment")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("isn't allowed on SMB shares"))
+        }
+        assertEquals(connectsBeforeEvil, fake.connectCalls)
+
+        // Fresh unreachable connection must not retry a second time.
+        val unreachableFake = FakeSmbContext()
+        val unreachableFs = SmbFileSystem(
+            creds = CredentialProvider { SmbCred("alice", "secret", "WORKGROUP") },
+            client = unreachableFake.client,
+        )
+        try {
+            unreachableFs.list("smb://unreachable.local/Public")
+            org.junit.Assert.fail("Expected unreachable SMB host to throw IOException")
+        } catch (_: IOException) {}
+        assertEquals("Fresh failed SMB connection must not retry", 1, unreachableFake.connectCalls)
     }
 
     // ------------------------------------------------------------------ NetworkDiscovery
@@ -546,9 +820,15 @@ class CloudAndSmbCoverageTest {
         val activeNet: Network? = cm.activeNetwork
         if (activeNet != null) {
             val lp = LinkProperties()
-            val laCtor = LinkAddress::class.java.getConstructor(InetAddress::class.java, Int::class.javaPrimitiveType)
+            val laCtor = LinkAddress::class.java.getConstructor(InetAddress::class.java, Int::class.javaPrimitiveType!!)
             lp.setLinkAddresses(listOf(laCtor.newInstance(InetAddress.getByName("192.168.99.10"), 24)))
             shadowOf(cm).setLinkProperties(activeNet, lp)
+            shadowOf(cm).setNetworkCapabilities(
+                activeNet,
+                org.robolectric.shadows.ShadowNetworkCapabilities.newInstance().apply {
+                    shadowOf(this).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                },
+            )
             val localPrefix = NetworkDiscovery::class.java.getDeclaredMethod("localPrefix").apply { isAccessible = true }
             assertEquals("192.168.99", localPrefix.invoke(discovery))
         }

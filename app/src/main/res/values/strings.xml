@@ -954,6 +954,8 @@
     <string name="connect_port_label" description="Label for the network port number field in Connect to Server dialog. [CHAR_LIMIT=16]">Port</string>
     <string name="connect_share_optional_label" description="Label for the optional SMB share/folder field in Connect to Server dialog. [CHAR_LIMIT=38]">Share / folder (optional)</string>
     <string name="connect_base_path_optional_label" description="Label for the optional WebDAV/FTP base path field in Connect to Server dialog. [CHAR_LIMIT=34]">Base path (optional)</string>
+    <string name="connect_allow_legacy_smb_label" description="Toggle label allowing legacy unsigned/unencrypted SMB2 and guest sign-in for a single server. [CHAR_LIMIT=42]">Allow legacy / guest connection</string>
+    <string name="connect_legacy_smb_warning" description="Security warning shown when the per-server legacy SMB2 / guest connection opt-in is enabled. [CHAR_LIMIT=130]">Warning: Allows unsigned or unencrypted SMB2 and guest sign-in for this server only.</string>
     <string name="connect_guest_label" description="Toggle label for SMB guest sign-in in Connect to Server dialog. [CHAR_LIMIT=20]">Guest</string>
     <string name="connect_anonymous_label" description="Toggle label for anonymous FTP/WebDAV access in Connect to Server dialog. [CHAR_LIMIT=24]">Anonymous</string>
     <string name="connect_username_label" description="Label for the user name field in Connect to Server dialog. [CHAR_LIMIT=24]">User name</string>

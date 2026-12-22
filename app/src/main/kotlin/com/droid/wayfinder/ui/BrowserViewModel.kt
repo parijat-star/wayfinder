@@ -197,9 +197,16 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         )
     } else null
     private val servers = ServerStore(app)
-    private val smb = SmbFileSystem(servers)
-    private val dav = WebDavFileSystem(servers)
-    private val ftp = FtpFileSystem(servers)
+    private val smb = SmbFileSystem(servers, allowLegacyCheck = servers::isLegacyAllowed)
+    private val dav = WebDavFileSystem(
+        servers,
+        app,
+        allowCleartextCheck = { RemoteUri.isLoopbackCredKey(it) || servers.isCleartextAllowed(it) },
+    )
+    private val ftp = FtpFileSystem(
+        servers,
+        allowCleartextServer = { RemoteUri.isLoopbackCredKey(it) || servers.isCleartextAllowed(it) },
+    )
     private val safMountsLock = Any()
     private val inFlightSafMountUris: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     @Volatile private var safMounts: List<SafMount> = settings.safMounts
@@ -2040,7 +2047,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
         if (_state.value.dialog is Dialog.SmbAuth) return
         val saved = servers.get(host)
-        _state.update { it.copy(dialog = Dialog.SmbAuth(host, saved?.user.orEmpty(), saved?.domain.orEmpty())) }
+        _state.update {
+            it.copy(dialog = Dialog.SmbAuth(host, saved?.user.orEmpty(), saved?.domain.orEmpty(), servers.isLegacyAllowed(host)))
+        }
     }
 
     fun currentSafMounts(): List<SafMount> = safMounts
@@ -2721,7 +2730,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         revealHiddenFor(p, requestedFile)
         if ((p == FsPath.SMB_ROOT || FsPath.isSmb(p)) && !discovery.isStarted) {
             discovery.start()
-            if (p == FsPath.SMB_ROOT) discovery.scan(force = true)
         }
         updateTab(id) { it.navigatedTo(p) }
         load(id, select = sel, recordRecent = true); persist()
@@ -5674,7 +5682,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     /** Connect dialog values for a saved server (the stored password is reused when the field is left empty). */
     fun connectConfigFor(sv: SavedServer) =
-        ConnectConfig(sv.protocol, sv.host, sv.port, sv.path, sv.user, "", sv.domain, sv.guest, sv.alias, remember = sv.hasPassword || sv.guest)
+        ConnectConfig(
+            sv.protocol, sv.host, sv.port, sv.path, sv.user, "", sv.domain, sv.guest, sv.alias,
+            remember = sv.hasPassword || sv.guest,
+            allowLegacy = sv.allowLegacy,
+        )
 
     private fun liveFs(proto: Protocol): RemoteFileSystem = when {
         proto == Protocol.SMB -> smb
@@ -5702,9 +5714,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val cred = effectiveCred(cfg)
         val creds = CredentialProvider { cred }
         val fs: RemoteFileSystem = when {
-            addr.protocol == Protocol.SMB -> SmbFileSystem(creds)
-            addr.protocol.isWebDav -> WebDavFileSystem(creds)
-            else -> FtpFileSystem(creds)
+            addr.protocol == Protocol.SMB -> SmbFileSystem(creds, allowLegacyCheck = { cfg.allowLegacy })
+            addr.protocol.isWebDav -> WebDavFileSystem(
+                creds,
+                app,
+                allowCleartextCheck = { addr.protocol == Protocol.DAV || RemoteUri.isLoopbackCredKey(it) },
+            )
+            else -> FtpFileSystem(creds, allowCleartextServer = { addr.protocol == Protocol.FTP || RemoteUri.isLoopbackCredKey(it) })
         }
         val t0 = System.nanoTime()
         try {
@@ -5727,11 +5743,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (!RemoteUri.isValidHost(addr.host)) { toast(str(com.droid.wayfinder.R.string.toast_invalid_server_address)); return }
         returnToSettingsSection = null
         showDialog(null)
-        val cred = effectiveCred(cfg)
+        val allowLegacy = addr.protocol == Protocol.SMB && cfg.allowLegacy
+        val guest = if (addr.protocol == Protocol.SMB) (allowLegacy && cfg.guest) else cfg.guest
+        val cred = effectiveCred(cfg.copy(guest = guest, allowLegacy = allowLegacy))
         servers.save(
             SavedServer(
                 key = addr.credKey, user = cred.user, domain = cred.domain, hasPassword = false, protocol = addr.protocol,
-                host = addr.host, port = addr.port, path = addr.path, alias = cfg.alias.trim(), guest = cfg.guest, mounted = true,
+                host = addr.host, port = addr.port, path = addr.path, alias = cfg.alias.trim(), guest = guest, mounted = true,
+                allowLegacy = allowLegacy,
             ),
             cred, cfg.remember,
         )
@@ -6281,9 +6300,26 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
     }
 
-    fun submitAuth(host: String, user: String, password: String, domain: String, remember: Boolean) {
+    fun submitAuth(
+        host: String,
+        user: String,
+        password: String,
+        domain: String,
+        remember: Boolean,
+        allowLegacy: Boolean = false,
+        guest: Boolean = false,
+    ) {
         dismissDialog()
-        servers.put(host, SmbCred(user, password, domain), remember)
+        val isSmb = !host.contains("://")
+        val effectiveLegacy = isSmb && allowLegacy
+        val effectiveGuest = if (isSmb) (effectiveLegacy && guest) else guest
+        servers.put(
+            host,
+            SmbCred(if (effectiveGuest) "" else user, if (effectiveGuest) "" else password, if (effectiveGuest) "" else domain),
+            remember,
+            allowLegacy = if (isSmb) effectiveLegacy else null,
+            guest = effectiveGuest,
+        )
         disconnectKey(host)
         val root = if (host.contains("://")) host else "smb://$host"
         _state.update { s ->

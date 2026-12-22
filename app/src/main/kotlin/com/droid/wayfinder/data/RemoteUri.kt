@@ -4,6 +4,7 @@
 package com.droid.wayfinder.data
 
 import java.net.URLDecoder
+import java.util.Locale
 
 /** Network protocols offered by "Connect to Server". [scheme] is the prefix of paths on that protocol. */
 enum class Protocol(val scheme: String, val label: String, val defaultPort: Int) {
@@ -79,7 +80,8 @@ object RemoteUri {
     fun protocolOf(p: String): Protocol? = schemeOf(p)?.let { s -> Protocol.entries.firstOrNull { it.scheme == s } }
 
     fun credKey(protocol: Protocol, host: String, port: Int): String {
-        val authority = if (port == protocol.defaultPort || port <= 0) host else "$host:$port"
+        val normHost = host.lowercase(Locale.ROOT)
+        val authority = if (port == protocol.defaultPort || port <= 0) normHost else "$normHost:$port"
         return if (protocol == Protocol.SMB) authority else protocol.scheme + "://" + authority
     }
 
@@ -87,10 +89,45 @@ object RemoteUri {
     fun credKeyOf(path: String): String? {
         val proto = protocolOf(path) ?: return null
         val authority = path.substringAfter("://").substringBefore('/')
-        if (proto != Protocol.SMB) return "${proto.scheme}://$authority"
-        // smb://nas:445/... uses the same credentials as smb://nas/...
+        if (authority.isEmpty()) return null
+        val (host, port) = splitAuthority(authority, proto.defaultPort)
+        return credKey(proto, host, port)
+    }
+
+    /**
+     * Canonicalizes a server credential key (bare SMB authority or `scheme://authority` for FTP/FTPS/WebDAV/WebDAVS)
+     * by lowercasing host/scheme with [Locale.ROOT] and stripping default ports.
+     */
+    fun canonicalizeCredKey(key: String): String {
+        val trimmed = key.trim()
+        if (trimmed.isEmpty()) return ""
+        val sep = trimmed.indexOf("://")
+        if (sep > 0) {
+            val scheme = trimmed.substring(0, sep).lowercase(Locale.ROOT)
+            val proto = Protocol.entries.firstOrNull { it.scheme == scheme } ?: return trimmed.lowercase(Locale.ROOT)
+            val authority = trimmed.substring(sep + 3).substringBefore('/')
+            if (authority.isEmpty()) return trimmed.lowercase(Locale.ROOT)
+            val (host, port) = splitAuthority(authority, proto.defaultPort)
+            return credKey(proto, host, port)
+        }
+        val authority = trimmed.substringBefore('/')
         val (host, port) = splitAuthority(authority, Protocol.SMB.defaultPort)
         return credKey(Protocol.SMB, host, port)
+    }
+
+    /** True when [host] refers to the local loopback interface (`localhost`, `127.0.0.1`, or `::1`). */
+    fun isLoopbackHost(host: String): Boolean {
+        val bare = host.trim().removePrefix("[").removeSuffix("]")
+        return bare.equals("localhost", ignoreCase = true) || bare == "127.0.0.1" || bare == "::1"
+    }
+
+    /** True when the host portion of a credential key is loopback. */
+    fun isLoopbackCredKey(key: String): Boolean {
+        val ck = canonicalizeCredKey(key)
+        if (ck.isEmpty()) return false
+        val authority = if (ck.contains("://")) ck.substringAfter("://").substringBefore('/') else ck.substringBefore('/')
+        val (host, _) = splitAuthority(authority, 0)
+        return isLoopbackHost(host)
     }
 
     /** Root path (`scheme://authority`) of the server or SAF mount holding [path]. */
@@ -189,6 +226,8 @@ data class ConnectConfig(
     val guest: Boolean = false,
     val alias: String = "",
     val remember: Boolean = true,
+    /** SMB only: opt-in to allow guest sign-in and unsigned/unencrypted SMB2 for this server. */
+    val allowLegacy: Boolean = false,
 ) {
     val address: ServerAddress
         get() = ServerAddress(protocol, host.trim(), port, path.replace('\\', '/').split('/').filter { it.isNotBlank() }.joinToString("/"))
