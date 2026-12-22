@@ -22,8 +22,15 @@ import com.droid.wayfinder.data.OneDriveDeviceCodeSession
 import com.droid.wayfinder.data.PosixInfo
 import com.droid.wayfinder.data.Progress
 import com.droid.wayfinder.data.ThemeMode
+import com.droid.wayfinder.data.TouchHold
 
-data class RootVolume(val path: String, val label: String, val removable: Boolean, val subtitle: String? = null)
+data class RootVolume(
+    val path: String,
+    val label: String,
+    val removable: Boolean,
+    val subtitle: String? = null,
+    val isPrimary: Boolean = false,
+)
 
 /**
  * A mounted location in the sidebar's "Network & cloud" section: a saved server ([key] = credential key)
@@ -129,7 +136,7 @@ sealed interface UiEvent {
     /** Launch ACTION_OPEN_DOCUMENT_TREE to mount a cloud / SAF location. */
     data class PickDocumentTree(val initialUri: android.net.Uri? = null, val accountEmail: String? = null) : UiEvent
     /** Launch the system Google Account picker to grant account visibility to Wayfinder. */
-    data object PickGoogleAccount : UiEvent
+    data class PickGoogleAccount(val promptText: String? = null) : UiEvent
     /** Launch ACTION_OPEN_DOCUMENT in system DocumentsUI to import files from a wireless Cross-Device phone. */
     data class ImportPhoneDocuments(val initialUri: android.net.Uri? = null) : UiEvent
     /** Open the wireless Cross-Device phone root directly inside a side-by-side system Files (`DocumentsUI`) window. */
@@ -165,6 +172,8 @@ data class AppState(
     val tree: TreeState = TreeState(),
     val ops: List<OpStatus> = emptyList(),
     val dialog: Dialog? = null,
+    /** Active onboarding / spotlight tour state (inactive when phase == OnboardingPhase.None). */
+    val onboarding: com.droid.wayfinder.data.OnboardingState = com.droid.wayfinder.data.OnboardingState(),
     val addressEditing: Boolean = false,
     val textFocus: Boolean = false,
     val canUndo: Boolean = false,
@@ -188,6 +197,7 @@ data class AppState(
     val zoom: Float = 1f,
     val theme: ThemeMode = ThemeMode.System,
     val rootAccess: Boolean = false,
+    val touchHold: TouchHold = TouchHold.Auto,
     /** Optional Details-view columns. */
     val modifiedColumn: Boolean = true,
     val typeColumn: Boolean = true,
@@ -266,6 +276,8 @@ data class AppState(
     val directoryIndexing: Boolean = false,
     /** True while the address bar has an active suggestion that `Tab` should complete rather than moving focus. */
     val addressTabCompletable: Boolean = false,
+    /** Localized display labels for virtual locations (`Recents`, `Starred`, `Trash`, `Network`, tags, Linux). */
+    val localizedVirtualLabels: Map<String, String> = emptyMap(),
 ) {
     /** Tabs currently rendered in the tab strip (excludes [detachedTabId] while torn off mid-drag). */
     val visibleTabs: List<TabState>
@@ -283,9 +295,14 @@ data class AppState(
     val otherPane: TabState? get() = if (!dualPane || secondary == null) null else if (rightActive) mainTab else secondary
     fun tabById(id: Long): TabState? = tabs.firstOrNull { it.id == id } ?: secondary?.takeIf { it.id == id }
     val rootLabels: Map<String, String>
-        get() = roots.associate { com.droid.wayfinder.data.FsPath.normalize(it.path) to it.label } +
+        get() = localizedVirtualLabels +
+            roots.associate { com.droid.wayfinder.data.FsPath.normalize(it.path) to it.label } +
             mounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.path) to it.label } +
-            driveAccounts.mapNotNull { acc -> acc.mountPath?.let { com.droid.wayfinder.data.FsPath.normalize(it) to "Drive (${acc.email})" } }.toMap() +
+            driveAccounts.mapNotNull { acc ->
+                acc.mountPath?.takeIf { acc.isAccountLinked }?.let {
+                    com.droid.wayfinder.data.FsPath.normalize(it) to "Drive (${acc.email})"
+                }
+            }.toMap() +
             oneDriveAccounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.rootPath) to it.sidebarTitle } +
             dropboxAccounts.associate { com.droid.wayfinder.data.FsPath.normalize(it.rootPath) to it.sidebarTitle } +
             pairedPhone?.takeIf { it.isMounted && it.path != com.droid.wayfinder.data.FsPath.PHONE_ROOT }
@@ -295,7 +312,9 @@ data class AppState(
                         com.droid.wayfinder.data.FsPath.PHONE_ROOT to it.name,
                     )
                 }.orEmpty() +
-            linuxRootPath?.let { mapOf(com.droid.wayfinder.data.FsPath.normalize(it) to "Linux files") }.orEmpty()
+            linuxRootPath?.let {
+                mapOf(com.droid.wayfinder.data.FsPath.normalize(it) to (localizedVirtualLabels["__linux__"] ?: "Linux files"))
+            }.orEmpty()
 
     fun titleOf(path: String): String = when {
         com.droid.wayfinder.data.FsPath.isVirtual(path) -> rootLabels[path] ?: com.droid.wayfinder.data.FsPath.name(path)
@@ -304,7 +323,8 @@ data class AppState(
 
     /** Normalized path of the primary non-removable Internal storage root, if present. */
     val primaryRootPath: String?
-        get() = roots.firstOrNull { !it.removable && it.label.equals("Internal storage", ignoreCase = true) }
+        get() = (roots.firstOrNull { !it.removable && it.isPrimary }
+            ?: roots.firstOrNull { !it.removable && it.label.equals("Internal storage", ignoreCase = true) })
             ?.path
             ?.let { com.droid.wayfinder.data.FsPath.normalize(it) }
 

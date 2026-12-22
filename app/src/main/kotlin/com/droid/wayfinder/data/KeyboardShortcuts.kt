@@ -91,6 +91,7 @@ object KeyboardShortcuts {
                 KeyboardShortcutEntry(R.string.shortcut_delete_permanently, KeyEvent.KEYCODE_FORWARD_DEL, SHIFT),
                 KeyboardShortcutEntry(R.string.shortcut_new_folder, KeyEvent.KEYCODE_N, CTRL_SHIFT),
                 KeyboardShortcutEntry(R.string.shortcut_new_text_file, KeyEvent.KEYCODE_M, CTRL_SHIFT),
+                KeyboardShortcutEntry(R.string.shortcut_toggle_star, KeyEvent.KEYCODE_S, CTRL),
                 KeyboardShortcutEntry(R.string.shortcut_properties, KeyEvent.KEYCODE_I, CTRL),
             ),
         ),

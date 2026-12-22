@@ -145,7 +145,7 @@ QUICK LOOK & ARCHIVE BROWSING
 
 NETWORK, CLOUD & CONNECTED DEVICES
 • Network Shares: Connect directly to SMB2/SMB3 (NAS), WebDAV/WebDAVS, and FTP/FTPS servers with automatic local-network share discovery and hardware-backed Android Keystore password encryption.
-• Cloud & Removable Storage: Native Microsoft OneDrive (Personal & Microsoft 365 via OAuth 2.0 PKCE + Microsoft Graph), Google Drive and external document trees via Android's Storage Access Framework, USB-C SSDs, SD cards, and direct Linux development environment transfers.
+• Cloud & Removable Storage: Native Microsoft OneDrive (Personal & Microsoft 365 via OAuth 2.0 PKCE + Microsoft Graph), native Dropbox (Personal & Team via OAuth 2.0 PKCE), Google Drive and external document trees via Android's Storage Access Framework, USB-C SSDs, SD cards, and direct Linux development environment transfers.
 • Paired Phone Quick Access: Quickly jump to connected phone folders, USB MTP storage, and incoming Quick Share downloads from the sidebar.
 
 FULL KEYBOARD, MOUSE & TRACKPAD PRECISION
@@ -161,13 +161,147 @@ PRIVATE & OPEN SOURCE BY DESIGN
 
 <!-- PLAY_RELEASE_NOTES_START -->
 ```text
-What's new in Wayfinder 2.3:
-• Native Microsoft OneDrive support for Personal & Microsoft 365 accounts (OAuth 2.0 PKCE & Device Code)
-• Full top-level OneDrive folder trees, live storage quota, Graph thumbnails, chunked large-file uploads, and Open in OneDrive Web
-• Hardware-backed AndroidKeyStore AES-256-GCM encryption for OneDrive tokens with cloud/transfer exclusions
-• Companion phone privilege guidance note and clean external APK open routing
+What's new in Wayfinder 3.1:
+• Full localization across 14 locales (English US/UK, French FR/CA, German, Spanish ES/US, Italian, Dutch, Portuguese PT, Czech, Slovak, Hindi, and Japanese)
+• Follows your system language by default, with an in-app Language picker in Settings
+• Locale-aware accented sorting, localized byte units (o/ko/Mo/Go/To), and regional date/time formatting
+• Direct APK installation, native Dropbox & OneDrive support, and multi-window tab drag-and-drop
 ```
 <!-- PLAY_RELEASE_NOTES_END -->
+
+### Localized Store Listing Copy (`fr-FR` & `fr-CA`)
+
+#### French — France (`fr-FR`)
+
+**App Name (`<= 30` characters)**
+
+<!-- PLAY_APP_NAME_FR_FR_START -->
+```text
+Wayfinder – Fichiers
+```
+<!-- PLAY_APP_NAME_FR_FR_END -->
+
+**Short Description (`<= 80` characters)**
+
+<!-- PLAY_SHORT_DESC_FR_FR_START -->
+```text
+Gestionnaire de fichiers à onglets : double volet, archives et partages réseau.
+```
+<!-- PLAY_SHORT_DESC_FR_FR_END -->
+
+**Full Description (`<= 4000` characters)**
+
+<!-- PLAY_FULL_DESC_FR_FR_START -->
+```text
+Wayfinder apporte la rapidité, l’efficacité au clavier et la clarté d’un véritable gestionnaire de fichiers de bureau aux ordinateurs portables Android, Chromebooks et tablettes grand écran.
+
+Conçu dès le départ pour le clavier, le trackpad, la souris et le tactile, Wayfinder place des onglets de dossiers directement dans la barre de titre afin que chaque pixel serve à vos fichiers.
+
+NAVIGATION DE BUREAU ET MODES D’AFFICHAGE
+• Onglets et multi-fenêtre : ouvrez des onglets (Ctrl+T), fermez-les (Ctrl+W), rouvrez les onglets fermés (Ctrl+Maj+T), cliquez avec le bouton du milieu pour ouvrir un dossier en arrière-plan ou détachez un onglet dans une fenêtre dédiée (Ctrl+N).
+• Quatre modes d’affichage : passez instantanément du tableau Détails redimensionnable (Ctrl+1) à la Grille de vignettes (Ctrl+2), aux Colonnes Miller (Ctrl+3) ou au mode Double volet (Ctrl+4 / F3) avec copie F5 et déplacement F6.
+• Palette de commandes (Ctrl+K) : accédez à n’importe quel dossier, volume ou action en un instant grâce à la recherche floue.
+
+APERÇU RAPIDE ET ARCHIVES INTÉGRÉES
+• Aperçu rapide (Espace) : prévisualisez images haute résolution, documents PDF, vidéos, audio, résumés de dossiers et code source colorisé sans quitter votre dossier.
+• Explorateur d’archives intégré : parcourez vos fichiers .zip, .tar, .tar.gz et .tgz comme des dossiers virtuels, extrayez des éléments ou compressez une sélection en ZIP.
+• Propriétés détaillées (Ctrl+I) : consultez les permissions POSIX, l’espace disque et les sommes de contrôle SHA-256 et CRC32.
+
+RÉSEAU, CLOUD ET APPAREILS CONNECTÉS
+• Partages réseau : connectez-vous directement aux serveurs SMB2/SMB3 (NAS), WebDAV/WebDAVS et FTP/FTPS avec détection réseau locale et chiffrement des mots de passe via Android Keystore.
+• Stockage cloud et amovible : intégration native Microsoft OneDrive et Dropbox (OAuth 2.0 PKCE), Google Drive et fournisseurs SAF, SSD USB-C, cartes SD et accès aux fichiers Linux.
+• Accès rapide au téléphone : ouvrez facilement vos fichiers téléphoniques, le stockage USB MTP et les transferts Quick Share depuis la barre latérale.
+
+RESPECT DE LA VIE PRIVÉE ET OPEN SOURCE
+• Zéro télémétrie, zéro suivi et zéro publicité.
+• Sous licence Apache 2.0.
+```
+<!-- PLAY_FULL_DESC_FR_FR_END -->
+
+**Release Notes (`fr-FR`, `<= 500` characters)**
+
+<!-- PLAY_RELEASE_NOTES_FR_FR_START -->
+```text
+Nouveautés de Wayfinder :
+• Prise en charge multilingue complète (français de France et du Canada, allemand, espagnol, italien, néerlandais, portugais, tchèque, slovaque, hindi, japonais et anglais)
+• Suivi automatique de la langue système par défaut, avec sélecteur de langue intégré dans Paramètres
+• Tri naturel sensible aux accents et tailles de fichiers en octets (o, ko, Mo, Go, To)
+```
+<!-- PLAY_RELEASE_NOTES_FR_FR_END -->
+
+#### French — Canada (`fr-CA`)
+
+**App Name (`<= 30` characters)**
+
+<!-- PLAY_APP_NAME_FR_CA_START -->
+```text
+Wayfinder – Fichiers
+```
+<!-- PLAY_APP_NAME_FR_CA_END -->
+
+**Short Description (`<= 80` characters)**
+
+<!-- PLAY_SHORT_DESC_FR_CA_START -->
+```text
+Gestionnaire de fichiers à onglets : double volet, archives et partages réseau.
+```
+<!-- PLAY_SHORT_DESC_FR_CA_END -->
+
+**Full Description (`<= 4000` characters)**
+
+<!-- PLAY_FULL_DESC_FR_CA_START -->
+```text
+Wayfinder apporte la rapidité, l’efficacité au clavier et la clarté d’un véritable gestionnaire de fichiers de bureau aux ordinateurs portables Android, Chromebooks et tablettes grand écran.
+
+Conçu dès le départ pour le clavier, le pavé tactile, la souris et l’écran tactile, Wayfinder place des onglets de dossiers directement dans la barre de titre afin que chaque pixel serve à vos fichiers.
+
+NAVIGATION DE BUREAU ET MODES D’AFFICHAGE
+• Onglets et multifenêtre : ouvrez des onglets (Ctrl+T), fermez-les (Ctrl+W), rouvrez les onglets fermés (Ctrl+Maj+T), cliquez avec le bouton du milieu pour ouvrir un dossier en arrière-plan ou détachez un onglet dans une fenêtre dédiée (Ctrl+N).
+• Quatre modes d’affichage : passez instantanément du tableau Détails redimensionnable (Ctrl+1) à la Grille de vignettes (Ctrl+2), aux Colonnes Miller (Ctrl+3) ou au mode Double volet (Ctrl+4 / F3) avec copie F5 et déplacement F6.
+• Palette de commandes (Ctrl+K) : accédez à n’importe quel dossier, volume ou action en un instant grâce à la recherche approximative.
+
+APERÇU RAPIDE ET ARCHIVES INTÉGRÉES
+• Aperçu rapide (Espace) : prévisualisez images haute résolution, documents PDF, vidéos, audio, résumés de dossiers et code source colorisé sans quitter votre dossier.
+• Explorateur d’archives intégré : parcourez vos fichiers .zip, .tar, .tar.gz et .tgz comme des dossiers virtuels, extrayez des éléments ou compressez une sélection en ZIP.
+• Propriétés détaillées (Ctrl+I) : consultez les permissions POSIX, l’espace disque et les sommes de contrôle SHA-256 et CRC32.
+
+RÉSEAU, INFONUAGIQUE ET APPAREILS CONNECTÉS
+• Partages réseau : connectez-vous directement aux serveurs SMB2/SMB3 (NAS), WebDAV/WebDAVS et FTP/FTPS avec détection réseau locale et chiffrement des mots de passe dans Android Keystore.
+• Stockage infonuagique et amovible : intégration native Microsoft OneDrive et Dropbox (OAuth 2.0 PKCE), Google Drive et fournisseurs SAF, SSD USB-C, cartes SD et accès aux fichiers Linux.
+• Accès rapide au téléphone : ouvrez facilement vos fichiers téléphoniques, le stockage USB MTP et les transferts Quick Share depuis la barre latérale.
+
+RESPECT DE LA VIE PRIVÉE ET LOGICIEL LIBRE
+• Zéro télémétrie, zéro suivi et zéro publicité.
+• Sous licence Apache 2.0.
+```
+<!-- PLAY_FULL_DESC_FR_CA_END -->
+
+**Release Notes (`fr-CA`, `<= 500` characters)**
+
+<!-- PLAY_RELEASE_NOTES_FR_CA_START -->
+```text
+Nouveautés de Wayfinder :
+• Prise en charge multilingue complète (français du Canada et de France, allemand, espagnol, italien, néerlandais, portugais, tchèque, slovaque, hindi, japonais et anglais)
+• Suivi automatique de la langue du système par défaut, avec sélecteur de langue intégré dans Paramètres
+• Tri naturel sensible aux accents et tailles de fichiers en octets (o, ko, Mo, Go, To)
+```
+<!-- PLAY_RELEASE_NOTES_FR_CA_END -->
+
+#### Additional Supported Locales — Quick-Reference Play Store Titles & Short Descriptions
+
+| Locale | App Name (`<= 30` chars) | Short Description (`<= 80` chars) |
+| :--- | :--- | :--- |
+| `en-GB` | `Wayfinder File Manager` | `Desktop-grade tabbed file manager with dual-pane, archives, and network shares.` |
+| `de-DE` | `Wayfinder Dateimanager` | `Desktop-Dateimanager mit Tabs, Doppelansicht, Archiven und Netzwerkfreigaben.` |
+| `es-ES` | `Wayfinder – Archivos` | `Gestor de archivos con pestañas, panel doble, archivos ZIP y recursos de red.` |
+| `es-US` | `Wayfinder – Archivos` | `Administrador de archivos con pestañas, panel doble, ZIP y recursos en red.` |
+| `it-IT` | `Wayfinder – File` | `Gestore file desktop con schede, doppio pannello, archivi e cartelle di rete.` |
+| `nl-NL` | `Wayfinder Bestandsbeheer` | `Desktop-bestandsbeheer met tabbladen, dubbel venster, archieven en netwerk.` |
+| `pt-PT` | `Wayfinder – Ficheiros` | `Gestor de ficheiros com separadores, painel duplo, arquivos e partilhas de rede.` |
+| `cs-CZ` | `Wayfinder – Soubory` | `Správce souborů s kartami, dvěma panely, archivy a síťovými sdílenými složkami.` |
+| `sk-SK` | `Wayfinder – Súbory` | `Správca súborov s kartami, dvoma panelmi, archívmi a sieťovými priečinkami.` |
+| `hi-IN` | `Wayfinder फ़ाइल प्रबंधक` | `टैब, दोहरे पैन, आर्काइव और नेटवर्क शेयर के साथ डेस्कटॉप फ़ाइल प्रबंधक।` |
+| `ja-JP` | `Wayfinder ファイルマネージャー` | `タブ、2ペイン、アーカイブ閲覧、ネットワーク共有対応のデスクトップ級ファイル管理。` |
 
 ---
 

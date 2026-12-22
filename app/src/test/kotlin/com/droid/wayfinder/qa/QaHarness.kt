@@ -45,7 +45,10 @@ class VmHarness(private val startExtras: Map<String, Any?> = emptyMap()) {
         SharedUi.updateMarks { Marks() }
         SharedUi.setTheme(com.droid.wayfinder.data.ThemeMode.System)
         SharedUi.setHideStatusBar(false)
-        com.droid.wayfinder.data.Settings(app).statusBarVisible = true
+        com.droid.wayfinder.data.Settings(app).apply {
+            statusBarVisible = true
+            touchHold = com.droid.wayfinder.data.TouchHold.Auto
+        }
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T =
@@ -53,7 +56,8 @@ class VmHarness(private val startExtras: Map<String, Any?> = emptyMap()) {
         }
         vm = ViewModelProvider(store, factory)[BrowserViewModel::class.java]
         scope.launch { vm.events.collect { events += it } }
-        settle()
+        // Cold Robolectric sandbox invokedynamic bootstrap on the first ViewModel init can exceed 8s under emulation.
+        settle(timeoutMs = 20_000)
     }
 
     val s: AppState get() = vm.state.value

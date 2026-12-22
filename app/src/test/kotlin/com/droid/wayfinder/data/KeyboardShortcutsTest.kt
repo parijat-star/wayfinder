@@ -84,6 +84,7 @@ class KeyboardShortcutsTest {
         assertEquals(KeyEvent.KEYCODE_4 to KeyEvent.META_CTRL_ON, byLabel.getValue(R.string.shortcut_view_dual_pane).let { it.keyCode to it.modifiers })
         assertEquals(KeyEvent.KEYCODE_F5 to 0, byLabel.getValue(R.string.shortcut_copy_other_pane).let { it.keyCode to it.modifiers })
         assertEquals(KeyEvent.KEYCODE_F6 to 0, byLabel.getValue(R.string.shortcut_move_other_pane).let { it.keyCode to it.modifiers })
+        assertEquals(KeyEvent.KEYCODE_S to KeyEvent.META_CTRL_ON, byLabel.getValue(R.string.shortcut_toggle_star).let { it.keyCode to it.modifiers })
     }
 
     @Test

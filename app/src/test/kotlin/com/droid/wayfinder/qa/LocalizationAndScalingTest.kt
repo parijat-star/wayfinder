@@ -15,6 +15,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
@@ -60,11 +61,38 @@ class LocalizationAndScalingTest {
     @After fun tearDown() { h?.close() }
 
     @Test fun formatSizeUsesLocaleDecimalAndGroupingSeparators() {
-        val onePointFiveMb = (1.5 * 1024 * 1024).toLong()
+        val onePointFiveMb = 1_500_000L
+        val sixPointFourEightGb = 6_480_000_000L
         assertEquals("512 B", formatSize(512L, Locale.US))
+        assertEquals("512 o", formatSize(512L, Locale.FRANCE))
         assertEquals("1.5 MB", formatSize(onePointFiveMb, Locale.US))
-        assertEquals("1,5 MB", formatSize(onePointFiveMb, Locale.FRANCE))
+        assertEquals("1,5 Mo", formatSize(onePointFiveMb, Locale.FRANCE))
+        assertEquals("1,5 Mo", formatSize(onePointFiveMb, Locale.CANADA_FRENCH))
         assertEquals("1,5 MB", formatSize(onePointFiveMb, Locale.GERMANY))
+        assertEquals("6.48 GB", formatSize(sixPointFourEightGb, Locale.US))
+        assertEquals("6,48 Go", formatSize(sixPointFourEightGb, Locale.FRANCE))
+        assertEquals("6,48 GB", formatSize(sixPointFourEightGb, Locale.GERMANY))
+
+        // Verify Compose formatLocalizedSize honors LocalConfiguration per-app locale even when JVM Locale.getDefault() differs
+        val savedDefault = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.US)
+            val germanConfig = android.content.res.Configuration(
+                ApplicationProvider.getApplicationContext<Context>().resources.configuration,
+            ).apply {
+                setLocales(android.os.LocaleList(Locale.GERMANY))
+            }
+            var rendered = ""
+            rule.setContent {
+                CompositionLocalProvider(androidx.compose.ui.platform.LocalConfiguration provides germanConfig) {
+                    rendered = com.droid.wayfinder.ui.formatLocalizedSize(sixPointFourEightGb)
+                }
+            }
+            rule.waitForIdle()
+            assertEquals("6,48 GB", rendered)
+        } finally {
+            Locale.setDefault(savedDefault)
+        }
     }
 
     @Test fun icuPluralFormattingHandlesSingularAndPluralQuantities() {
@@ -129,7 +157,7 @@ class LocalizationAndScalingTest {
         assertEquals(!initialRightActive, harness.s.rightActive)
     }
 
-    @Test fun previewPaneActionButtonsFitOnSingleRowWithoutWrappingRenameText() {
+    @Test fun previewPaneActionIconButtonsFitOnSingleRow() {
         val harness = VmHarness().also { h = it }
         harness.file("preview_button_test.txt", "hello world")
         harness.vm.refresh()
@@ -143,13 +171,16 @@ class LocalizationAndScalingTest {
         }
         rule.waitForIdle()
 
-        val openBounds = rule.onNodeWithText("Open").fetchSemanticsNode().boundsInRoot
-        val shareBounds = rule.onNodeWithText("Share").fetchSemanticsNode().boundsInRoot
-        val renameBounds = rule.onNodeWithText("Rename").fetchSemanticsNode().boundsInRoot
+        val openBounds = rule.onNodeWithContentDescription("Open").fetchSemanticsNode().boundsInRoot
+        val pinBounds = rule.onNodeWithContentDescription("Pin to sidebar").fetchSemanticsNode().boundsInRoot
+        val starBounds = rule.onNodeWithContentDescription("Add to Starred").fetchSemanticsNode().boundsInRoot
+        val renameBounds = rule.onNodeWithContentDescription("Rename").fetchSemanticsNode().boundsInRoot
+        val propsBounds = rule.onNodeWithContentDescription("Properties").fetchSemanticsNode().boundsInRoot
 
-        // All three buttons in PreviewPane fit side-by-side on the same horizontal row and have equal single-line height
-        assertEquals(openBounds.top, shareBounds.top, 2f)
-        assertEquals(openBounds.top, renameBounds.top, 2f)
-        assertEquals(openBounds.height, renameBounds.height, 2f)
+        // All five action icon buttons fit side-by-side on the same horizontal row.
+        assertEquals(openBounds.center.y, pinBounds.center.y, 2f)
+        assertEquals(openBounds.center.y, starBounds.center.y, 2f)
+        assertEquals(openBounds.center.y, renameBounds.center.y, 2f)
+        assertEquals(openBounds.center.y, propsBounds.center.y, 2f)
     }
 }

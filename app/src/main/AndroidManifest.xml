@@ -115,6 +115,14 @@
                 <data android:mimeType="resource/folder" />
                 <data android:mimeType="inode/directory" />
             </intent-filter>
+            <!-- Desktop Home Screen folders (Launcher3 opens MediaStore directory URIs with vnd.android.document/directory). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:host="media" />
+                <data android:mimeType="vnd.android.document/directory" />
+            </intent-filter>
             <!-- Archive browsing (.zip, .tar.gz, .tgz, .tar) opened directly in Wayfinder. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -185,6 +193,75 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Home-screen collection widgets (Starred & Color tags) -->
+        <receiver
+            android:name=".widget.CollectionWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_collection_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/collection_widget_info" />
+        </receiver>
+
+        <service
+            android:name=".widget.CollectionWidgetService"
+            android:exported="false"
+            android:permission="android.permission.BIND_REMOTEVIEWS" />
+
+        <activity
+            android:name=".widget.CollectionWidgetConfigureActivity"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|layoutDirection"
+            android:theme="@style/Theme.Wayfinder">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".widget.CollectionWidgetOpenActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <!-- Home-screen 1x1 file or folder shortcut widget -->
+        <receiver
+            android:name=".widget.ShortcutWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_shortcut_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/shortcut_widget_info" />
+        </receiver>
+
+        <activity
+            android:name=".widget.ShortcutWidgetConfigureActivity"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|layoutDirection"
+            android:theme="@style/Theme.Wayfinder">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".widget.ShortcutWidgetOpenActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoDisplay" />
     </application>
 
 </manifest>

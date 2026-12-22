@@ -10,6 +10,7 @@ import com.droid.wayfinder.data.SearchFilter
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.ViewMode
 import com.droid.wayfinder.data.sortEntries
+import java.util.Locale
 
 data class TabError(val message: String, val authHost: String? = null)
 
@@ -38,14 +39,19 @@ data class TabState(
     val canGoBack get() = back.isNotEmpty()
     val canGoForward get() = forward.isNotEmpty()
 
-    fun visible(showHidden: Boolean, now: Long = recentsNowMs): List<FileEntry> {
+    fun visible(
+        showHidden: Boolean,
+        now: Long = recentsNowMs,
+        locale: Locale = Locale.getDefault(),
+        typeLabelProvider: (FileEntry) -> String = FileEntry::typeLabel,
+    ): List<FileEntry> {
         val effectiveNow = if (now != 0L) now else entries.maxOfOrNull { it.modified } ?: 0L
         val base = when {
             searchResults != null -> searchResults
             path == FsPath.RECENTS_ROOT -> entries.filter { recentsFilter.matches(it, effectiveNow) }
             else -> entries
         }
-        return sortEntries(base.filter { showHidden || !it.isHidden }, sortKey, sortAsc)
+        return sortEntries(base.filter { showHidden || !it.isHidden }, sortKey, sortAsc, locale = locale, typeLabelProvider = typeLabelProvider)
     }
 
     fun navigatedTo(newPath: String): TabState =

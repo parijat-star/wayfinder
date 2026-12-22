@@ -297,6 +297,12 @@ class MediaInfoTest {
             ),
         )
         assertTrue(MediaInspector.isLocalSeekableContentUri(Uri.parse("content://media/external/video/media/42")))
+        assertTrue(MediaInspector.isLocalSeekableContentUri(Uri.parse("content://10@media/external/video/media/42")))
+        assertTrue(
+            MediaInspector.isLocalSeekableContentUri(
+                Uri.parse("content://10@com.android.externalstorage.documents/document/primary%3AMovies%2Fclip.mp4"),
+            ),
+        )
 
         // Cloud, Cross-Device Phone, MTP, and unknown third-party SAF providers must use bounded stream inspection.
         assertFalse(

@@ -25,12 +25,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -40,8 +42,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -58,6 +64,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,6 +105,8 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
 import com.droid.wayfinder.data.ApkFormatters
 import com.droid.wayfinder.data.ApkInfo
@@ -111,7 +120,6 @@ import com.droid.wayfinder.data.MediaFormatters
 import com.droid.wayfinder.data.MediaInfo
 import com.droid.wayfinder.data.ZipCompressOptions
 import com.droid.wayfinder.data.ZipCompressionLevel
-import com.droid.wayfinder.data.formatItemCount
 import com.droid.wayfinder.data.formatSize
 
 @Composable
@@ -146,7 +154,14 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
             askDomain = !d.host.contains("://"),
         ) { _, u, p, dom, r -> vm.submitAuth(d.host, u, p, dom, r) }
         Dialog.Shortcuts -> ShortcutsDialog(vm::dismissDialog)
-        is Dialog.SafMountTip -> SafMountTipDialog(accountEmail = d.accountEmail, onDismiss = vm::dismissDialog, onProceed = { vm.confirmSafMountTip(it, d.accountEmail) })
+        is Dialog.SafMountTip -> SafMountTipDialog(
+            accountEmail = d.accountEmail,
+            availableAccounts = s.driveAccounts.filter { it.isAccountLinked }.map { it.email }.distinctBy { it.lowercase() },
+            onSelectAccount = vm::selectSafMountTipAccount,
+            onAddGoogleAccount = { vm.requestAddGoogleAccount(reopenMountTip = true) },
+            onDismiss = vm::dismissDialog,
+            onProceed = { vm.confirmSafMountTip(it, d.accountEmail) },
+        )
         is Dialog.BatchRename -> BatchRenameDialog(d, vm::dismissDialog) { plan -> vm.batchRename(d.dir, plan) }
         Dialog.About -> AboutDialog(vm::dismissDialog)
         Dialog.DefaultHandler -> DefaultHandlerDialog(vm::dismissDialog)
@@ -170,16 +185,16 @@ private fun ConflictPromptDialog(d: Dialog.ConflictPrompt, vm: BrowserViewModel)
         },
         text = { Text(stringResource(R.string.dialog_conflict_message)) },
         confirmButton = {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                TextButton(vm::dismissDialog) { Text(stringResource(R.string.action_cancel), maxLines = 1, softWrap = false) }
-                TextButton({ vm.resolveConflict(d, Conflict.Skip) }) { Text(stringResource(R.string.action_skip), maxLines = 1, softWrap = false) }
-                TextButton({ vm.resolveConflict(d, Conflict.KeepBoth) }) { Text(stringResource(R.string.action_keep_both), maxLines = 1, softWrap = false) }
-                TextButton({ vm.resolveConflict(d, Conflict.Replace) }) { Text(stringResource(R.string.action_replace), maxLines = 1, softWrap = false) }
-            }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    TextButton(vm::dismissDialog) { Text(stringResource(R.string.action_cancel), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    TextButton({ vm.resolveConflict(d, Conflict.Skip) }) { Text(stringResource(R.string.action_skip), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    TextButton({ vm.resolveConflict(d, Conflict.KeepBoth) }) { Text(stringResource(R.string.action_keep_both), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                    TextButton({ vm.resolveConflict(d, Conflict.Replace) }) { Text(stringResource(R.string.action_replace), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                }
         },
     )
 }
@@ -279,9 +294,9 @@ private fun CompressDialog(
             DialogSecureFlag(enabled = password.isNotEmpty() || showPassword)
             LaunchedEffect(Unit) { fr.requestFocus() }
             val compressScroll = rememberScrollState()
-            Box(Modifier.fillMaxWidth()) {
+            Box(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
             Column(
-                Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(compressScroll),
+                Modifier.fillMaxWidth().verticalScroll(compressScroll),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 OutlinedTextField(
@@ -350,7 +365,7 @@ private fun CompressDialog(
                                     // even for transparent unselected chips, causing HWUI's opaque-occluder shadow
                                     // cutout to show a white inner rectangle surrounded by gray edges.
                                     elevation = null,
-                                    label = { Text(levelLabel(candidate), maxLines = 1, softWrap = false) },
+                                    label = { Text(levelLabel(candidate), maxLines = 2, overflow = TextOverflow.Ellipsis) },
                                 )
                             }
                         }
@@ -452,7 +467,7 @@ private fun CompressDialog(
                     }
                 }
             }
-            VerticalScrollbar(compressScroll, Modifier.align(Alignment.CenterEnd), tag = "compressDialog")
+            VerticalScrollbar(compressScroll, Modifier.align(Alignment.TopEnd), tag = "compressDialog")
             }
         },
         confirmButton = {
@@ -612,78 +627,139 @@ private fun DialogSecureFlag(enabled: Boolean) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () -> Unit, onCopy: (text: String, what: String) -> Unit) {
     val e = d.entries
-    AlertDialog(
+    val locale = activeLocale()
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+    BasicAlertDialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
-        title = { Text(if (e.size == 1) e[0].name else formatItemCount(e.size)) },
-        text = {
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
+    ) {
+        Surface(
+            shape = AlertDialogDefaults.shape,
+            color = AlertDialogDefaults.containerColor,
+            tonalElevation = AlertDialogDefaults.TonalElevation,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             val fontScale = LocalDensity.current.fontScale
             val propScroll = rememberScrollState()
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val stacked = shouldStackPropertiesRows(maxWidth.value, fontScale)
-                CompositionLocalProvider(LocalPropertiesStacked provides stacked) {
-                    Column(
-                        Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(propScroll),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 6.dp),
+            ) {
+                Text(
+                    text = if (e.size == 1) e[0].name else icuStringResource(R.string.item_count_plural, e.size),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = AlertDialogDefaults.titleContentColor,
+                    modifier = Modifier.padding(bottom = 12.dp),
+                )
+                CompositionLocalProvider(LocalContentColor provides AlertDialogDefaults.textContentColor) {
+                    BoxWithConstraints(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth()
+                            .heightIn(max = 560.dp)
+                            .drawWithContent {
+                                drawContent()
+                                val strokePx = 1.dp.toPx()
+                                if (propScroll.canScrollBackward) {
+                                    drawLine(
+                                        color = dividerColor,
+                                        start = Offset(0f, strokePx / 2f),
+                                        end = Offset(size.width, strokePx / 2f),
+                                        strokeWidth = strokePx,
+                                    )
+                                }
+                                if (propScroll.canScrollForward) {
+                                    val y = size.height - strokePx / 2f
+                                    drawLine(
+                                        color = dividerColor,
+                                        start = Offset(0f, y),
+                                        end = Offset(size.width, y),
+                                        strokeWidth = strokePx,
+                                    )
+                                }
+                            },
                     ) {
-                        if (e.size == 1) {
-                            Row2(stringResource(R.string.properties_name_label), e[0].name)
-                            Row2(stringResource(R.string.properties_kind_label), e[0].typeLabel)
-                            Row2(stringResource(R.string.properties_modified_label), formatDateFull(e[0].modified))
-                        }
-                        Row2(stringResource(R.string.properties_size_label), d.bytes?.let { "${formatSize(it)} (${icuStringResource(R.string.byte_count_plural, it)})" } ?: stringResource(R.string.properties_calculating))
-                        d.items?.let { if (e.size > 1 || e[0].isDir) Row2(stringResource(R.string.properties_files_label), formatLocalizedNumber(it.toLong())) }
-                        if (e.size > 1) Row2(
-                            stringResource(R.string.properties_contains_label),
-                            stringResource(
-                                R.string.properties_contains_format,
-                                icuStringResource(R.string.folder_count_plural, e.count { it.isDir }),
-                                icuStringResource(R.string.file_count_plural, e.count { !it.isDir }),
-                            ),
-                        )
-                        d.space?.let { sp ->
-                            Row2(stringResource(R.string.properties_volume_label), stringResource(R.string.properties_volume_free_of_total, formatSize(sp.free), formatSize(sp.total)))
-                        }
-                        if (e.size == 1) {
-                            val shownPath = if (FsPath.isDoc(e[0].path) || FsPath.isPhone(e[0].path)) s.displayPath(e[0].path, "/") else e[0].path
-                            val pathLabel = stringResource(R.string.properties_path_label)
-                            Row2(pathLabel, shownPath, mono = true) { onCopy(shownPath, pathLabel) }
-                        }
-                        d.posix?.let { p ->
-                            PropertiesSectionHeader(stringResource(R.string.properties_posix_section))
-                            Row2(stringResource(R.string.properties_permissions_label), "${FileInfo.posixString(p.mode)}  (${FileInfo.octal(p.mode)})", mono = true)
-                            Row2(stringResource(R.string.properties_inode_label), p.inode.toString(), mono = true)
-                            Row2(stringResource(R.string.properties_links_label), p.links.toString(), mono = true)
-                            Row2(stringResource(R.string.properties_owner_label), "uid ${p.uid}  •  gid ${p.gid}", mono = true)
-                        }
-                        if (d.mediaLoading || d.mediaInfo != null || d.mediaError != null) {
-                            MediaPropertiesSection(d.mediaInfo, d.mediaLoading, d.mediaError, onCopy)
-                        }
-                        if (d.imageLoading || d.imageInfo != null || d.imageError != null) {
-                            ImagePropertiesSection(d.imageInfo, d.imageLoading, d.imageError, onCopy)
-                        }
-                        if (d.apkLoading || d.apkInfo != null || d.apkError != null) {
-                            ApkPropertiesSection(d.apkInfo, d.apkLoading, d.apkError, onCopy)
-                        }
-                        if (d.checksums != null || d.hashProgress != null) {
-                            PropertiesSectionHeader(stringResource(R.string.properties_checksums_section))
-                            d.hashProgress?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                            d.checksums?.let { c ->
-                                Row2("SHA-256", c.sha256, mono = true) { onCopy(c.sha256, "SHA-256") }
-                                Row2("CRC32", c.crc32, mono = true) { onCopy(c.crc32, "CRC32") }
+                        val stacked = shouldStackPropertiesRows(maxWidth.value, fontScale)
+                        CompositionLocalProvider(LocalPropertiesStacked provides stacked) {
+                            Column(
+                                Modifier.fillMaxWidth().verticalScroll(propScroll).padding(bottom = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (e.size == 1) {
+                                    Row2(stringResource(R.string.properties_name_label), e[0].name)
+                                    Row2(stringResource(R.string.properties_kind_label), e[0].localizedTypeLabel())
+                                    Row2(stringResource(R.string.properties_modified_label), formatDateFull(e[0].modified, locale))
+                                }
+                                Row2(
+                                    stringResource(R.string.properties_size_label),
+                                    d.bytes?.let { rawBytes ->
+                                        val safeBytes = rawBytes.coerceAtLeast(0L)
+                                        "${formatLocalizedSize(safeBytes)} (${icuStringResource(R.string.byte_count_plural, safeBytes)})"
+                                    } ?: stringResource(R.string.properties_calculating),
+                                )
+                                d.items?.let { if (e.size > 1 || e[0].isDir) Row2(stringResource(R.string.properties_files_label), formatLocalizedNumber(it.toLong(), locale)) }
+                                if (e.size > 1) Row2(
+                                    stringResource(R.string.properties_contains_label),
+                                    stringResource(
+                                        R.string.properties_contains_format,
+                                        icuStringResource(R.string.folder_count_plural, e.count { it.isDir }),
+                                        icuStringResource(R.string.file_count_plural, e.count { !it.isDir }),
+                                    ),
+                                )
+                                d.space?.let { sp ->
+                                    Row2(stringResource(R.string.properties_volume_label), stringResource(R.string.properties_volume_free_of_total, formatLocalizedSize(sp.free), formatLocalizedSize(sp.total)))
+                                }
+                                if (e.size == 1) {
+                                    val shownPath = if (FsPath.isDoc(e[0].path) || FsPath.isPhone(e[0].path)) s.displayPath(e[0].path, "/") else e[0].path
+                                    val pathLabel = stringResource(R.string.properties_path_label)
+                                    Row2(pathLabel, shownPath, mono = true) { onCopy(shownPath, pathLabel) }
+                                }
+                                d.posix?.let { p ->
+                                    PropertiesSectionHeader(stringResource(R.string.properties_posix_section))
+                                    Row2(stringResource(R.string.properties_permissions_label), "${FileInfo.posixString(p.mode)}  (${FileInfo.octal(p.mode)})", mono = true)
+                                    Row2(stringResource(R.string.properties_inode_label), p.inode.toString(), mono = true)
+                                    Row2(stringResource(R.string.properties_links_label), p.links.toString(), mono = true)
+                                    Row2(stringResource(R.string.properties_owner_label), "uid ${p.uid}  •  gid ${p.gid}", mono = true)
+                                }
+                                if (d.mediaLoading || d.mediaInfo != null || d.mediaError != null) {
+                                    MediaPropertiesSection(d.mediaInfo, d.mediaLoading, d.mediaError, onCopy)
+                                }
+                                if (d.imageLoading || d.imageInfo != null || d.imageError != null) {
+                                    ImagePropertiesSection(d.imageInfo, d.imageLoading, d.imageError, onCopy)
+                                }
+                                if (d.apkLoading || d.apkInfo != null || d.apkError != null) {
+                                    ApkPropertiesSection(d.apkInfo, d.apkLoading, d.apkError, onCopy)
+                                }
+                                if (d.checksums != null || d.hashProgress != null) {
+                                    PropertiesSectionHeader(stringResource(R.string.properties_checksums_section))
+                                    d.hashProgress?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                                    d.checksums?.let { c ->
+                                        Row2("SHA-256", c.sha256, mono = true) { onCopy(c.sha256, "SHA-256") }
+                                        Row2("CRC32", c.crc32, mono = true) { onCopy(c.crc32, "CRC32") }
+                                    }
+                                }
                             }
+                            VerticalScrollbar(propScroll, Modifier.align(Alignment.TopEnd), tag = "propertiesDialog")
                         }
                     }
-                    VerticalScrollbar(propScroll, Modifier.align(Alignment.CenterEnd), tag = "propertiesDialog")
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.action_close))
+                    }
                 }
             }
-        },
-        confirmButton = { TextButton(onDismiss) { Text(stringResource(R.string.action_close)) } },
-    )
+        }
+    }
 }
 
 @Composable
@@ -783,7 +859,7 @@ private fun MediaPropertiesSection(
         Row2(stringResource(R.string.properties_media_codec_label), MediaFormatters.formatCodec(a.codec, a.codecProfile), mono = true)
         a.channelCount?.let { Row2(stringResource(R.string.properties_media_channels_label), MediaFormatters.formatChannels(it)) }
         a.sampleRateHz?.let { Row2(stringResource(R.string.properties_media_samplerate_label), MediaFormatters.formatSampleRate(it), mono = true) }
-        a.bitDepth?.let { Row2(stringResource(R.string.properties_media_bitdepth_label), "$it-bit", mono = true) }
+        a.bitDepth?.let { Row2(stringResource(R.string.properties_media_bitdepth_label), stringResource(R.string.properties_media_bit_depth_fmt, it), mono = true) }
         a.bitrateBps?.let { Row2(stringResource(R.string.properties_media_bitrate_label), MediaFormatters.formatBitrate(it), mono = true) }
         a.language?.let { Row2(stringResource(R.string.properties_media_language_label), it) }
     }
@@ -1051,40 +1127,67 @@ private fun SmbDialog(
 
 @Composable
 private fun shortcutGroups(): List<Pair<String, List<Pair<String, String>>>> {
-    val addressBarLabel = stringResource(R.string.shortcut_address_bar)
-    val autocompleteLabel = stringResource(R.string.shortcut_autocomplete_address)
     return listOf(
-        "Tabs & windows" to listOf(
-            "New tab" to "Ctrl+T", "Close tab" to "Ctrl+W", "Next / previous tab" to "Ctrl+Tab / Ctrl+Shift+Tab",
-            "Move tab left / right" to "Ctrl+Shift+PgUp / PgDn", "Go to tab 1–9" to "Alt+1 … Alt+9",
-            "Reopen closed tab" to "Ctrl+Shift+T", "Open folder in new tab" to "Ctrl+Enter / middle-click",
-            "Move tab to new window" to "Alt+Shift+N", "Command palette" to "Ctrl+K", "Settings" to "Ctrl+,", "New window" to "Ctrl+N",
+        stringResource(R.string.shortcut_group_tabs_windows) to listOf(
+            stringResource(R.string.shortcut_new_tab) to "Ctrl+T",
+            stringResource(R.string.shortcut_close_tab) to "Ctrl+W",
+            stringResource(R.string.shortcut_row_next_prev_tab) to "Ctrl+Tab / Ctrl+Shift+Tab",
+            stringResource(R.string.shortcut_row_move_tab_lr) to "Ctrl+Shift+PgUp / PgDn",
+            stringResource(R.string.shortcut_go_to_tab) to "Alt+1 … Alt+9",
+            stringResource(R.string.shortcut_reopen_closed_tab) to "Ctrl+Shift+T",
+            stringResource(R.string.shortcut_open_folder_new_tab) to stringResource(R.string.shortcut_chord_open_new_tab),
+            stringResource(R.string.shortcut_move_tab_new_window) to "Alt+Shift+N",
+            stringResource(R.string.shortcut_command_palette) to "Ctrl+K",
+            stringResource(R.string.shortcut_settings) to "Ctrl+,",
+            stringResource(R.string.shortcut_new_window) to "Ctrl+N",
         ),
-        "Navigate" to listOf(
-            "Back / forward" to "Alt+← / Alt+→ or Backspace", "Up one level" to "Alt+↑", "Open" to "Enter / double-click", "Quick Look preview" to "Space",
-            addressBarLabel to "Ctrl+L or Alt+D", autocompleteLabel to "↑↓ / Tab / → / Enter",
-            "Search" to "Ctrl+F or Ctrl+E", "Refresh" to "F5 / Ctrl+R", "Connect to server" to "Ctrl+Shift+K",
+        stringResource(R.string.shortcut_group_navigate) to listOf(
+            stringResource(R.string.shortcut_row_back_forward) to stringResource(R.string.shortcut_chord_back_forward),
+            stringResource(R.string.shortcut_up_one_level) to "Alt+↑",
+            stringResource(R.string.shortcut_open) to stringResource(R.string.shortcut_chord_open),
+            stringResource(R.string.shortcut_quick_look) to "Space",
+            stringResource(R.string.shortcut_address_bar) to stringResource(R.string.shortcut_chord_address_bar),
+            stringResource(R.string.shortcut_autocomplete_address) to "↑↓ / Tab / → / Enter",
+            stringResource(R.string.shortcut_search) to stringResource(R.string.shortcut_chord_search),
+            stringResource(R.string.shortcut_refresh) to "F5 / Ctrl+R",
+            stringResource(R.string.shortcut_connect_server) to "Ctrl+Shift+K",
         ),
-        "Quick Look" to listOf(
-            "Open / close Quick Look" to "Space / Esc",
-            "Previous / next item" to "← → ↑ ↓",
-            "Play / pause media or GIF" to "K / P",
-            "Rewind / fast-forward 10s" to "J / L or Shift+← / Shift+→",
-            "Mute / unmute audio" to "M",
+        stringResource(R.string.shortcuts_group_quick_look) to listOf(
+            stringResource(R.string.shortcut_row_ql_open_close) to "Space / Esc",
+            stringResource(R.string.shortcut_row_ql_prev_next) to "← → ↑ ↓",
+            stringResource(R.string.shortcut_row_ql_play_pause) to "K / P",
+            stringResource(R.string.shortcut_row_ql_seek_10s) to stringResource(R.string.shortcut_chord_seek),
+            stringResource(R.string.shortcut_row_ql_mute) to "M",
         ),
-        "Select & edit" to listOf(
-            "Select all / invert / none" to "Ctrl+A / Ctrl+Shift+I / Ctrl+Shift+A", "Extend selection" to "Shift+↑↓←→ / Shift+click", "Toggle item" to "Ctrl+click / Ctrl+Space",
-            "Cut / copy / paste" to "Ctrl+X / Ctrl+C / Ctrl+V", "Undo / redo" to "Ctrl+Z / Ctrl+Y or Ctrl+Shift+Z", "Duplicate" to "Ctrl+D",
-            "Rename / batch rename" to "F2 / Ctrl+Shift+R", "Copy path" to "Ctrl+Shift+C",
-            "Delete / delete permanently" to "Del / Shift+Del", "New folder / text file" to "Ctrl+Shift+N / Ctrl+Shift+M", "Properties" to "Ctrl+I / Alt+Enter",
+        stringResource(R.string.shortcut_group_select_edit) to listOf(
+            stringResource(R.string.shortcut_row_select_all_invert_none) to "Ctrl+A / Ctrl+Shift+I / Ctrl+Shift+A",
+            stringResource(R.string.shortcut_row_extend_selection) to stringResource(R.string.shortcut_chord_extend_selection),
+            stringResource(R.string.shortcut_row_toggle_item) to stringResource(R.string.shortcut_chord_toggle_item),
+            stringResource(R.string.shortcut_row_cut_copy_paste) to "Ctrl+X / Ctrl+C / Ctrl+V",
+            stringResource(R.string.shortcut_row_undo_redo) to stringResource(R.string.shortcut_chord_undo_redo),
+            stringResource(R.string.shortcut_duplicate) to "Ctrl+D",
+            stringResource(R.string.shortcut_row_rename_batch) to "F2 / Ctrl+Shift+R",
+            stringResource(R.string.shortcut_copy_path) to "Ctrl+Shift+C",
+            stringResource(R.string.shortcut_row_delete_perm) to "Del / Shift+Del",
+            stringResource(R.string.shortcut_row_new_folder_file) to "Ctrl+Shift+N / Ctrl+Shift+M",
+            stringResource(R.string.shortcut_row_starred) to "Ctrl+S",
+            stringResource(R.string.shortcut_properties) to "Ctrl+I / Alt+Enter",
         ),
-        "View" to listOf(
-            "Details / grid / columns" to "Ctrl+1 / Ctrl+2 / Ctrl+3", "Zoom grid" to "Ctrl+scroll", "Hidden files" to "Ctrl+H",
-            "Pin / unpin folder" to "Ctrl+B", "Sidebar" to "Ctrl+\\", "Details pane" to "Alt+P",
-            "Locate folder in tree" to "Alt+Shift+L", "Interface zoom in / out / reset" to "Ctrl+= / Ctrl+- / Ctrl+0", "This help" to "F1",
+        stringResource(R.string.shortcut_group_view) to listOf(
+            stringResource(R.string.shortcut_row_view_modes) to "Ctrl+1 / Ctrl+2 / Ctrl+3",
+            stringResource(R.string.shortcut_row_zoom_grid) to stringResource(R.string.shortcut_chord_zoom_grid),
+            stringResource(R.string.shortcut_row_hidden_files) to "Ctrl+H",
+            stringResource(R.string.shortcut_pin_folder) to "Ctrl+B",
+            stringResource(R.string.menu_sidebar) to "Ctrl+\\",
+            stringResource(R.string.details_pane_title) to "Alt+P",
+            stringResource(R.string.shortcut_locate_in_tree) to "Alt+Shift+L",
+            stringResource(R.string.shortcut_row_zoom_controls) to "Ctrl+= / Ctrl+- / Ctrl+0",
+            stringResource(R.string.shortcut_row_this_help) to "F1",
         ),
-        "Dual pane" to listOf(
-            "Toggle dual pane" to "Ctrl+4 / F3", "Switch active pane" to "Tab", "Copy / move to other pane" to "F5 / F6",
+        stringResource(R.string.shortcut_group_dual_pane) to listOf(
+            stringResource(R.string.shortcut_toggle_dual_pane) to "Ctrl+4 / F3",
+            stringResource(R.string.shortcut_switch_pane) to "Tab",
+            stringResource(R.string.shortcut_row_copy_move_pane) to "F5 / F6",
         ),
     )
 }
@@ -1093,22 +1196,25 @@ private fun shortcutGroups(): List<Pair<String, List<Pair<String, String>>>> {
 private fun ShortcutsDialog(onDismiss: () -> Unit) {
     val groups = shortcutGroups()
     AlertDialog(
-        onDismissRequest = onDismiss, title = { Text("Keyboard & trackpad shortcuts") },
+        onDismissRequest = onDismiss, title = { Text(stringResource(R.string.shortcuts_dialog_title)) },
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
         text = {
-            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
-                groups.forEach { (group, items) ->
-                    Text(group, Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    items.forEach { (a, k) ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(a, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                            Text(k, Modifier.widthIn(max = 180.dp), style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val chordMaxWidth = if (maxWidth < 460.dp) 150.dp else 230.dp
+                Column(Modifier.fillMaxWidth().heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                    groups.forEach { (group, items) ->
+                        Text(group, Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        items.forEach { (a, k) ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(a, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                                Text(k, Modifier.widthIn(max = chordMaxWidth), style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.End)
+                            }
                         }
                     }
+                    Text(stringResource(R.string.shortcuts_trackpad_heading), Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text(stringResource(R.string.shortcuts_trackpad_body), style = MaterialTheme.typography.bodyMedium)
                 }
-                Text(stringResource(R.string.shortcuts_trackpad_heading), Modifier.padding(top = 10.dp, bottom = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Text(stringResource(R.string.shortcuts_trackpad_body), style = MaterialTheme.typography.bodyMedium)
             }
         },
         confirmButton = { TextButton(onDismiss) { Text(stringResource(R.string.action_close)) } },
@@ -1131,7 +1237,8 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
     var matchCase by remember { mutableStateOf(false) }
     var prefix by remember { mutableStateOf("") }
     var suffix by remember { mutableStateOf("") }
-    var base by remember { mutableStateOf(FsPath.name(d.dir).ifEmpty { "File" }) }
+    val defaultBase = stringResource(R.string.file_kind_other)
+    var base by remember { mutableStateOf(FsPath.name(d.dir).ifEmpty { defaultBase }) }
     var start by remember { mutableStateOf("1") }
     val rule = when (mode) {
         RenameMode.FindReplace -> RenameRule.FindReplace(find, replace, matchCase)
@@ -1145,7 +1252,7 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
-        title = { Text(if (d.items.size == 1) "Rename 1 item" else "Batch rename ${d.items.size} items") },
+        title = { Text(icuStringResource(R.string.dialog_rename_count_plural, d.items.size)) },
         text = {
             val stackFields = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 400
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1155,7 +1262,7 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
                                 selected = m == mode,
                                 onClick = { mode = m },
                                 elevation = null,
-                                label = { Text(stringResource(m.labelRes), maxLines = 1, softWrap = false) },
+                                label = { Text(stringResource(m.labelRes), maxLines = 2, overflow = TextOverflow.Ellipsis) },
                             )
                         }
                     }
@@ -1208,10 +1315,12 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
                         },
                         style = MaterialTheme.typography.labelLarge, color = if (conflicts > 0) cs.error else cs.onSurfaceVariant,
                     )
+                    val res = androidx.compose.ui.platform.LocalResources.current
                     Surface(shape = RoundedCornerShape(12.dp), color = cs.surfaceContainerLow) {
                         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 220.dp).padding(vertical = 4.dp)) {
                             items(plan) { p ->
                                 val bad = p.conflict != null
+                                val conflictLabel = p.conflict?.let { localizedNameError(res, it) }
                                 Row(
                                     Modifier.fillMaxWidth().background(if (bad) cs.errorContainer else Color.Transparent).padding(horizontal = 12.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1219,7 +1328,7 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
                                     Text(p.old, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (bad) cs.onErrorContainer else cs.onSurfaceVariant)
                                     Text("→", Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
                                     Text(
-                                        p.new + (p.conflict?.let { "  ($it)" } ?: ""), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                                        p.new + (conflictLabel?.let { "  ($it)" } ?: ""), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1,
                                         overflow = TextOverflow.Ellipsis, color = if (bad) cs.onErrorContainer else if (p.changed) cs.onSurface else cs.onSurfaceVariant,
                                     )
                                 }
@@ -1233,11 +1342,22 @@ private fun BatchRenameDialog(d: Dialog.BatchRename, onDismiss: () -> Unit, onAp
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SafMountTipDialog(accountEmail: String? = null, onDismiss: () -> Unit, onProceed: (dontShowAgain: Boolean) -> Unit) {
+private fun SafMountTipDialog(
+    accountEmail: String? = null,
+    availableAccounts: List<String> = emptyList(),
+    onSelectAccount: (String) -> Unit = {},
+    onAddGoogleAccount: () -> Unit = {},
+    onDismiss: () -> Unit,
+    onProceed: (dontShowAgain: Boolean) -> Unit,
+) {
     val cs = MaterialTheme.colorScheme
-    var dontShowAgain by remember { mutableStateOf(false) }
+    var dontShowAgain by rememberSaveable { mutableStateOf(false) }
     val isDrive = accountEmail != null
+    val selectableAccounts = remember(accountEmail, availableAccounts) {
+        if (accountEmail == null) emptyList() else (listOf(accountEmail) + availableAccounts).distinctBy { it.lowercase() }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1250,6 +1370,33 @@ private fun SafMountTipDialog(accountEmail: String? = null, onDismiss: () -> Uni
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (isDrive) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            stringResource(R.string.saf_tip_drive_account_label),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = cs.onSurface,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            selectableAccounts.forEach { email ->
+                                FilterChip(
+                                    selected = email.equals(accountEmail, ignoreCase = true),
+                                    onClick = { if (!email.equals(accountEmail, ignoreCase = true)) onSelectAccount(email) },
+                                    label = { Text(email, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onAddGoogleAccount,
+                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                            ) {
+                                Text(stringResource(R.string.saf_tip_drive_switch_account))
+                            }
+                        }
+                    }
+                }
                 Text(
                     if (isDrive) {
                         stringResource(R.string.saf_tip_drive_intro, accountEmail.orEmpty())
@@ -1273,7 +1420,7 @@ private fun SafMountTipDialog(accountEmail: String? = null, onDismiss: () -> Uni
                             if (isDrive) {
                                 stringResource(R.string.saf_tip_drive_why_body)
                             } else {
-                                "In the file picker, open any folder inside your Drive or storage (e.g. Work, Documents, or create a new folder).\n\nAndroid blocks selecting the top-level root (\"My Drive\") for privacy, but any subfolder is fully allowed."
+                                stringResource(R.string.saf_tip_generic_body)
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant,
@@ -1309,7 +1456,7 @@ private fun SafMountTipDialog(accountEmail: String? = null, onDismiss: () -> Uni
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text(stringResource(R.string.action_cancel))
             }
         },
     )
@@ -1323,12 +1470,13 @@ private fun AboutDialog(onDismiss: () -> Unit) {
     val versionName = remember(ctx) {
         runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull()?.takeIf { it.isNotBlank() }
     }
+    val noticesUnavailable = stringResource(R.string.settings_notices_unavailable)
     val noticesText by androidx.compose.runtime.produceState<String?>(initialValue = null, key1 = showLicenses) {
         if (showLicenses && value == null) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
                     ctx.assets.open("THIRD_PARTY_NOTICES.md").bufferedReader().use { it.readText() }
-                }.getOrDefault("Open-source notices unavailable.")
+                }.getOrDefault(noticesUnavailable)
             }
         }
     }
@@ -1337,19 +1485,24 @@ private fun AboutDialog(onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
         modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
-        title = { Text(if (showLicenses) "Open-source licenses" else "About Wayfinder") },
+        title = { Text(stringResource(if (showLicenses) R.string.settings_open_source_licenses else R.string.settings_about_title)) },
         text = {
             if (!showLicenses) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     // The version line is left out if the installed version can't be read.
-                    if (versionName != null) Text("Version $versionName", style = MaterialTheme.typography.titleSmall, color = cs.primary)
+                    if (versionName != null) Text(stringResource(R.string.settings_version_format, versionName), style = MaterialTheme.typography.titleSmall, color = cs.primary)
                     Text(
-                        "Desktop-class file manager for Android laptops and tablets with multi-tab browsing, dual-pane transfers, archive support, and SMB / WebDAV / FTP networking.",
+                        stringResource(R.string.settings_about_description),
                         style = MaterialTheme.typography.bodyMedium,
                         color = cs.onSurface,
                     )
                     Text(
-                        "Copyright 2026 The Wayfinder Authors. Licensed under the Apache License, Version 2.0.",
+                        stringResource(R.string.settings_about_copyright),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                    )
+                    Text(
+                        stringResource(R.string.google_drive_trademark_notice),
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant,
                     )
@@ -1358,7 +1511,7 @@ private fun AboutDialog(onDismiss: () -> Unit) {
                 Surface(shape = RoundedCornerShape(12.dp), color = cs.surfaceContainerLow) {
                     androidx.compose.foundation.text.selection.SelectionContainer {
                         Text(
-                            text = noticesText ?: "Loading notices…",
+                            text = noticesText ?: stringResource(R.string.settings_loading_notices),
                             modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(12.dp),
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
@@ -1370,11 +1523,11 @@ private fun AboutDialog(onDismiss: () -> Unit) {
         },
         dismissButton = {
             TextButton(onClick = { showLicenses = !showLicenses }) {
-                Text(if (showLicenses) "Back" else "Open-source licenses")
+                Text(stringResource(if (showLicenses) R.string.action_back else R.string.settings_open_source_licenses))
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
         },
     )
 }
@@ -1384,84 +1537,19 @@ private fun AboutDialog(onDismiss: () -> Unit) {
 private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val cs = MaterialTheme.colorScheme
-
-    fun openAppDefaultSettings() {
-        val candidates = listOf(
-            android.content.Intent(
-                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                android.net.Uri.parse("package:${ctx.packageName}"),
-            ),
-            android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
-            android.content.Intent(android.provider.Settings.ACTION_SETTINGS),
-        )
-        for (intent in candidates) {
-            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (runCatching { ctx.startActivity(intent) }.isSuccess) break
-        }
-    }
-
-    fun triggerOpenWithPrompt() {
-        val downloadsIntent = android.content.Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
-            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        if (runCatching { ctx.startActivity(downloadsIntent) }.isFailure) {
-            openAppDefaultSettings()
-        }
-    }
+    val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
 
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp).widthIn(max = 600.dp).fillMaxWidth(),
+        modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp).widthIn(max = 580.dp).fillMaxWidth(),
         title = { Text(stringResource(R.string.default_handler_title)) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    stringResource(R.string.default_handler_intro),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = cs.onSurface,
-                )
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = cs.surfaceContainerLow,
-                    border = BorderStroke(1.dp, cs.outlineVariant),
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(stringResource(R.string.default_handler_supported_title), style = MaterialTheme.typography.titleSmall, color = cs.primary)
-                        Text(
-                            stringResource(R.string.default_handler_supported_body),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurface,
-                        )
-                        androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 4.dp), color = cs.outlineVariant)
-                        Text(stringResource(R.string.default_handler_picker_note_title), style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-                        Text(
-                            stringResource(R.string.default_handler_picker_note_body),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                        )
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = cs.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, cs.outlineVariant),
-                ) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(Icons.Outlined.Info, null, Modifier.size(18.dp), tint = cs.primary)
-                            Text(stringResource(R.string.default_handler_steps_title), style = MaterialTheme.typography.titleSmall, color = cs.primary)
-                        }
-                        Text(
-                            stringResource(R.string.default_handler_steps_body),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                        )
-                    }
-                }
+                OpenWithSetupBody()
             }
         },
         confirmButton = {
@@ -1473,22 +1561,32 @@ private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Button(
-                            onClick = { onDismiss(); openAppDefaultSettings() },
-                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onDismiss(); launchOpenWithChooser(ctx, fromOnboarding = false) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
-                            Text(stringResource(R.string.default_handler_app_settings), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(stringResource(R.string.default_handler_setup_button), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
-                            onClick = { onDismiss(); triggerOpenWithPrompt() },
-                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onDismiss(); openAppDefaultSettings(ctx) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
-                            Text(stringResource(R.string.default_handler_test_prompt), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                stringResource(R.string.default_handler_app_settings),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                         TextButton(
                             onClick = onDismiss,
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                         ) {
-                            Text(stringResource(R.string.default_handler_not_now), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                stringResource(R.string.default_handler_not_now),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
                         }
                     }
                 } else {
@@ -1497,14 +1595,26 @@ private fun DefaultHandlerDialog(onDismiss: () -> Unit) {
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        TextButton(onClick = onDismiss) {
-                            Text(stringResource(R.string.default_handler_not_now), maxLines = 1)
+                        TextButton(onClick = onDismiss, modifier = btnMod) {
+                            Text(
+                                stringResource(R.string.default_handler_not_now),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        OutlinedButton(onClick = { onDismiss(); triggerOpenWithPrompt() }) {
-                            Text(stringResource(R.string.default_handler_test_prompt), maxLines = 1)
+                        OutlinedButton(onClick = { onDismiss(); openAppDefaultSettings(ctx) }, modifier = btnMod) {
+                            Text(
+                                stringResource(R.string.default_handler_app_settings),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                        Button(onClick = { onDismiss(); openAppDefaultSettings() }) {
-                            Text(stringResource(R.string.default_handler_app_settings), maxLines = 1)
+                        Button(onClick = { onDismiss(); launchOpenWithChooser(ctx, fromOnboarding = false) }, modifier = btnMod) {
+                            Text(
+                                stringResource(R.string.default_handler_setup_button),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
