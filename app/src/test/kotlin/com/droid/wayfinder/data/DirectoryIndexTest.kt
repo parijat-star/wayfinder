@@ -237,6 +237,7 @@ class DirectoryIndexTest {
             File(tmp, "Android/data/com.example.app/cache").mkdirs()
             File(tmp, "Android/obb/com.example.game").mkdirs()
             File(tmp, "Android/media/com.whatsapp").mkdirs()
+            File(tmp, ".trash-storage/Docs/.trashed-1800000000-OldFolder").mkdirs()
             File(tmp, ".Wayfinder-Trash/slot1/OldFolder").mkdirs()
             File(tmp, "Projects/App/node_modules/lodash").mkdirs()
             File(tmp, "Projects/App/.git/objects/aa").mkdirs()
@@ -257,6 +258,7 @@ class DirectoryIndexTest {
 
             assertFalse("Must skip Android/data", paths.any { it.contains("/Android/data") })
             assertFalse("Must skip Android/obb", paths.any { it.contains("/Android/obb") })
+            assertFalse("Must skip .trash-storage", paths.any { it.contains(".trash-storage") })
             assertFalse("Must skip .Wayfinder-Trash", paths.any { it.contains(".Wayfinder-Trash") })
             assertFalse("Must skip node_modules", paths.any { it.contains("node_modules") })
             assertFalse("Must skip .git", paths.any { it.contains("/.git") })

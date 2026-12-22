@@ -1194,4 +1194,10 @@
     <string name="local_network_settings_hint">El acceso a la red local está desactivado en los Ajustes de Android. Abre los ajustes de la aplicación y permite Dispositivos cercanos o Red local para conectarte.</string>
     <string name="action_allow_local_network">Permitir acceso</string>
     <string name="action_open_app_settings">Abrir ajustes de la aplicación</string>
+    <string name="trash_banner_notice">Los elementos que lleven más de 30 días en la Papelera se eliminarán automáticamente</string>
+    <string name="trash_banner_empty_action">Vaciar Papelera</string>
+    <string name="dialog_empty_trash_title">¿Vaciar Papelera?</string>
+    <string name="dialog_empty_trash_message">Todos los elementos de la Papelera se eliminarán permanentemente y no se podrán recuperar.</string>
+    <string name="settings_trash_sound_title">Reproducir sonido al mover a la Papelera</string>
+    <string name="settings_trash_sound_subtitle">Reproducir el sonido del sistema al eliminar archivos a la Papelera</string>
 </resources>

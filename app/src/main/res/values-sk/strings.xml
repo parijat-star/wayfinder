@@ -1194,4 +1194,10 @@
     <string name="local_network_settings_hint">Prístup k miestnej sieti je v nastaveniach Androidu vypnutý. Otvorte nastavenia aplikácie a povoľte Zariadenia v blízkosti alebo Miestnu sieť.</string>
     <string name="action_allow_local_network">Povoliť prístup</string>
     <string name="action_open_app_settings">Otvoriť nastavenia aplikácie</string>
+    <string name="trash_banner_notice">Položky v Koši staršie ako 30 dní budú automaticky vymazané</string>
+    <string name="trash_banner_empty_action">Vyprázdniť Kôš</string>
+    <string name="dialog_empty_trash_title">Vyprázdniť Kôš?</string>
+    <string name="dialog_empty_trash_message">Všetky položky v Koši sa natrvalo vymažú a nebude možné ich obnoviť.</string>
+    <string name="settings_trash_sound_title">Prehrať zvuk pri presune do Koša</string>
+    <string name="settings_trash_sound_subtitle">Prehrať systémový zvuk pri vymazávaní súborov do Koša</string>
 </resources>

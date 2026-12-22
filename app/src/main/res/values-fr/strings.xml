@@ -1194,4 +1194,10 @@
     <string name="local_network_settings_hint">L’accès au réseau local est désactivé dans les paramètres Android. Ouvrez les paramètres de l’application et autorisez Appareils à proximité ou Réseau local pour vous connecter.</string>
     <string name="action_allow_local_network">Autoriser l’accès</string>
     <string name="action_open_app_settings">Ouvrir les paramètres</string>
+    <string name="trash_banner_notice">Les éléments dans la corbeille depuis plus de 30 jours seront supprimés automatiquement</string>
+    <string name="trash_banner_empty_action">Vider la corbeille</string>
+    <string name="dialog_empty_trash_title">Vider la corbeille ?</string>
+    <string name="dialog_empty_trash_message">Tous les éléments de la corbeille seront supprimés définitivement et ne pourront pas être récupérés.</string>
+    <string name="settings_trash_sound_title">Son lors de la mise à la corbeille</string>
+    <string name="settings_trash_sound_subtitle">Jouer le son système lors de la suppression vers la corbeille</string>
 </resources>

@@ -799,6 +799,13 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
             checked = s.showHidden,
             onCheckedChange = { if (s.showHidden != it) vm.toggleHidden() },
         )
+        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+        SettingsToggleRow(
+            title = stringResource(R.string.settings_trash_sound_title),
+            subtitle = stringResource(R.string.settings_trash_sound_subtitle),
+            checked = s.trashSound,
+            onCheckedChange = { vm.setTrashSound(it) },
+        )
     }
 
     val gridSizeA11y = stringResource(R.string.settings_grid_size_a11y)

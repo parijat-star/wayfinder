@@ -1194,4 +1194,10 @@
     <string name="local_network_settings_hint">Toegang tot het lokale netwerk is uitgeschakeld in de Android-instellingen. Open de app-instellingen en sta Apparaten in de buurt of Lokaal netwerk toe om te verbinden.</string>
     <string name="action_allow_local_network">Toegang toestaan</string>
     <string name="action_open_app_settings">App-instellingen openen</string>
+    <string name="trash_banner_notice">Items die langer dan 30 dagen in de prullenbak staan, worden automatisch verwijderd</string>
+    <string name="trash_banner_empty_action">Prullenbak legen</string>
+    <string name="dialog_empty_trash_title">Prullenbak legen?</string>
+    <string name="dialog_empty_trash_message">Alle items in de prullenbak worden definitief verwijderd en kunnen niet worden hersteld.</string>
+    <string name="settings_trash_sound_title">Geluid afspelen bij verplaatsen naar prullenbak</string>
+    <string name="settings_trash_sound_subtitle">Het systeemgeluid afspelen wanneer bestanden naar de prullenbak gaan</string>
 </resources>

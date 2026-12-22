@@ -207,6 +207,11 @@ class Settings(context: Context) {
         get() = p.getBoolean("showSafMountTip", true)
         set(v) = p.edit().putBoolean("showSafMountTip", v).apply()
 
+    /** Whether to play the system Trash sound effect when moving items to Trash. */
+    var trashSound: Boolean
+        get() = p.getBoolean("trashSound", true)
+        set(v) = p.edit().putBoolean("trashSound", v).apply()
+
     /** Last observed Cross-Device `QuickAccessDocumentsProvider` `COLUMN_ROOT_ID` (`<deviceId>`) for `EXTRA_INITIAL_URI`. */
     var lastQuickAccessRootId: String?
         get() = p.getString("lastQuickAccessRootId", null)?.takeIf { it.isNotBlank() }

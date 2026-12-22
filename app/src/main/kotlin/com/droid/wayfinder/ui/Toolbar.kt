@@ -427,7 +427,7 @@ private fun sanitizeLocalResolvedAddress(raw: String): String? {
         val (archive, inner) = zipParts
         val archSegs = archive.split('/').filter { it.isNotEmpty() }
         if (archSegs.isEmpty() || archSegs.size > FsPath.MAX_DEPTH ||
-            archSegs.any { !FsPath.isSafeName(it) || it == ".Wayfinder-Trash" }
+            archSegs.any { !FsPath.isSafeName(it) || com.droid.wayfinder.data.TrashManager.isTrashDirName(it) }
         ) {
             return null
         }
@@ -437,7 +437,7 @@ private fun sanitizeLocalResolvedAddress(raw: String): String? {
         if (inner.isEmpty()) return "$cleanArchive!"
         val innerSegs = inner.split('/').filter { it.isNotEmpty() }
         if (innerSegs.size > FsPath.MAX_DEPTH ||
-            innerSegs.any { !FsPath.isSafeName(it) || it == ".Wayfinder-Trash" }
+            innerSegs.any { !FsPath.isSafeName(it) || com.droid.wayfinder.data.TrashManager.isTrashDirName(it) }
         ) {
             return null
         }
@@ -445,7 +445,7 @@ private fun sanitizeLocalResolvedAddress(raw: String): String? {
     }
     val segs = slashNormalized.split('/').filter { it.isNotEmpty() }
     if (segs.isEmpty() || segs.size > FsPath.MAX_DEPTH ||
-        segs.any { !FsPath.isSafeName(it) || it == ".Wayfinder-Trash" }
+        segs.any { !FsPath.isSafeName(it) || com.droid.wayfinder.data.TrashManager.isTrashDirName(it) }
     ) {
         return null
     }
@@ -474,7 +474,7 @@ internal fun resolveAddress(
             if (rawSub.isEmpty()) return sanitizeLocalResolvedAddress(primaryRoot)
             val subSegs = rawSub.split('/').filter { it.isNotEmpty() }
             return if (subSegs.isNotEmpty() && subSegs.size <= FsPath.MAX_DEPTH &&
-                subSegs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+                subSegs.all { FsPath.isSafeName(it) && !it.contains('\\') && !com.droid.wayfinder.data.TrashManager.isTrashDirName(it) }
             ) {
                 sanitizeLocalResolvedAddress("$primaryRoot/${subSegs.joinToString("/")}")
             } else null
@@ -489,7 +489,7 @@ internal fun resolveAddress(
             if (sub.isEmpty()) return FsPath.PHONE_ROOT
             val segs = sub.split('/').filter { it.isNotEmpty() }
             return if (segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH &&
-                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && !com.droid.wayfinder.data.TrashManager.isTrashDirName(it) }
             ) {
                 "${FsPath.PHONE_ROOT}${segs.joinToString("/")}"
             } else null
@@ -498,7 +498,7 @@ internal fun resolveAddress(
             val rest = t.removePrefix("onedrive://").trim('/')
             val segs = rest.split('/').filter { it.isNotEmpty() }
             return if (segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH &&
-                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && !com.droid.wayfinder.data.TrashManager.isTrashDirName(it) }
             ) {
                 "onedrive://${segs.joinToString("/")}"
             } else null
@@ -507,7 +507,7 @@ internal fun resolveAddress(
             val rest = t.removePrefix("dropbox://").trim('/')
             val segs = rest.split('/').filter { it.isNotEmpty() }
             return if (segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH &&
-                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && !com.droid.wayfinder.data.TrashManager.isTrashDirName(it) }
             ) {
                 "dropbox://${segs.joinToString("/")}"
             } else null
@@ -516,7 +516,7 @@ internal fun resolveAddress(
             val rest = t.removePrefix("doc://").trimEnd('/')
             if (rest.isEmpty() || rest.contains('\\')) return null
             val rawSegs = rest.split('/')
-            return if (rawSegs.size <= FsPath.MAX_DEPTH && rawSegs.none { it == "." || it == ".." || it == ".Wayfinder-Trash" }) {
+            return if (rawSegs.size <= FsPath.MAX_DEPTH && rawSegs.none { it == "." || it == ".." || com.droid.wayfinder.data.TrashManager.isTrashDirName(it) }) {
                 "doc://$rest"
             } else null
         }
@@ -526,7 +526,7 @@ internal fun resolveAddress(
         val subSegs = if (rawSub.isEmpty()) emptyList() else rawSub.split('/').filter { it.isNotEmpty() }
         if (rawSub.isNotEmpty() && (
                 subSegs.isEmpty() || subSegs.size > FsPath.MAX_DEPTH ||
-                    subSegs.any { !FsPath.isSafeName(it) || it.contains('\\') || it == ".Wayfinder-Trash" }
+                    subSegs.any { !FsPath.isSafeName(it) || it.contains('\\') || com.droid.wayfinder.data.TrashManager.isTrashDirName(it) }
                 )
         ) {
             return null
@@ -559,7 +559,7 @@ internal fun resolveAddress(
             val subSegs = if (rawSub.isEmpty()) emptyList() else rawSub.split('/').filter { it.isNotEmpty() }
             if (rawSub.isNotEmpty() && (
                     subSegs.isEmpty() || subSegs.size > FsPath.MAX_DEPTH ||
-                        subSegs.any { !FsPath.isSafeName(it) || it.contains('\\') || it == ".Wayfinder-Trash" }
+                        subSegs.any { !FsPath.isSafeName(it) || it.contains('\\') || com.droid.wayfinder.data.TrashManager.isTrashDirName(it) }
                     )
             ) {
                 return null
@@ -580,7 +580,7 @@ internal fun resolveAddress(
             val firstSeg = segs.firstOrNull().orEmpty()
             val looksLikeAuthority = firstSeg.any { it == '@' || it == ':' || it == '[' || it == ']' }
             if (!looksLikeAuthority && segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH &&
-                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+                segs.all { FsPath.isSafeName(it) && !it.contains('\\') && !com.droid.wayfinder.data.TrashManager.isTrashDirName(it) }
             ) {
                 return sanitizeLocalResolvedAddress("$primaryRoot/${segs.joinToString("/")}")
             }

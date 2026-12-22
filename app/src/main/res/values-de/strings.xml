@@ -1194,4 +1194,10 @@
     <string name="local_network_settings_hint">Der Zugriff auf das lokale Netzwerk ist in den Android-Einstellungen deaktiviert. Öffnen Sie die App-Einstellungen und erlauben Sie Geräte in der Nähe bzw. Lokales Netzwerk.</string>
     <string name="action_allow_local_network">Zugriff erlauben</string>
     <string name="action_open_app_settings">App-Einstellungen öffnen</string>
+    <string name="trash_banner_notice">Elemente, die länger als 30 Tage im Papierkorb sind, werden automatisch gelöscht</string>
+    <string name="trash_banner_empty_action">Papierkorb leeren</string>
+    <string name="dialog_empty_trash_title">Papierkorb leeren?</string>
+    <string name="dialog_empty_trash_message">Alle Elemente im Papierkorb werden endgültig gelöscht und können nicht wiederhergestellt werden.</string>
+    <string name="settings_trash_sound_title">Ton beim Verschieben in den Papierkorb</string>
+    <string name="settings_trash_sound_subtitle">Systemton beim Löschen von Dateien in den Papierkorb abspielen</string>
 </resources>

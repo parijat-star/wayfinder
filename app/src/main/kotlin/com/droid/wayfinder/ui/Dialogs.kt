@@ -92,6 +92,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -142,6 +143,27 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
             text = { Text(if (d.paths.size == 1) stringResource(R.string.dialog_delete_single_message, FsPath.name(d.paths[0])) else icuStringResource(R.string.dialog_delete_many_plural, d.paths.size)) },
             confirmButton = { TextButton({ vm.confirmDelete(d.paths) }) { Text(stringResource(R.string.action_delete)) } },
             dismissButton = { TextButton(vm::dismissDialog) { Text(stringResource(R.string.action_cancel)) } },
+        )
+        Dialog.EmptyTrash -> AlertDialog(
+            onDismissRequest = vm::dismissDialog,
+            title = { Text(stringResource(R.string.dialog_empty_trash_title)) },
+            text = { Text(stringResource(R.string.dialog_empty_trash_message)) },
+            confirmButton = {
+                TextButton(
+                    onClick = vm::confirmEmptyTrash,
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                ) {
+                    Text(stringResource(R.string.action_empty_trash))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = vm::dismissDialog,
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                ) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            },
         )
         is Dialog.ConflictPrompt -> ConflictPromptDialog(d, vm)
         is Dialog.Properties -> PropertiesDialog(d, s, vm::dismissDialog) { text, what -> vm.copyValue(text, what) }

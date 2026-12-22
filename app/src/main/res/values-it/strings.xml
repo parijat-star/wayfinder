@@ -1194,4 +1194,10 @@
     <string name="local_network_settings_hint">L’accesso alla rete locale è disattivato nelle Impostazioni Android. Apri le impostazioni dell’app e consenti Dispositivi nelle vicinanze o Rete locale per connetterti.</string>
     <string name="action_allow_local_network">Consenti accesso</string>
     <string name="action_open_app_settings">Apri impostazioni app</string>
+    <string name="trash_banner_notice">Gli elementi nel Cestino da più di 30 giorni verranno eliminati automaticamente</string>
+    <string name="trash_banner_empty_action">Svuota Cestino</string>
+    <string name="dialog_empty_trash_title">Svuotare il Cestino?</string>
+    <string name="dialog_empty_trash_message">Tutti gli elementi nel Cestino verranno eliminati definitivamente e non potranno essere recuperati.</string>
+    <string name="settings_trash_sound_title">Riproduci suono quando sposti nel Cestino</string>
+    <string name="settings_trash_sound_subtitle">Riproduci l’effetto sonoro di sistema quando sposti i file nel Cestino</string>
 </resources>

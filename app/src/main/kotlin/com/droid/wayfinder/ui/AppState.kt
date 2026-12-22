@@ -57,6 +57,7 @@ sealed interface Dialog {
     data class Rename(val path: String, val name: String) : Dialog
     data class NewItem(val folder: Boolean) : Dialog
     data class Delete(val paths: List<String>) : Dialog
+    data object EmptyTrash : Dialog
     /**
      * [posix]/[space] are filled for local items; [checksums] (SHA-256 + CRC32) for a single regular file,
      * with [hashProgress] shown while they are being computed; [mediaInfo] for a single audio/video file;
@@ -277,6 +278,8 @@ data class AppState(
     val sidebarVisibility: com.droid.wayfinder.data.SidebarVisibility = com.droid.wayfinder.data.SidebarVisibility(),
     /** Whether the pre-flight SAF folder-picker helper tip is enabled. */
     val showSafMountTip: Boolean = true,
+    /** Whether to play the system Trash sound effect when moving items to Trash. */
+    val trashSound: Boolean = true,
     /** Non-null while a tab is detached during a tear/merge drag gesture (hidden from strip until drop/cancel). */
     val detachedTabId: Long? = null,
     /** Bounded directory index backing omnibox-style autocomplete in the toolbar address bar. */

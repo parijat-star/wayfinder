@@ -23,6 +23,7 @@ import com.droid.wayfinder.data.ServerStore
 import com.droid.wayfinder.data.Settings
 import com.droid.wayfinder.data.ShortcutIconKind
 import com.droid.wayfinder.data.StandardFolderLabels
+import com.droid.wayfinder.data.TrashManager
 import java.io.File
 import java.util.Collections
 
@@ -275,6 +276,7 @@ object AppShortcutSync {
         val canonicalRoot = runCatching { File(matchedRoot).canonicalPath }.getOrNull() ?: return false
         if (!FsPath.isWithin(canonicalRoot, canonicalTarget)) return false
         if (MainActivity.isPrivateAppPath(context, canonicalTarget)) return false
+        if (canonicalTarget.split('/').any { TrashManager.isTrashDirName(it) }) return false
         if (trashRoot != null) {
             val canonicalTrash = runCatching { File(trashRoot).canonicalPath }.getOrDefault(trashRoot)
             if (FsPath.isWithin(canonicalTrash, canonicalTarget)) return false
@@ -330,7 +332,7 @@ object AppShortcutSync {
         val presentedMac = runCatching { intent.getStringExtra(AppShortcuts.EXTRA_SHORTCUT_MAC) }.getOrNull()
         val secretKey = IntentGuard.token(context)
         val pinned = pinnedOverride ?: Settings(context).pins ?: defaultStandardPinPaths(primaryStorageRoot)
-        val trashRoot = File(primaryStorageRoot, ".Wayfinder-Trash").path
+        val trashRoot = File(primaryStorageRoot, TrashManager.TRASH_DIR_NAME).path
         val allowedRoots = allowedRootsOverride ?: allowedLocalStorageRoots(context, primaryStorageRoot)
         return AppShortcuts.resolveTargetPath(
             secretKey = secretKey,

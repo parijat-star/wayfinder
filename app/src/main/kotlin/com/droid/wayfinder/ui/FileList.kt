@@ -76,9 +76,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.SearchOff
@@ -262,6 +264,11 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
                 LocalNetworkDiscoveryBanner(vm, s, tab.id)
             }
         }
+        if (tab.path == FsPath.TRASH_ROOT && tab.searchResults == null) {
+            Box(Modifier.trackContentAuxFocus("trash_banner")) {
+                TrashNoticeBanner(vm, hasItems = visible.isNotEmpty())
+            }
+        }
         BoxWithConstraints(
             Modifier.weight(1f).fillMaxWidth().then(
                 if (emptyPaneFocusable) {
@@ -284,6 +291,86 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
                     Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
                 visible.isEmpty() -> EmptyView(vm, s, tab)
                 else -> EntryList(vm, s, tab, visible, active)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TrashNoticeBanner(
+    vm: BrowserViewModel,
+    hasItems: Boolean,
+) {
+    val cs = MaterialTheme.colorScheme
+    val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp))
+    val noticeText = stringResource(R.string.trash_banner_notice)
+    val actionLabel = stringResource(R.string.trash_banner_empty_action)
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = cs.surfaceContainerHigh,
+        tonalElevation = 1.dp,
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val compact = maxWidth < 520.dp
+            val emptyButton: @Composable () -> Unit = {
+                OutlinedButton(
+                    onClick = { vm.requestEmptyTrash() },
+                    enabled = hasItems,
+                    modifier = btnMod,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                ) {
+                    Icon(Icons.Outlined.DeleteForever, null, Modifier.size(16.dp))
+                    Text(
+                        text = actionLabel,
+                        modifier = Modifier.padding(start = 6.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            if (compact) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Outlined.Info, null, Modifier.size(20.dp), tint = cs.onSurfaceVariant)
+                        Text(
+                            text = noticeText,
+                            modifier = Modifier.padding(start = 10.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        emptyButton()
+                    }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Outlined.Info, null, Modifier.size(20.dp), tint = cs.onSurfaceVariant)
+                        Text(
+                            text = noticeText,
+                            modifier = Modifier.padding(start = 10.dp),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant,
+                        )
+                    }
+                    emptyButton()
+                }
             }
         }
     }

@@ -173,13 +173,20 @@ class FileSystemSecurityTest {
         val t = trash()
         val f = File(work, "f.txt").apply { writeText("x") }
         val trashed = t.moveToTrash(listOf(f.path)).single()
-        val origin = File(File(trashed.trashed).parentFile, ".origin")
+        assertEquals(f.path, t.originalOf(trashed.trashed))
+
+        // Legacy `<slot>/.origin` tampering is strictly rejected.
+        val legacySlot = File(File(sandbox, ".Trash"), "1700000000_0").apply { mkdirs() }
+        val legacyItem = File(legacySlot, "legacy.txt").apply { writeText("x") }
+        val origin = File(legacySlot, ".origin")
         for (bad in listOf(
             "relative/path",
             "/a/../../etc/x",
             "/x\u0000y",
             "/a\n/b",
             "${File(sandbox, ".Trash").path}/x",
+            "${sandbox.path}/.trash-storage/x",
+            "${sandbox.path}/.Wayfinder-Trash/x",
             "/a.zip!/x",
             "",
             "/data/data/com.droid.wayfinder/shared_prefs/settings.xml",
@@ -188,17 +195,29 @@ class FileSystemSecurityTest {
             "/outside/sandbox/file.txt",
         )) {
             origin.writeText(bad)
-            assertNull("accepted '$bad'", t.originalOf(trashed.trashed))
-            try { t.restore(trashed.trashed); fail("restored to '$bad'") } catch (_: IOException) {}
+            assertNull("accepted '$bad'", t.originalOf(legacyItem.path))
+            try { t.restore(legacyItem.path); fail("restored to '$bad'") } catch (_: IOException) {}
         }
+
+        // Symlink intermediate folder inside `.Trash` is never traversed for origin/restore/delete.
+        val symInTrash = File(File(sandbox, ".Trash"), "sym_escape")
+        link(symInTrash, victim)
+        val spoofedPath = File(symInTrash, ".trashed-1900000000-precious.txt").path
+        assertNull(t.originalOf(spoofedPath))
+        try { t.restore(spoofedPath); fail("restored through symlink in Trash") } catch (_: IOException) {}
+        try { t.deletePermanently(spoofedPath); fail("deleted through symlink in Trash") } catch (_: IOException) {}
+        assertVictimIntact()
+
         assertEquals(null, TrashManager.validOrigin("/storage/../data/data/x", "/t"))
-        assertEquals(null, TrashManager.validOrigin("/data/data/com.droid.wayfinder/shared_prefs/smb.xml", "/storage/emulated/0/.Wayfinder-Trash"))
-        assertEquals(null, TrashManager.validOrigin("/data/user/0/com.droid.wayfinder/cache/x", "/storage/emulated/0/.Wayfinder-Trash"))
+        assertEquals(null, TrashManager.validOrigin("/data/data/com.droid.wayfinder/shared_prefs/smb.xml", "/storage/emulated/0/.trash-storage"))
+        assertEquals(null, TrashManager.validOrigin("/data/user/0/com.droid.wayfinder/cache/x", "/storage/emulated/0/.trash-storage"))
+        assertEquals(null, TrashManager.validOrigin("/storage/emulated/0/.trash-storage/x", "/storage/emulated/0/.trash-storage"))
+        assertEquals(null, TrashManager.validOrigin("/storage/emulated/0/.Wayfinder-Trash/x", "/storage/emulated/0/.trash-storage"))
         assertEquals(
             null,
             TrashManager.validOrigin(
                 "/storage/emulated/10/other.txt",
-                "/storage/emulated/0/.Wayfinder-Trash",
+                "/storage/emulated/0/.trash-storage",
                 allowedRoots = listOf("/storage/emulated/0"),
             ),
         )
@@ -210,11 +229,10 @@ class FileSystemSecurityTest {
         val t = trash()
         val f = File(work, "f.txt").apply { writeText("x") }
         val trashed = t.moveToTrash(listOf(f.path)).single()
-        val slotDir = File(trashed.trashed).parentFile!!
 
         // Replace trashed file with a symlink pointing to victim/precious.txt.
         File(trashed.trashed).delete()
-        link(File(slotDir, "f.txt"), File(victim, "precious.txt"))
+        link(File(trashed.trashed), File(victim, "precious.txt"))
         try {
             t.restore(trashed.trashed)
             fail("restored a symlink item from Trash")
@@ -222,13 +240,13 @@ class FileSystemSecurityTest {
         assertVictimIntact()
 
         // Replace destination parent with a symlink pointing outside work.
-        File(trashed.trashed).delete()
-        File(trashed.trashed).writeText("payload")
-        val escapeParent = File(work, "symlink_parent")
-        link(escapeParent, victim)
-        File(slotDir, ".origin").writeText(File(escapeParent, "precious.txt").path)
+        val realSubParent = File(work, "symlink_parent").apply { mkdirs() }
+        val f2 = File(realSubParent, "precious.txt").apply { writeText("payload") }
+        val trashed2 = t.moveToTrash(listOf(f2.path)).single()
+        realSubParent.deleteRecursively()
+        link(realSubParent, victim)
         try {
-            t.restore(trashed.trashed)
+            t.restore(trashed2.trashed)
             fail("restored through a symlink parent")
         } catch (_: IOException) {}
         assertVictimIntact()
