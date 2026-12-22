@@ -140,7 +140,7 @@
     </li>
     <li>
       <strong>Optional Booklight On-Device Search Index (Android <code>AppSearchManager</code>):</strong>
-      Disabled by default. Only when you explicitly enable <em>Booklight search</em> in Settings &rarr; Integrations, Wayfinder publishes privacy-scrubbed file and folder metadata to Android's local on-device AppSearch service restricted exclusively to the verified signing certificate of Booklight (<code>com.meridian11.books.booklight</code>). Disabling the setting immediately wipes the index and private target ledger (<code>booklight_appsearch.xml</code>).
+      Disabled by default. Only when you explicitly enable <em>Booklight search</em> in Settings &rarr; Integrations, Wayfinder publishes privacy-scrubbed file and folder metadata (excluding <code>.nomedia</code> trees, hidden paths, Trash, and build/system clutter) to Android's local on-device AppSearch service restricted exclusively to the pinned Google Play signing certificate of Booklight (<code>com.meridian11.books.booklight</code>). Disabling the setting immediately wipes the index and private target ledger (<code>booklight_appsearch.xml</code>).
     </li>
   </ul>
 

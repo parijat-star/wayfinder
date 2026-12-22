@@ -185,4 +185,87 @@ class BooklightAppSearchTest {
         assertEquals("invoice 2026 pdf", clean)
         assertNull(BooklightAppSearch.sanitizeQuery("   \u0000\u202E  "))
     }
+
+    @Test
+    fun allowedBooklightCertHexesEnforcesStrictReleaseAllowlistAndDebugDevKeys() {
+        val selfDevCert = "aa".repeat(32)
+        val releaseAllowed = BooklightAppSearch.allowedBooklightCertHexes(
+            isDebugBuild = false,
+            selfDebugCertHexes = listOf(selfDevCert),
+        )
+        assertEquals(setOf(BooklightAppSearch.BOOKLIGHT_PLAY_RELEASE_CERT_SHA256), releaseAllowed)
+
+        val debugAllowed = BooklightAppSearch.allowedBooklightCertHexes(
+            isDebugBuild = true,
+            selfDebugCertHexes = listOf(selfDevCert.uppercase(), "not-valid-hex", "1234"),
+        )
+        assertTrue(BooklightAppSearch.BOOKLIGHT_PLAY_RELEASE_CERT_SHA256 in debugAllowed)
+        assertTrue(debugAllowed.containsAll(BooklightAppSearch.BOOKLIGHT_DEBUG_CERT_SHA256S))
+        assertTrue(selfDevCert in debugAllowed)
+        assertFalse("not-valid-hex" in debugAllowed)
+
+        for (hex in debugAllowed) {
+            val bytes = BooklightAppSearch.hexToSha256Bytes(hex)
+            assertNotNull("Expected valid 32-byte digest for $hex", bytes)
+            assertEquals(32, bytes!!.size)
+        }
+        assertNull(BooklightAppSearch.hexToSha256Bytes("zz".repeat(32)))
+        assertNull(BooklightAppSearch.hexToSha256Bytes("ab"))
+    }
+
+    @Test
+    fun planDocumentsExcludesRootAndroidBuildDirsDeepAutoIndexedDirsJunkFilesAndExcludedSubtrees() {
+        val dirIndex = DirectoryIndex.EMPTY.withEntries(
+            listOf(
+                IndexedDirectory("$primaryRoot/Documents", "Documents", depth = 1, source = DirectorySource.STANDARD),
+                IndexedDirectory("$primaryRoot/Android", "Android", depth = 1, source = DirectorySource.INDEXED),
+                IndexedDirectory("$primaryRoot/Android/media/com.whatsapp", "com.whatsapp", depth = 3, source = DirectorySource.INDEXED),
+                IndexedDirectory("$primaryRoot/Projects/app/build/intermediates", "intermediates", depth = 4, source = DirectorySource.INDEXED),
+                IndexedDirectory("$primaryRoot/Projects/web/node_modules/react", "react", depth = 4, source = DirectorySource.INDEXED),
+                IndexedDirectory("$primaryRoot/Unpacked/a/b/c/deep_noise", "deep_noise", depth = 5, source = DirectorySource.INDEXED),
+                IndexedDirectory("$primaryRoot/Unpacked/a/b/c/visited_deep", "visited_deep", depth = 5, source = DirectorySource.VISITED),
+                IndexedDirectory("$primaryRoot/Pictures/NoMediaPack", "NoMediaPack", depth = 2, source = DirectorySource.INDEXED),
+            ),
+        )
+        val candidateFiles = listOf(
+            FileEntry("$primaryRoot/Documents/CleanReport.pdf", "CleanReport.pdf", isDir = false, size = 10_000L, modified = 1_700_000_500_000L),
+            FileEntry("$primaryRoot/Android/media/com.whatsapp/sticker.webp", "sticker.webp", isDir = false, size = 1_000L, modified = 1_700_000_500_000L),
+            FileEntry("$primaryRoot/Projects/app/build/outputs/classes.dex", "classes.dex", isDir = false, size = 1_000L, modified = 1_700_000_500_000L),
+            FileEntry("$primaryRoot/Projects/web/node_modules/pkg/index.js", "index.js", isDir = false, size = 500L, modified = 1_700_000_500_000L),
+            FileEntry("$primaryRoot/Documents/Foo.class", "Foo.class", isDir = false, size = 500L, modified = 1_700_000_500_000L),
+            FileEntry("$primaryRoot/Documents/partial.crdownload", "partial.crdownload", isDir = false, size = 500L, modified = 1_700_000_500_000L),
+            FileEntry("$primaryRoot/Documents/scratch.tmp", "scratch.tmp", isDir = false, size = 500L, modified = 1_700_000_500_000L),
+            FileEntry("$primaryRoot/Documents/notes.txt~", "notes.txt~", isDir = false, size = 500L, modified = 1_700_000_500_000L),
+            FileEntry("$primaryRoot/Documents/Thumbs.db", "Thumbs.db", isDir = false, size = 500L, modified = 1_700_000_500_000L),
+            FileEntry("$primaryRoot/Documents/.DS_Store", ".DS_Store", isDir = false, size = 500L, modified = 1_700_000_500_000L),
+            FileEntry("$primaryRoot/Documents/.nomedia", ".nomedia", isDir = false, size = 0L, modified = 1_700_000_500_000L),
+            FileEntry("$primaryRoot/Documents/.trashed-1700000-old.pdf", ".trashed-1700000-old.pdf", isDir = false, size = 500L, modified = 1_700_000_500_000L),
+            FileEntry("$primaryRoot/Pictures/NoMediaPack/hidden_asset.png", "hidden_asset.png", isDir = false, size = 500L, modified = 1_700_000_500_000L),
+        )
+
+        val docs = BooklightAppSearch.planDocuments(
+            primaryStorageRoot = primaryRoot,
+            rootLabels = mapOf(primaryRoot to "Internal storage"),
+            directoryIndex = dirIndex,
+            knownFiles = candidateFiles,
+            includeHidden = true,
+            trashRoot = trashRoot,
+            secretKey = secretKey,
+            isPathExcluded = { path -> FsPath.isWithin("$primaryRoot/Pictures/NoMediaPack", path) },
+        )
+
+        val names = docs.map { it.name }.toSet()
+        assertTrue("CleanReport.pdf" in names)
+        assertTrue("Documents" in names)
+        assertTrue("visited_deep" in names)
+
+        for (clutter in listOf(
+            "Android", "com.whatsapp", "sticker.webp", "intermediates", "classes.dex",
+            "react", "index.js", "deep_noise", "Foo.class", "partial.crdownload",
+            "scratch.tmp", "notes.txt~", "Thumbs.db", ".DS_Store", ".nomedia",
+            ".trashed-1700000-old.pdf", "NoMediaPack", "hidden_asset.png",
+        )) {
+            assertFalse("Expected clutter item '$clutter' to be excluded, got $names", clutter in names)
+        }
+    }
 }

@@ -23,6 +23,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.BooklightAppSearchSync
+import com.droid.wayfinder.BooklightCertStatus
 import com.droid.wayfinder.InMemoryBooklightSearchStore
 import com.droid.wayfinder.IntentGuard
 import com.droid.wayfinder.MainActivity
@@ -84,6 +85,8 @@ class BooklightAppSearchIntegrationTest {
         BooklightAppSearchSync.clearLedger(app)
         fakeStore = InMemoryBooklightSearchStore()
         BooklightAppSearchSync.storeFactoryOverride = { fakeStore }
+        BooklightAppSearchSync.debugBuildOverride = null
+        BooklightAppSearchSync.packageCertDigestsOverride = null
         SharedUi.init(app)
         SharedUi.setBooklightSearchEnabled(false)
     }
@@ -94,6 +97,8 @@ class BooklightAppSearchIntegrationTest {
         h = null
         FileRepository.schemeTestOverrides.clear()
         BooklightAppSearchSync.storeFactoryOverride = null
+        BooklightAppSearchSync.debugBuildOverride = null
+        BooklightAppSearchSync.packageCertDigestsOverride = null
         MainActivity.hasAccessOverride = null
         val app = ApplicationProvider.getApplicationContext<Context>()
         app.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
@@ -121,11 +126,13 @@ class BooklightAppSearchIntegrationTest {
     }
 
     @Test
-    fun enablingBooklightSearchPairsCertificateIndexesFilesAndRoutesTapIntents() {
+    fun enablingBooklightSearchTrustsOfficialPlayCertIndexesFilesAndRoutesTapIntents() {
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
-        val rawCert = "booklight-test-signing-cert-v1".toByteArray()
-        val expectedSha256 = MessageDigest.getInstance("SHA-256").digest(rawCert)
-        installFakeBooklightPackage(app, rawCert)
+        val playCertBytes = BooklightAppSearch.hexToSha256Bytes(BooklightAppSearch.BOOKLIGHT_PLAY_RELEASE_CERT_SHA256)!!
+        BooklightAppSearchSync.debugBuildOverride = false
+        BooklightAppSearchSync.packageCertDigestsOverride = { _, pkg ->
+            if (pkg == BooklightAppSearch.BOOKLIGHT_PACKAGE) listOf(playCertBytes) else emptyList()
+        }
 
         val harness = VmHarness().also { h = it }
         harness.until(what = "initial directoryIndex scan") { !harness.s.directoryIndexing }
@@ -138,15 +145,16 @@ class BooklightAppSearchIntegrationTest {
         assertFalse(harness.s.booklightSearchEnabled)
         assertTrue(fakeStore.documents.isEmpty())
 
-        // Enable Booklight search -> pairs installed Booklight cert & indexes files/folders
+        // Enable Booklight search -> authorizes ONLY the hardcoded official Google Play cert & indexes files/folders
         harness.vm.setBooklightSearchEnabled(true)
         harness.settle()
 
         assertTrue(harness.s.booklightSearchEnabled)
         assertTrue(Settings(app).booklightSearchEnabled)
+        assertEquals(BooklightCertStatus.Trusted, harness.s.booklightCertStatus)
         assertTrue("Expected indexed documents in store", fakeStore.documents.isNotEmpty())
         assertEquals(1, fakeStore.allowedCerts.size)
-        assertTrue(fakeStore.allowedCerts.single().contentEquals(expectedSha256))
+        assertTrue(fakeStore.allowedCerts.single().contentEquals(playCertBytes))
 
         val taxDoc = fakeStore.documents.values.firstOrNull { it.name == "TaxReturn2026.pdf" }
         assertNotNull(
@@ -660,11 +668,169 @@ class BooklightAppSearchIntegrationTest {
         }
     }
 
+    @Test
+    fun releaseBuildOnlyTrustsPlayBooklightAndDebugBuildAlsoTrustsPersonalKeysWhileRejectingAttackers() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val playCertBytes = BooklightAppSearch.hexToSha256Bytes(BooklightAppSearch.BOOKLIGHT_PLAY_RELEASE_CERT_SHA256)!!
+
+        // 1. Real PackageManager attacker cert: rejected in BOTH release and debug builds
+        val attackerRaw = "attacker-fake-booklight-cert".toByteArray()
+        installFakePackageCert(app, BooklightAppSearch.BOOKLIGHT_PACKAGE, attackerRaw)
+
+        BooklightAppSearchSync.debugBuildOverride = false
+        val (relAttackerStatus, relAttackerCerts) = BooklightAppSearchSync.resolveAuthorizedBooklightCerts(app)
+        assertEquals(BooklightCertStatus.UntrustedSigner, relAttackerStatus)
+        assertTrue("Release build must revoke visibility for untrusted signer", relAttackerCerts.isEmpty())
+
+        BooklightAppSearchSync.debugBuildOverride = true
+        val (dbgAttackerStatus, dbgAttackerCerts) = BooklightAppSearchSync.resolveAuthorizedBooklightCerts(app)
+        assertEquals(BooklightCertStatus.UntrustedSigner, dbgAttackerStatus)
+        assertTrue("Debug build must also reject unknown attacker signer", dbgAttackerCerts.isEmpty())
+
+        // 2. Real PackageManager self-signed developer key (shared between Wayfinder-debug and Booklight-debug):
+        //    rejected in release build, trusted in debug build
+        val devSharedRaw = "shared-developer-debug-keystore-cert".toByteArray()
+        val devSharedSha = MessageDigest.getInstance("SHA-256").digest(devSharedRaw)
+        installFakePackageCert(app, app.packageName, devSharedRaw)
+        installFakePackageCert(app, BooklightAppSearch.BOOKLIGHT_PACKAGE, devSharedRaw)
+
+        BooklightAppSearchSync.debugBuildOverride = false
+        val (relSelfStatus, relSelfCerts) = BooklightAppSearchSync.resolveAuthorizedBooklightCerts(app)
+        assertEquals(BooklightCertStatus.UntrustedSigner, relSelfStatus)
+        assertTrue("Release build must never trust self/debug key", relSelfCerts.isEmpty())
+
+        BooklightAppSearchSync.debugBuildOverride = true
+        val (dbgSelfStatus, dbgSelfCerts) = BooklightAppSearchSync.resolveAuthorizedBooklightCerts(app)
+        assertEquals(BooklightCertStatus.Trusted, dbgSelfStatus)
+        assertTrue(dbgSelfCerts.any { it.contentEquals(devSharedSha) })
+        assertTrue(dbgSelfCerts.any { it.contentEquals(playCertBytes) })
+
+        // 3. Hardcoded personal debug certs: rejected in release build, trusted in debug build
+        for (personalHex in BooklightAppSearch.BOOKLIGHT_DEBUG_CERT_SHA256S) {
+            val personalBytes = BooklightAppSearch.hexToSha256Bytes(personalHex)!!
+            BooklightAppSearchSync.packageCertDigestsOverride = { _, pkg ->
+                if (pkg == BooklightAppSearch.BOOKLIGHT_PACKAGE) listOf(personalBytes) else emptyList()
+            }
+            BooklightAppSearchSync.debugBuildOverride = false
+            val (relPersonalStatus, relPersonalCerts) = BooklightAppSearchSync.resolveAuthorizedBooklightCerts(app)
+            assertEquals("Release build must reject debug cert $personalHex", BooklightCertStatus.UntrustedSigner, relPersonalStatus)
+            assertTrue(relPersonalCerts.isEmpty())
+
+            BooklightAppSearchSync.debugBuildOverride = true
+            val (dbgPersonalStatus, dbgPersonalCerts) = BooklightAppSearchSync.resolveAuthorizedBooklightCerts(app)
+            assertEquals("Debug build must trust personal debug cert $personalHex", BooklightCertStatus.Trusted, dbgPersonalStatus)
+            assertTrue(dbgPersonalCerts.any { it.contentEquals(personalBytes) })
+        }
+
+        // 4. Official Google Play release cert: trusted in BOTH release and debug builds
+        BooklightAppSearchSync.packageCertDigestsOverride = { _, pkg ->
+            if (pkg == BooklightAppSearch.BOOKLIGHT_PACKAGE) listOf(playCertBytes) else emptyList()
+        }
+        BooklightAppSearchSync.debugBuildOverride = false
+        val (relPlayStatus, relPlayCerts) = BooklightAppSearchSync.resolveAuthorizedBooklightCerts(app)
+        assertEquals(BooklightCertStatus.Trusted, relPlayStatus)
+        assertEquals(1, relPlayCerts.size)
+        assertTrue(relPlayCerts.single().contentEquals(playCertBytes))
+
+        BooklightAppSearchSync.debugBuildOverride = true
+        val (dbgPlayStatus, dbgPlayCerts) = BooklightAppSearchSync.resolveAuthorizedBooklightCerts(app)
+        assertEquals(BooklightCertStatus.Trusted, dbgPlayStatus)
+        assertTrue(dbgPlayCerts.any { it.contentEquals(playCertBytes) })
+
+        // 5. Not installed: status is NotInstalled, pre-authorizing ONLY the hardcoded allowed cert(s)
+        BooklightAppSearchSync.packageCertDigestsOverride = { _, _ -> emptyList() }
+        BooklightAppSearchSync.debugBuildOverride = false
+        val (relMissingStatus, relMissingCerts) = BooklightAppSearchSync.resolveAuthorizedBooklightCerts(app)
+        assertEquals(BooklightCertStatus.NotInstalled, relMissingStatus)
+        assertEquals(1, relMissingCerts.size)
+        assertTrue(relMissingCerts.single().contentEquals(playCertBytes))
+    }
+
+    @Test
+    fun booklightIndexExcludesNoMediaSubtreesPyvenvBuildDirsAndClutterEvenAfterBrowsingWithShowHidden() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val playCertBytes = BooklightAppSearch.hexToSha256Bytes(BooklightAppSearch.BOOKLIGHT_PLAY_RELEASE_CERT_SHA256)!!
+        BooklightAppSearchSync.debugBuildOverride = false
+        BooklightAppSearchSync.packageCertDigestsOverride = { _, pkg ->
+            if (pkg == BooklightAppSearch.BOOKLIGHT_PACKAGE) listOf(playCertBytes) else emptyList()
+        }
+
+        val harness = VmHarness().also { h = it }
+        harness.until(what = "initial directoryIndex scan") { !harness.s.directoryIndexing }
+
+        // Clean user files that MUST be indexed
+        harness.dir("Documents")
+        harness.file("Documents/QuarterlySummary.pdf", "quarterly-pdf-bytes")
+
+        // Clutter files in a clean folder that MUST be excluded
+        harness.file("Documents/partial.crdownload", "in-progress")
+        harness.file("Documents/scratch.tmp", "tmp-bytes")
+        harness.file("Documents/Thumbs.db", "thumb-cache")
+        harness.file("Documents/notes.txt~", "backup")
+
+        // .nomedia folder and deeply nested subfolder that MUST be excluded across all sources
+        harness.dir("Pictures/PrivateStickers/NestedPack")
+        harness.file("Pictures/PrivateStickers/.nomedia", "")
+        harness.file("Pictures/PrivateStickers/sticker01.webp", "webp-data")
+        harness.file("Pictures/PrivateStickers/NestedPack/sticker02.png", "png-data")
+
+        // Python virtualenv, Rust Cargo target/, Android/media, and build/node_modules clutter
+        harness.dir("Projects/MyVenv/bin")
+        harness.file("Projects/MyVenv/pyvenv.cfg", "home = /usr/bin")
+        harness.file("Projects/MyVenv/bin/activate.py", "print('venv')")
+
+        harness.dir("Projects/RustTool/target/debug")
+        harness.file("Projects/RustTool/Cargo.toml", "[package]\nname=\"demo\"")
+        harness.file("Projects/RustTool/target/debug/demo.bin", "elf")
+
+        harness.dir("Projects/WebApp/node_modules/leftpad")
+        harness.file("Projects/WebApp/node_modules/leftpad/index.js", "module.exports = {}")
+
+        harness.dir("Android/media/com.whatsapp/WhatsApp Images")
+        harness.file("Android/media/com.whatsapp/WhatsApp Images/IMG_001.jpg", "jpg")
+
+        // Turn on "Show hidden files" and actively browse into the .nomedia tree to test tab/visited leak paths
+        harness.vm.toggleHidden()
+        harness.vm.navigate(harness.pathOf("Pictures/PrivateStickers"))
+        harness.settle()
+        harness.vm.navigate(harness.pathOf("Pictures/PrivateStickers/NestedPack"))
+        harness.settle()
+
+        // Enable Booklight search and force a full rebuild
+        harness.vm.setBooklightSearchEnabled(true)
+        harness.settle()
+        harness.vm.rebuildBooklightIndex()
+        harness.settle()
+
+        val indexedNames = fakeStore.documents.values.map { it.name }.toSet()
+        val indexedPaths = fakeStore.documents.values.map { it.targetPath }.toSet()
+        assertTrue("Expected QuarterlySummary.pdf to be indexed, got $indexedNames", "QuarterlySummary.pdf" in indexedNames)
+
+        for (forbidden in listOf(
+            "PrivateStickers", "NestedPack", ".nomedia", "sticker01.webp", "sticker02.png",
+            "MyVenv", "pyvenv.cfg", "activate.py",
+            "target", "demo.bin",
+            "node_modules", "leftpad", "index.js",
+            "Android", "com.whatsapp", "IMG_001.jpg",
+            "partial.crdownload", "scratch.tmp", "Thumbs.db", "notes.txt~",
+        )) {
+            assertFalse("Expected clutter '$forbidden' to be excluded, got $indexedNames", forbidden in indexedNames)
+        }
+        assertTrue(
+            "No path inside PrivateStickers (.nomedia) may enter AppSearch: $indexedPaths",
+            indexedPaths.none { it.contains("PrivateStickers") },
+        )
+    }
+
     @Suppress("DEPRECATION")
-    private fun installFakeBooklightPackage(app: android.app.Application, rawCertBytes: ByteArray) {
+    private fun installFakePackageCert(
+        app: android.app.Application,
+        pkgName: String,
+        rawCertBytes: ByteArray,
+    ) {
         val sig = Signature(rawCertBytes)
         val pkgInfo = PackageInfo().apply {
-            packageName = BooklightAppSearch.BOOKLIGHT_PACKAGE
+            packageName = pkgName
             signatures = arrayOf(sig)
             signingInfo = Shadows.shadowOf(app.packageManager).let {
                 runCatching {
