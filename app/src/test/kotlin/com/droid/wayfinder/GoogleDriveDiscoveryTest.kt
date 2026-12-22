@@ -70,7 +70,10 @@ class GoogleDriveDiscoveryTest {
                 authority = GoogleDriveManager.DOCS_AUTHORITY
                 exported = true
                 grantUriPermissions = true
-                applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = docsPkg }
+                applicationInfo = android.content.pm.ApplicationInfo().apply {
+                    packageName = docsPkg
+                    flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM
+                }
             },
         )
         shadowPm.addIntentFilterForProvider(
@@ -188,7 +191,10 @@ class GoogleDriveDiscoveryTest {
                 authority = GoogleDriveManager.DOCS_AUTHORITY
                 exported = true
                 grantUriPermissions = true
-                applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = docsPkg }
+                applicationInfo = android.content.pm.ApplicationInfo().apply {
+                    packageName = docsPkg
+                    flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM
+                }
             },
         )
         shadowPm.addIntentFilterForProvider(

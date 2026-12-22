@@ -11,6 +11,7 @@ import android.os.UserManager
 import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.ui.RootVolume
 import java.io.File
+import java.util.Locale
 
 /**
  * Represents a managed Work Profile or cross-profile target discoverable via [CrossProfileApps].
@@ -45,12 +46,8 @@ object GooglebookEcosystem {
 
     fun isLinuxAuthority(authority: String?): Boolean {
         if (authority.isNullOrBlank()) return false
-        val lower = authority.substringAfter('@').lowercase()
-        return lower in LINUX_AUTHORITIES ||
-            lower.contains("crostini") ||
-            lower.contains("terminal.guestdocuments") ||
-            lower.contains("terminal.documents") ||
-            lower.contains("linuxfiles")
+        val lower = authority.substringAfter('@').lowercase(Locale.ROOT)
+        return lower in LINUX_AUTHORITIES
     }
 
     /**
@@ -94,7 +91,9 @@ object GooglebookEcosystem {
     fun findInstalledLinuxProviderAuthority(context: Context): String? {
         val pm = context.packageManager
         return LINUX_AUTHORITIES.firstOrNull { auth ->
-            runCatching { pm.resolveContentProvider(auth, 0) != null }.getOrDefault(false)
+            runCatching {
+                SystemDocumentsBridge.isSystemProviderInfo(pm.resolveContentProvider(auth, 0))
+            }.getOrDefault(false)
         }
     }
 
@@ -116,7 +115,9 @@ object GooglebookEcosystem {
         ),
     ): RootVolume? {
         for (r in discoveredRoots) {
-            if (isLinuxAuthority(r.authority) || r.title.equals("Linux files", ignoreCase = true)) {
+            if (isLinuxAuthority(r.authority) &&
+                !SystemDocumentsBridge.isNonSystemInstalledProvider(context, r.authority)
+            ) {
                 val docId = r.documentId.ifBlank { "root" }
                 return RootVolume(
                     path = "doc://${r.authority}/$docId",
@@ -128,7 +129,9 @@ object GooglebookEcosystem {
         }
         for (sm in safMounts) {
             val uriAuth = runCatching { android.net.Uri.parse(sm.uri).authority }.getOrNull()
-            if (isLinuxAuthority(uriAuth)) {
+            if (isLinuxAuthority(uriAuth) &&
+                !SystemDocumentsBridge.isNonSystemInstalledProvider(context, uriAuth)
+            ) {
                 return RootVolume(
                     path = sm.path,
                     label = sm.label.ifBlank { "Linux files" },

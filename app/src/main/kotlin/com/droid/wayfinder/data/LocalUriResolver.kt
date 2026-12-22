@@ -367,17 +367,24 @@ object LocalUriResolver {
         }
         var cur: File? = File(FsPath.normalize(rawPath))
         var steps = 0
-        while (cur != null && steps++ < 256) {
+        while (cur != null) {
             val p = cur.path
-            if (p.isEmpty() || p == "/" || p in normalizedStops) break
+            if (p.isEmpty() || p == "/" || p in normalizedStops) return false
+            if (++steps > FsPath.MAX_DEPTH) return true
             if (FileInfo.isSymlink(p)) return true
             cur = cur.parentFile
         }
         return false
     }
 
+    internal fun isOwnFileProvider(ctx: Context, uri: Uri?): Boolean {
+        if (uri == null || !uri.scheme.equals("content", ignoreCase = true)) return false
+        val authority = uri.authority?.substringAfterLast('@') ?: return false
+        return authority.equals("${ctx.packageName}.fileprovider", ignoreCase = true)
+    }
+
     internal fun isTrashPath(path: String): Boolean =
-        FsPath.normalize(path).split('/').any { it == ".Wayfinder-Trash" }
+        FsPath.normalize(path).split('/').any { it.equals(".Wayfinder-Trash", ignoreCase = true) }
 
     internal fun isExcludedFromExternalResolution(ctx: Context, canonicalPath: String, rawPath: String): Boolean {
         val appInfo = ctx.applicationInfo
@@ -406,11 +413,7 @@ object LocalUriResolver {
             }
         }
         for (p in listOf(FsPath.normalize(canonicalPath), FsPath.normalize(rawPath))) {
-            if (p.contains("/Android/data/") ||
-                p.endsWith("/Android/data") ||
-                p.contains("/Android/obb/") ||
-                p.endsWith("/Android/obb")
-            ) {
+            if (DirectoryIndex.hasRestrictedAndroidAppSegment(p)) {
                 return true
             }
         }

@@ -56,6 +56,11 @@ class PhoneFileSystem(
     fun resolveRealDirectory(): File? {
         if (rootOverride != null) return null
         val ctx = context ?: return null
+        if (GooglebookEcosystem.isPhysicalMediaMountDisallowed(ctx) ||
+            GooglebookEcosystem.isUsbFileTransferDisallowed(ctx)
+        ) {
+            return null
+        }
         // 1. Check StorageManager secondary storageVolumes for a phone volume
         runCatching {
             val sm = ctx.getSystemService(StorageManager::class.java)
@@ -84,12 +89,12 @@ class PhoneFileSystem(
     private fun discoverProviderRoot(): DiscoveredRoot? {
         if (rootOverride != null) return null
         val ctx = context ?: return null
+        val usbDisallowed = GooglebookEcosystem.isUsbFileTransferDisallowed(ctx)
         return runCatching {
             val roots = SystemDocumentsBridge.discoverRoots(ctx)
             roots.firstOrNull { r ->
-                r.authority == PhoneDetector.QUICK_ACCESS_AUTHORITY || r.authority == PhoneDetector.MTP_AUTHORITY
-            } ?: roots.firstOrNull { r ->
-                PhoneDetector.isPhoneAuthority(r.authority)
+                PhoneDetector.isPhoneAuthority(r.authority) &&
+                    (!usbDisallowed || !PhoneDetector.isMtpAuthority(r.authority))
             }
         }.getOrNull()
     }
@@ -100,23 +105,38 @@ class PhoneFileSystem(
         return "doc://${root.authority}/$fullDocId"
     }
 
-    private fun resolveSandboxDir(segs: List<String>): File {
-        val base = rootOverride ?: throw IOException(
-            "Phone storage is not connected. Connect your phone via Cross-Device Services (Phone Hub) or USB File Transfer (MTP).",
-        )
+    private fun resolveWithinBase(base: File, segs: List<String>): File {
+        if (FileInfo.isSymlink(base.path)) {
+            throw IOException("Refusing to traverse symbolic link in phone storage")
+        }
+        val canonBase = runCatching { base.canonicalPath }.getOrElse {
+            throw IOException("Phone storage root unavailable", it)
+        }
         var cur = base
         for (s in segs) {
             cur = File(cur, s)
+            if (FileInfo.isSymlink(cur.path)) {
+                throw IOException("Refusing to traverse symbolic link in phone storage: $s")
+            }
+            val canonCur = runCatching { cur.canonicalPath }.getOrElse {
+                throw IOException("Invalid phone storage path: $s", it)
+            }
+            if (!FsPath.isWithin(canonBase, canonCur)) {
+                throw IOException("Phone storage path escapes root: $s")
+            }
         }
         return cur
     }
 
+    private fun resolveSandboxDir(segs: List<String>): File {
+        val base = rootOverride ?: throw IOException(
+            "Phone storage is not connected. Connect your phone via Cross-Device Services (Phone Hub) or USB File Transfer (MTP).",
+        )
+        return resolveWithinBase(base, segs)
+    }
+
     private fun resolveTarget(segs: List<String>, realDir: File?): File {
-        if (realDir != null) {
-            var cur = realDir
-            for (s in segs) cur = File(cur, s)
-            return cur
-        }
+        if (realDir != null) return resolveWithinBase(realDir, segs)
         return resolveSandboxDir(segs)
     }
 
@@ -200,7 +220,7 @@ class PhoneFileSystem(
         val normPath = "${FsPath.PHONE_ROOT}${segs.joinToString("/")}"
         val realDir = resolveRealDirectory()
         if (realDir != null) {
-            val f = resolveTarget(segs, realDir)
+            val f = try { resolveTarget(segs, realDir) } catch (_: IOException) { return null }
             if (!f.exists() && !FileInfo.isSymlink(f.path)) return null
             return FileEntry(normPath, f.name, f.isDirectory, if (f.isDirectory) 0L else f.length(), f.lastModified(), isLink = FileInfo.isSymlink(f.path), subtitle = null)
         }
@@ -210,7 +230,7 @@ class PhoneFileSystem(
             val canonicalTop = standardFolders.first { it.equals(top, ignoreCase = true) }
             return FileEntry(normPath, canonicalTop, isDir = true, size = 0L, modified = 1744848000000L, subtitle = null)
         }
-        val hostFile = resolveSandboxDir(segs)
+        val hostFile = try { resolveSandboxDir(segs) } catch (_: IOException) { return null }
         if (!hostFile.exists() && !FileInfo.isSymlink(hostFile.path)) return null
         return FileEntry(normPath, hostFile.name, hostFile.isDirectory, if (hostFile.isDirectory) 0L else hostFile.length(), hostFile.lastModified(), isLink = FileInfo.isSymlink(hostFile.path), subtitle = null)
     }
@@ -292,7 +312,8 @@ class PhoneFileSystem(
             throw IOException("Cannot rename system phone folder")
         }
         val file = resolveTarget(segs, realDir)
-        val dst = File(file.parentFile, newName)
+        val dst = resolveTarget(segs.dropLast(1) + newName, realDir)
+        if (dst.exists() || FileInfo.isSymlink(dst.path)) throw IOException("\"$newName\" already exists")
         if (!file.renameTo(dst)) throw IOException("Couldn't rename ${file.name}")
         val parentSegs = segs.dropLast(1)
         return if (parentSegs.isEmpty()) "${FsPath.PHONE_ROOT}$newName" else "${FsPath.PHONE_ROOT}${parentSegs.joinToString("/")}/$newName"

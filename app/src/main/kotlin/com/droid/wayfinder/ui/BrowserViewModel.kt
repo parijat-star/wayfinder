@@ -5604,7 +5604,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     /** content:// URIs of other apps only (never file://, never our own FileProvider). */
     private fun isImportable(uri: Uri): Boolean =
-        uri.scheme.equals("content", ignoreCase = true) && uri.authority != null && uri.authority != app.packageName + ".fileprovider"
+        uri.scheme.equals("content", ignoreCase = true) && !uri.authority.isNullOrBlank() && !LocalUriResolver.isOwnFileProvider(app, uri)
 
     // ---------------------------------------------------------------- undo / redo
 
@@ -6887,6 +6887,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         // mounting via ACTION_OPEN_DOCUMENT_TREE targets MTP (or another tree-capable provider).
         val targetAuth = phone?.authority?.takeIf { it != PhoneDetector.QUICK_ACCESS_AUTHORITY }
             ?: PhoneDetector.MTP_AUTHORITY
+        if (PhoneDetector.isMtpAuthority(targetAuth) && GooglebookEcosystem.isUsbFileTransferDisallowed(app)) {
+            return
+        }
         // Only pass a valid 2-segment DocumentsContract.buildRootUri(authority, rootId) when a concrete
         // rootId is discoverable; passing 1-segment buildRootsUri causes DocumentsUI to fall back to its
         // last-accessed folder (e.g. Movies).
