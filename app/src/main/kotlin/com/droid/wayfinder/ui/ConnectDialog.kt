@@ -44,14 +44,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentType
+import androidx.compose.ui.semantics.isSensitiveData
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.ConnectConfig
 import com.droid.wayfinder.data.Protocol
@@ -118,7 +124,7 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
     val canGo = host.isNotBlank()
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn, usePlatformDefaultWidth = false),
         modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
         title = { Text(stringResource(R.string.connect_server_title)) },
         text = {
@@ -150,7 +156,7 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                         address, ::onAddress, Modifier.fillMaxWidth().focusRequester(fr), singleLine = true,
                         label = { Text(stringResource(R.string.connect_address_label)) },
                         placeholder = { Text("smb://nas/media  •  \\\\nas\\media  •  davs://cloud/dav  •  ftp://user@host:21/pub") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(host, { host = it.trim(); result = null }, Modifier.weight(1f), singleLine = true, label = { Text(stringResource(R.string.connect_host_label)) })
@@ -180,24 +186,46 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                     )
                     if (narrow) {
                         OutlinedTextField(
-                            user, { user = it; result = null }, Modifier.fillMaxWidth(), enabled = !guest, singleLine = true, label = { Text(stringResource(R.string.connect_username_label)) },
+                            user, { user = it; result = null },
+                            Modifier.fillMaxWidth().semantics {
+                                isSensitiveData = true
+                                contentType = ContentType.Username
+                            },
+                            enabled = !guest, singleLine = true, label = { Text(stringResource(R.string.connect_username_label)) },
+                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
                         )
                         OutlinedTextField(
-                            pass, { pass = it; result = null }, Modifier.fillMaxWidth(), enabled = !guest, singleLine = true,
+                            pass, { pass = it; result = null },
+                            Modifier.fillMaxWidth().semantics {
+                                isSensitiveData = true
+                                contentType = ContentType.Password
+                            },
+                            enabled = !guest, singleLine = true,
                             label = { Text(passwordLabel) },
                             visualTransformation = PasswordVisualTransformation(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
                         )
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
-                                user, { user = it; result = null }, Modifier.weight(1f), enabled = !guest, singleLine = true, label = { Text(stringResource(R.string.connect_username_label)) },
+                                user, { user = it; result = null },
+                                Modifier.weight(1f).semantics {
+                                    isSensitiveData = true
+                                    contentType = ContentType.Username
+                                },
+                                enabled = !guest, singleLine = true, label = { Text(stringResource(R.string.connect_username_label)) },
+                                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
                             )
                             OutlinedTextField(
-                                pass, { pass = it; result = null }, Modifier.weight(1f), enabled = !guest, singleLine = true,
+                                pass, { pass = it; result = null },
+                                Modifier.weight(1f).semantics {
+                                    isSensitiveData = true
+                                    contentType = ContentType.Password
+                                },
+                                enabled = !guest, singleLine = true,
                                 label = { Text(passwordLabel) },
                                 visualTransformation = PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password),
                             )
                         }
                     }

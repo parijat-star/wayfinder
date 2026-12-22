@@ -69,12 +69,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentDataType
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDataType
+import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.isSensitiveData
 import androidx.compose.ui.semantics.semantics
@@ -1092,22 +1094,36 @@ private fun SmbDialog(
     LaunchedEffect(Unit) { fr.requestFocus() }
     val go = { onConfirm(address, user, pass, domain, rememberPw) }
     AlertDialog(
-        onDismissRequest = onDismiss, title = { Text(title) },
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(hint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (askAddress) OutlinedTextField(
                     address, { address = it }, Modifier.fillMaxWidth().focusRequester(fr), singleLine = true, label = { Text(stringResource(R.string.dialog_server_address_label)) },
-                    placeholder = { Text("smb://server/share") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
+                    placeholder = { Text("smb://server/share") }, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                 )
                 OutlinedTextField(
-                    user, { user = it }, Modifier.fillMaxWidth().then(if (!askAddress) Modifier.focusRequester(fr) else Modifier),
-                    singleLine = true, label = { Text(stringResource(R.string.dialog_username_guest_label)) }, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                    user, { user = it },
+                    Modifier.fillMaxWidth()
+                        .then(if (!askAddress) Modifier.focusRequester(fr) else Modifier)
+                        .semantics {
+                            isSensitiveData = true
+                            contentType = ContentType.Username
+                        },
+                    singleLine = true, label = { Text(stringResource(R.string.dialog_username_guest_label)) },
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
                 )
                 OutlinedTextField(
-                    pass, { pass = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.dialog_password_label)) },
+                    pass, { pass = it },
+                    Modifier.fillMaxWidth().semantics {
+                        isSensitiveData = true
+                        contentType = ContentType.Password
+                    },
+                    singleLine = true, label = { Text(stringResource(R.string.dialog_password_label)) },
                     visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { go() }),
                 )
                 if (askDomain) OutlinedTextField(

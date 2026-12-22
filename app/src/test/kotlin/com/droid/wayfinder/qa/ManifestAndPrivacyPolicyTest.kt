@@ -218,11 +218,60 @@ class ManifestAndPrivacyPolicyTest {
     @Test
     fun backupAndDataExtractionRulesExcludeSettingsSharedPrefs_andPrivacyPolicyExists() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val backupXml = readXmlResourceText(context, R.xml.backup_rules)
-        val extractionXml = readXmlResourceText(context, R.xml.data_extraction_rules)
+        val manifestFile = sequenceOf(
+            File("src/main/AndroidManifest.xml"),
+            File("app/src/main/AndroidManifest.xml"),
+        ).first { it.isFile }
+        val manifestText = manifestFile.readText()
+        assertTrue(
+            "AndroidManifest.xml must set android:allowBackup=\"false\"",
+            manifestText.contains("""android:allowBackup="false""""),
+        )
+        assertTrue(
+            "AndroidManifest.xml must wire backup_rules.xml",
+            manifestText.contains("""android:fullBackupContent="@xml/backup_rules""""),
+        )
+        assertTrue(
+            "AndroidManifest.xml must wire data_extraction_rules.xml",
+            manifestText.contains("""android:dataExtractionRules="@xml/data_extraction_rules""""),
+        )
 
-        assertTrue("backup_rules.xml must exclude settings.xml", backupXml.contains("settings.xml"))
-        assertTrue("data_extraction_rules.xml must exclude settings.xml", extractionXml.contains("settings.xml"))
+        val expectedSharedPrefs = listOf(
+            "smb_servers.xml",
+            "onedrive_accounts.xml",
+            "dropbox_accounts.xml",
+            "intent_guard.xml",
+            "settings.xml",
+            "collection_widgets.xml",
+            "shortcut_widgets.xml",
+        )
+        val expectedDomains = listOf("file", "database", "root", "external")
+
+        val backupRules = readXmlExclusionsBySection(context, R.xml.backup_rules)
+        val fullBackupExcludes = backupRules["full-backup-content"].orEmpty()
+        for (pref in expectedSharedPrefs) {
+            assertTrue("backup_rules.xml must exclude sharedpref $pref", ("sharedpref" to pref) in fullBackupExcludes)
+        }
+        for (domain in expectedDomains) {
+            assertTrue("backup_rules.xml must exclude $domain .", (domain to ".") in fullBackupExcludes)
+        }
+
+        val extractionRules = readXmlExclusionsBySection(context, R.xml.data_extraction_rules)
+        for (section in listOf("cloud-backup", "device-transfer")) {
+            val excludes = extractionRules[section].orEmpty()
+            for (pref in expectedSharedPrefs) {
+                assertTrue(
+                    "data_extraction_rules.xml <$section> must exclude sharedpref $pref",
+                    ("sharedpref" to pref) in excludes,
+                )
+            }
+            for (domain in expectedDomains) {
+                assertTrue(
+                    "data_extraction_rules.xml <$section> must exclude $domain .",
+                    (domain to ".") in excludes,
+                )
+            }
+        }
 
         val privacyFile = sequenceOf(File("PRIVACY.md"), File("../PRIVACY.md")).firstOrNull { it.isFile }
         assertTrue("PRIVACY.md must exist at repository root", privacyFile != null)
@@ -230,19 +279,37 @@ class ManifestAndPrivacyPolicyTest {
         assertTrue(content.contains("MANAGE_EXTERNAL_STORAGE"))
         assertTrue(content.contains("REQUEST_INSTALL_PACKAGES"))
         assertTrue(content.contains("BLUETOOTH_CONNECT"))
+        assertTrue(content.contains("www.googleapis.com"))
+        assertTrue(content.contains("FLAG_SECURE"))
     }
 
-    private fun readXmlResourceText(context: android.content.Context, resId: Int): String {
-        val sb = StringBuilder()
+    private fun readXmlExclusionsBySection(
+        context: android.content.Context,
+        resId: Int,
+    ): Map<String, Set<Pair<String, String>>> {
+        val result = mutableMapOf<String, MutableSet<Pair<String, String>>>()
+        val stack = ArrayDeque<String>()
         context.resources.getXml(resId).use { parser ->
             var event = parser.eventType
             while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
-                for (i in 0 until parser.attributeCount) {
-                    sb.append(parser.getAttributeName(i)).append('=').append(parser.getAttributeValue(i)).append(' ')
+                when (event) {
+                    org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                        val name = parser.name
+                        if (name == "exclude") {
+                            val section = stack.lastOrNull().orEmpty()
+                            val domain = parser.getAttributeValue(null, "domain").orEmpty()
+                            val path = parser.getAttributeValue(null, "path").orEmpty()
+                            result.getOrPut(section) { mutableSetOf() }.add(domain to path)
+                        }
+                        stack.addLast(name)
+                    }
+                    org.xmlpull.v1.XmlPullParser.END_TAG -> {
+                        if (stack.isNotEmpty()) stack.removeLast()
+                    }
                 }
                 event = parser.next()
             }
         }
-        return sb.toString()
+        return result
     }
 }
