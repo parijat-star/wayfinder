@@ -406,11 +406,17 @@ private object Api35TabDragStarter {
             val clip = ClipData(desc, ClipData.Item(null as CharSequence?))
             return clip to View.DRAG_FLAG_GLOBAL
         }
+        val creatorOptions = if (Build.VERSION.SDK_INT >= 36) {
+            Api36TabDragBalOptions.creatorAllowIfVisibleBundle()
+        } else {
+            null
+        }
         val pi = PendingIntent.getActivity(
             context,
             sessionId.hashCode(),
             launchIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            creatorOptions,
         )
         // Only attach the immutable IntentSender: omit .setText and .setIntent so third-party windows
         // neither accept plain-text drops nor inspect any launch Intent extras on ACTION_DROP.
@@ -420,6 +426,16 @@ private object Api35TabDragStarter {
         val flags = View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_START_INTENT_SENDER_ON_UNHANDLED_DRAG
         return ClipData(desc, item) to flags
     }
+}
+
+@RequiresApi(36)
+private object Api36TabDragBalOptions {
+    fun creatorAllowIfVisibleBundle(): android.os.Bundle =
+        android.app.ActivityOptions.makeBasic()
+            .setPendingIntentCreatorBackgroundActivityStartMode(
+                android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_IF_VISIBLE,
+            )
+            .toBundle()
 }
 
 private val isRobolectricRuntime: Boolean by lazy(LazyThreadSafetyMode.NONE) {

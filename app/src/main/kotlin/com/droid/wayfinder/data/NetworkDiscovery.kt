@@ -6,8 +6,11 @@ package com.droid.wayfinder.data
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.nsd.DiscoveryRequest
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
+import androidx.annotation.RequiresApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +43,7 @@ class NetworkDiscovery @JvmOverloads constructor(
     private val localIpv4Provider: (() -> String?)? = null,
     private val port445Probe: (suspend (String, Int) -> Boolean)? = null,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val hasLocalNetworkPermission: () -> Boolean = { LocalNetworkAccess.hasPermission(context.applicationContext) },
 ) {
     companion object {
         internal const val DEFAULT_MAX_CONCURRENT_PROBES = 8
@@ -106,8 +110,9 @@ class NetworkDiscovery @JvmOverloads constructor(
     }
 
     fun start() {
+        if (!hasLocalNetworkPermission()) return
         synchronized(this) {
-            if (listener != null) return
+            if (listener != null || !hasLocalNetworkPermission()) return
             val gen = sessionGen
             val l = object : NsdManager.DiscoveryListener {
                 override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {}
@@ -123,7 +128,11 @@ class NetworkDiscovery @JvmOverloads constructor(
                 }
             }
             runCatching {
-                nsd.discoverServices("_smb._tcp", NsdManager.PROTOCOL_DNS_SD, l)
+                if (Build.VERSION.SDK_INT >= 37) {
+                    Api37NsdDiscovery.discoverServicesNoPicker(nsd, l)
+                } else {
+                    nsd.discoverServices("_smb._tcp", NsdManager.PROTOCOL_DNS_SD, l)
+                }
                 listener = l
             }
         }
@@ -205,7 +214,9 @@ class NetworkDiscovery @JvmOverloads constructor(
      */
     @JvmOverloads
     fun scan(force: Boolean = false) {
+        if (!hasLocalNetworkPermission()) return
         synchronized(this) {
+            if (!hasLocalNetworkPermission()) return
             if (scanJob?.isActive == true) return
             if (!force && hasCompletedScan && clockMs() - lastScanFinishedAtMs < minScanIntervalMs) return
             _scanning.value = true
@@ -302,5 +313,15 @@ class NetworkDiscovery @JvmOverloads constructor(
                 false
             }
         }
+    }
+}
+
+@RequiresApi(37)
+private object Api37NsdDiscovery {
+    fun discoverServicesNoPicker(nsd: NsdManager, listener: NsdManager.DiscoveryListener) {
+        val req = DiscoveryRequest.Builder("_smb._tcp")
+            .setFlags(DiscoveryRequest.FLAG_NO_PICKER)
+            .build()
+        nsd.discoverServices(req, { it.run() }, listener)
     }
 }

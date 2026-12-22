@@ -257,6 +257,11 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
                 PhoneQuickAccessBanner(vm, s.pairedPhone, s.quickAccessAvailable)
             }
         }
+        if (tab.path == FsPath.SMB_ROOT && !s.localNetworkPermissionGranted && visible.isNotEmpty()) {
+            Box(Modifier.trackContentAuxFocus("local_net_banner")) {
+                LocalNetworkDiscoveryBanner(vm, s, tab.id)
+            }
+        }
         BoxWithConstraints(
             Modifier.weight(1f).fillMaxWidth().then(
                 if (emptyPaneFocusable) {
@@ -274,7 +279,7 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
             }
             when {
                 tab.viewMode == ViewMode.Columns && tab.searchResults == null && tab.error == null -> MillerColumns(vm, s, tab, visible, active)
-                tab.error != null && visible.isEmpty() -> ErrorView(vm, tab)
+                tab.error != null && visible.isEmpty() -> ErrorView(vm, s, tab)
                 tab.loading && (tab.entries.isEmpty() || (tab.path == FsPath.RECENTS_ROOT && visible.isEmpty())) && tab.searchResults == null ->
                     Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
                 visible.isEmpty() -> EmptyView(vm, s, tab)
@@ -544,12 +549,83 @@ private fun CenterMessage(icon: androidx.compose.ui.graphics.vector.ImageVector,
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun LocalNetworkDiscoveryBanner(vm: BrowserViewModel, s: AppState, tabId: Long) {
+    val cs = MaterialTheme.colorScheme
+    val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp))
+    val body = stringResource(
+        if (s.localNetworkPermissionPermanentlyDenied) {
+            R.string.local_network_settings_hint
+        } else {
+            R.string.local_network_discovery_body
+        },
+    )
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = cs.surfaceContainerHigh,
+        tonalElevation = 1.dp,
+    ) {
+        androidx.compose.foundation.layout.FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f, fill = false)) {
+                Icon(Icons.Outlined.WifiFind, null, Modifier.size(22.dp), tint = cs.primary)
+                Column(Modifier.padding(start = 12.dp, end = 12.dp)) {
+                    Text(stringResource(R.string.local_network_needed_title), style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                    Text(body, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                }
+            }
+            if (s.localNetworkPermissionPermanentlyDenied) {
+                Button(onClick = { vm.openAppDetailsSettings() }, modifier = btnMod) {
+                    Text(stringResource(R.string.action_open_app_settings))
+                }
+            } else {
+                Button(
+                    onClick = { vm.requestLocalNetworkPermission(directPrompt = true, rescanOnGrant = true, reloadTabId = tabId) },
+                    modifier = btnMod,
+                ) {
+                    Text(stringResource(R.string.action_allow_local_network))
+                }
+            }
+        }
+    }
+}
+
 private fun emptyBtnMod(): Modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp))
 
 @Composable
-private fun ErrorView(vm: BrowserViewModel, tab: TabState) {
+private fun ErrorView(vm: BrowserViewModel, s: AppState, tab: TabState) {
     val e = tab.error!!
     val btnMod = emptyBtnMod()
+    if (e.requiresLocalNetwork) {
+        val body = if (s.localNetworkPermissionPermanentlyDenied) {
+            stringResource(R.string.local_network_settings_hint)
+        } else {
+            e.message
+        }
+        CenterMessage(Icons.Outlined.WifiFind, stringResource(R.string.local_network_needed_title), body) {
+            if (s.localNetworkPermissionPermanentlyDenied) {
+                Button({ vm.openAppDetailsSettings() }, modifier = btnMod) {
+                    Text(stringResource(R.string.action_open_app_settings))
+                }
+            } else {
+                Button({ vm.requestLocalNetworkPermission(directPrompt = true, reloadTabId = tab.id) }, modifier = btnMod) {
+                    Text(stringResource(R.string.action_allow_local_network))
+                }
+            }
+            if (tab.canGoBack) {
+                OutlinedButton({ vm.back() }, modifier = btnMod) {
+                    Text(stringResource(R.string.action_go_back))
+                }
+            }
+        }
+        return
+    }
     CenterMessage(Icons.Outlined.ErrorOutline, stringResource(R.string.error_cannot_open_location), e.message) {
         if (FsPath.isGdrive(tab.path)) {
             val email = tab.path.removePrefix("gdrive://").substringBefore('/')
@@ -712,6 +788,33 @@ private fun EmptyView(vm: BrowserViewModel, s: AppState, tab: TabState) {
                 CenterMessage(Icons.AutoMirrored.Outlined.Label, stringResource(R.string.empty_tag_title, tagName), stringResource(R.string.empty_tag_body))
             }
             FsPath.isZip(tab.path) -> CenterMessage(Icons.Outlined.FolderOpen, stringResource(R.string.empty_archive_folder_title), null)
+            tab.path == FsPath.SMB_ROOT && !s.localNetworkPermissionGranted -> CenterMessage(
+                Icons.Outlined.WifiFind,
+                stringResource(R.string.local_network_needed_title),
+                stringResource(
+                    if (s.localNetworkPermissionPermanentlyDenied) {
+                        R.string.local_network_settings_hint
+                    } else {
+                        R.string.local_network_discovery_body
+                    },
+                ),
+            ) {
+                if (s.localNetworkPermissionPermanentlyDenied) {
+                    Button({ vm.openAppDetailsSettings() }, modifier = emptyBtnMod()) {
+                        Text(stringResource(R.string.action_open_app_settings))
+                    }
+                } else {
+                    Button(
+                        { vm.requestLocalNetworkPermission(directPrompt = true, rescanOnGrant = true, reloadTabId = tab.id) },
+                        modifier = emptyBtnMod(),
+                    ) {
+                        Text(stringResource(R.string.action_allow_local_network))
+                    }
+                }
+                OutlinedButton({ vm.showConnectDialog() }, modifier = emptyBtnMod()) {
+                    Text(stringResource(R.string.palette_connect_server))
+                }
+            }
             tab.path == FsPath.SMB_ROOT -> CenterMessage(
                 Icons.Outlined.WifiFind, stringResource(if (s.scanning) R.string.empty_network_scanning_title else R.string.empty_network_none_title),
                 stringResource(R.string.empty_network_body),
