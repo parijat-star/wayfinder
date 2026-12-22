@@ -17,6 +17,7 @@ import android.app.appsearch.SearchSpec
 import android.app.appsearch.SetSchemaRequest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
@@ -25,8 +26,10 @@ import com.droid.wayfinder.data.AppShortcuts
 import com.droid.wayfinder.data.BooklightAppSearch
 import com.droid.wayfinder.data.BooklightIndexedDocument
 import com.droid.wayfinder.data.DropboxAccountStore
+import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.OneDriveAccountStore
+import com.droid.wayfinder.data.RecentFiles
 import com.droid.wayfinder.data.RemoteUri
 import com.droid.wayfinder.data.ServerStore
 import com.droid.wayfinder.data.Settings
@@ -34,6 +37,10 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Paths
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -370,7 +377,7 @@ class PlatformAppSearchStore(context: Context) : BooklightSearchStore {
 enum class BooklightCertStatus {
     NotInstalled,
     Trusted,
-    UntrustedKeyChanged,
+    UntrustedSigner,
 }
 
 data class BooklightResolvedLaunch(
@@ -380,7 +387,9 @@ data class BooklightResolvedLaunch(
 
 /**
  * Android framework coordinator for Wayfinder's Booklight AppSearch integration:
- *  1. Inspects and TOFU-pins Booklight's (`com.meridian11.books.booklight`) SHA-256 signing certificate.
+ *  1. Verifies Booklight's (`com.meridian11.books.booklight`) SHA-256 signing certificate against an
+ *     immutable hardcoded allowlist (strictly official Google Play release key in release builds;
+ *     release key plus developer debug keys in debuggable builds).
  *  2. Maintains the private `docId -> targetPath` ledger (`booklight_appsearch.xml`) so cloud/network URIs
  *     never leave Wayfinder's private data directory.
  *  3. Authenticates incoming [BooklightAppSearch.ACTION_OPEN_APPSEARCH_ITEM] and Booklight XML command intents.
@@ -390,6 +399,8 @@ object BooklightAppSearchSync {
     private val publishMutex = Mutex()
 
     @Volatile internal var storeFactoryOverride: ((Context) -> BooklightSearchStore)? = null
+    @Volatile internal var debugBuildOverride: Boolean? = null
+    @Volatile internal var packageCertDigestsOverride: ((Context, String) -> List<ByteArray>)? = null
     @Volatile private var defaultStore: BooklightSearchStore? = null
 
     fun store(context: Context): BooklightSearchStore {
@@ -407,29 +418,36 @@ object BooklightAppSearchSync {
             InMemoryBooklightSearchStore()
         }
 
-    /** Extracts 32-byte SHA-256 digests of all active signing certificates on an installed Booklight APK. */
+    internal fun isDebuggableBuild(context: Context): Boolean =
+        debugBuildOverride ?: ((context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+
+    /** Extracts `(hasMultipleSigners, sha256Digests)` for [packageName] from Android [PackageManager]. */
     @Suppress("DEPRECATION")
-    fun inspectInstalledBooklightCerts(context: Context): List<ByteArray> {
+    private fun inspectPackageCertInfo(context: Context, packageName: String): Pair<Boolean, List<ByteArray>> {
+        packageCertDigestsOverride?.let { override ->
+            return false to override(context, packageName)
+        }
         val pm = context.packageManager
         val pkgInfo = runCatching {
             pm.getPackageInfo(
-                BooklightAppSearch.BOOKLIGHT_PACKAGE,
+                packageName,
                 PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES,
             )
-        }.getOrNull() ?: return emptyList()
+        }.getOrNull() ?: return false to emptyList()
 
         val signingInfo = pkgInfo.signingInfo
+        val hasMultipleSigners = signingInfo?.hasMultipleSigners() == true
         val rawSigs = when {
-            signingInfo != null && signingInfo.hasMultipleSigners() ->
+            signingInfo != null && hasMultipleSigners ->
                 signingInfo.apkContentsSigners?.toList().orEmpty()
             signingInfo != null ->
-                signingInfo.signingCertificateHistory?.toList().takeIf { !it.isNullOrEmpty() }
-                    ?: signingInfo.apkContentsSigners?.toList().orEmpty()
+                signingInfo.apkContentsSigners?.toList().takeIf { !it.isNullOrEmpty() }
+                    ?: signingInfo.signingCertificateHistory?.toList().orEmpty()
             else -> emptyList()
         }.ifEmpty {
             pkgInfo.signatures?.toList().orEmpty()
         }
-        if (rawSigs.isEmpty()) return emptyList()
+        if (rawSigs.isEmpty()) return hasMultipleSigners to emptyList()
 
         val seenHex = LinkedHashSet<String>()
         val out = ArrayList<ByteArray>(rawSigs.size)
@@ -442,46 +460,54 @@ object BooklightAppSearchSync {
                 out += digest
             }
         }
-        return out
+        return hasMultipleSigners to out
     }
+
+    /** Extracts 32-byte SHA-256 digests of all active signing certificates on an installed Booklight APK. */
+    fun inspectInstalledBooklightCerts(context: Context): List<ByteArray> =
+        inspectPackageCertInfo(context, BooklightAppSearch.BOOKLIGHT_PACKAGE).second
 
     fun isBooklightInstalled(context: Context): Boolean =
         inspectInstalledBooklightCerts(context).isNotEmpty()
 
     /**
-     * Explicitly trusts the currently installed Booklight signing certificate(s) (invoked when the user
-     * switches Booklight search ON or clicks "Rebuild index" in Wayfinder Settings).
-     */
-    fun authorizeInstalledBooklight(context: Context, settings: Settings = Settings(context)): List<ByteArray> {
-        val installed = inspectInstalledBooklightCerts(context)
-        if (installed.isNotEmpty()) {
-            settings.booklightTrustedCerts = installed.map(::toHex).toSet()
-        }
-        return installed
-    }
-
-    /**
-     * Verifies the currently installed Booklight package against [Settings.booklightTrustedCerts].
-     * Pairs automatically on first install if no certificate was previously pinned while enabled,
-     * and blocks silent certificate changes if an already-paired package is replaced by a different key.
+     * Evaluates the installed Booklight package against Wayfinder's immutable hardcoded certificate allowlist:
+     *  - Release Wayfinder builds strictly allow ONLY official Google Play Booklight.
+     *  - Debuggable Wayfinder builds additionally allow hardcoded developer debug keys and Wayfinder's own
+     *    local debug signing certificate.
+     *  - When an unrecognized signer holds `com.meridian11.books.booklight`, returns [BooklightCertStatus.UntrustedSigner]
+     *    with an empty visibility list to revoke all external AppSearch access.
      */
     fun resolveAuthorizedBooklightCerts(
         context: Context,
-        settings: Settings = Settings(context),
     ): Pair<BooklightCertStatus, List<ByteArray>> {
-        val installed = inspectInstalledBooklightCerts(context)
-        if (installed.isEmpty()) return BooklightCertStatus.NotInstalled to emptyList()
-
-        val trustedHex = settings.booklightTrustedCerts
-        if (trustedHex.isEmpty()) {
-            settings.booklightTrustedCerts = installed.map(::toHex).toSet()
-            return BooklightCertStatus.Trusted to installed
-        }
-        val matching = installed.filter { toHex(it) in trustedHex }
-        return if (matching.isNotEmpty()) {
-            BooklightCertStatus.Trusted to matching
+        val isDebug = isDebuggableBuild(context)
+        val selfDebugHexes = if (isDebug) {
+            inspectPackageCertInfo(context, context.packageName).second.map(::toHex)
         } else {
-            BooklightCertStatus.UntrustedKeyChanged to emptyList()
+            emptyList()
+        }
+        val allowedHex = BooklightAppSearch.allowedBooklightCertHexes(
+            isDebugBuild = isDebug,
+            selfDebugCertHexes = selfDebugHexes,
+        )
+        val allowedBytes = allowedHex.mapNotNull(BooklightAppSearch::hexToSha256Bytes)
+
+        val (hasMultipleSigners, installed) = inspectPackageCertInfo(context, BooklightAppSearch.BOOKLIGHT_PACKAGE)
+        if (installed.isEmpty()) {
+            return BooklightCertStatus.NotInstalled to allowedBytes
+        }
+
+        val installedHex = installed.map(::toHex)
+        val trusted = if (hasMultipleSigners) {
+            installedHex.all { it in allowedHex }
+        } else {
+            installedHex.any { it in allowedHex }
+        }
+        return if (trusted) {
+            BooklightCertStatus.Trusted to allowedBytes
+        } else {
+            BooklightCertStatus.UntrustedSigner to emptyList()
         }
     }
 
@@ -489,16 +515,8 @@ object BooklightAppSearchSync {
     suspend fun publishDocuments(
         context: Context,
         documents: List<BooklightIndexedDocument>,
-        reauthorizeInstalledCert: Boolean = false,
     ): Pair<Boolean, BooklightCertStatus> = publishMutex.withLock {
-        val settings = Settings(context)
-        val (certStatus, certs) = if (reauthorizeInstalledCert) {
-            val authorized = authorizeInstalledBooklight(context, settings)
-            val st = if (authorized.isEmpty()) BooklightCertStatus.NotInstalled else BooklightCertStatus.Trusted
-            st to authorized
-        } else {
-            resolveAuthorizedBooklightCerts(context, settings)
-        }
+        val (certStatus, certs) = resolveAuthorizedBooklightCerts(context)
         writeLedger(context, documents)
         val ok = store(context).sync(documents, certs)
         ok to certStatus
@@ -507,8 +525,85 @@ object BooklightAppSearchSync {
     /** Wipes both the AppSearch `PlatformStorage` namespace and Wayfinder's private target ledger. */
     suspend fun disableAndClear(context: Context): Boolean = publishMutex.withLock {
         clearLedger(context)
-        Settings(context).booklightTrustedCerts = emptySet()
+        runCatching {
+            val appCtx = context.applicationContext ?: context
+            appCtx.getSharedPreferences("settings", Context.MODE_PRIVATE)
+                .edit()
+                .remove("booklightTrustedCerts")
+                .apply()
+        }
         store(context).clear()
+    }
+
+    /**
+     * Builds a memoized local-filesystem exclusion predicate for one Booklight index sync pass.
+     *
+     * Rejects files and folders inside any `.nomedia` or `pyvenv.cfg` directory tree, Cargo/Maven
+     * `target/` build output directories, symlinks, non-existent/stale paths, Trash, private app
+     * directories, and paths outside [allowedRoots].
+     */
+    internal fun createLocalExclusionFilter(
+        context: Context,
+        allowedRoots: Collection<String>,
+        trashRoot: String? = null,
+    ): (String) -> Boolean {
+        val normalizedRoots = allowedRoots
+            .asSequence()
+            .filter { FsPath.isLocalFile(it) && !it.contains('\u0000') }
+            .map(FsPath::normalize)
+            .filter { it != "/" }
+            .distinct()
+            .sortedByDescending { it.length }
+            .toList()
+        val privateDirs = RecentFiles.privateAppDirs(context).map(FsPath::normalize)
+        val normTrash = trashRoot?.takeIf { it.isNotBlank() }?.let(FsPath::normalize)
+        val dirExcludedMemo = HashMap<String, Boolean>()
+
+        fun hasDirExclusionMarker(dirPath: String): Boolean {
+            val p = runCatching { Paths.get(dirPath) }.getOrNull() ?: return false
+            return runCatching {
+                Files.exists(p.resolve(".nomedia"), LinkOption.NOFOLLOW_LINKS) ||
+                    Files.exists(p.resolve(".NOMEDIA"), LinkOption.NOFOLLOW_LINKS) ||
+                    Files.exists(p.resolve(".NoMedia"), LinkOption.NOFOLLOW_LINKS) ||
+                    Files.exists(p.resolve("pyvenv.cfg"), LinkOption.NOFOLLOW_LINKS)
+            }.getOrDefault(false)
+        }
+
+        fun isDirOrAncestorExcluded(dirPath: String, rootPath: String): Boolean {
+            dirExcludedMemo[dirPath]?.let { return it }
+            if (dirPath != rootPath && dirPath.contains('/')) {
+                val parent = dirPath.substringBeforeLast('/').ifEmpty { "/" }
+                if (parent.length >= rootPath.length && FsPath.isWithin(rootPath, parent) &&
+                    isDirOrAncestorExcluded(parent, rootPath)
+                ) {
+                    dirExcludedMemo[dirPath] = true
+                    return true
+                }
+            }
+            val dirFile = File(dirPath)
+            val excluded = (dirPath != rootPath && FileInfo.isSymlink(dirPath)) ||
+                (normTrash != null && FsPath.isWithin(normTrash, dirPath)) ||
+                hasDirExclusionMarker(dirPath) ||
+                (dirPath != rootPath && RecentFiles.isExcludedBuildDir(dirFile.name, dirFile.parentFile))
+            dirExcludedMemo[dirPath] = excluded
+            return excluded
+        }
+
+        return filter@{ rawPath ->
+            if (!FsPath.isLocalFile(rawPath)) return@filter false
+            val norm = FsPath.normalize(rawPath)
+            if (privateDirs.any { FsPath.isWithin(it, norm) }) return@filter true
+            if (normTrash != null && FsPath.isWithin(normTrash, norm)) return@filter true
+            val matchedRoot = normalizedRoots.firstOrNull { FsPath.isWithin(it, norm) } ?: return@filter true
+            if (FileInfo.isSymlink(norm)) return@filter true
+            val nioPath = runCatching { Paths.get(norm) }.getOrNull() ?: return@filter true
+            val attrs = runCatching {
+                Files.readAttributes(nioPath, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            }.getOrNull() ?: return@filter true
+            if (attrs.isSymbolicLink || (!attrs.isDirectory && !attrs.isRegularFile)) return@filter true
+            val dirToCheck = if (attrs.isDirectory) norm else (FsPath.parent(norm) ?: matchedRoot)
+            isDirOrAncestorExcluded(dirToCheck, matchedRoot)
+        }
     }
 
     internal fun writeLedger(context: Context, documents: List<BooklightIndexedDocument>) {

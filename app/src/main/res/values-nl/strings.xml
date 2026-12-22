@@ -1188,4 +1188,27 @@
     <string name="kind_apk">Android-app</string>
     <string name="kind_text">Tekstbestand</string>
     <string name="kind_other">Bestand</string>
+
+    <!-- Booklight AppSearch & command extension integration -->
+    <string name="booklight_search_title">Booklight-zoeken</string>
+    <string name="booklight_search_off_installed">Deel geïndexeerde bestanden en mappen met Booklight op dit apparaat</string>
+    <string name="booklight_search_off_not_installed">Deel geïndexeerde bestanden en mappen lokaal met Booklight</string>
+    <string name="booklight_status_syncing">Lokale AppSearch-index bijwerken…</string>
+    <string name="booklight_status_connected_plural">{0, plural, one {Verbonden met Booklight · # item geïndexeerd} other {Verbonden met Booklight · # items geïndexeerd}}</string>
+    <string name="booklight_status_waiting_plural">{0, plural, one {Index gereed · # item geïndexeerd (Booklight niet geïnstalleerd)} other {Index gereed · # items geïndexeerd (Booklight niet geïnstalleerd)}}</string>
+    <string name="booklight_status_untrusted_signer">Niet-herkende Booklight-handtekening — installeer officieel Booklight via Google Play</string>
+    <string name="booklight_action_rebuild_index">Index opnieuw opbouwen</string>
+    <string name="toast_booklight_index_updated_plural">{0, plural, one {Booklight-index bijgewerkt (# item)} other {Booklight-index bijgewerkt (# items)}}</string>
+    <string name="palette_enable_booklight">Booklight-zoeken inschakelen</string>
+    <string name="palette_disable_booklight">Booklight-zoeken uitschakelen</string>
+    <string name="palette_booklight_desc">Deel lokale zoekresultaten voor bestanden en mappen met Booklight</string>
+    <string name="palette_rebuild_booklight">Booklight-zoekindex opnieuw opbouwen</string>
+    <string name="palette_rebuild_booklight_desc">Vernieuw Wayfinder-items gepubliceerd in Android AppSearch</string>
+    <string name="booklight_scope_search">Bestanden zoeken</string>
+    <string name="booklight_scope_search_hint">Bestands- of mapnaam…</string>
+    <string name="booklight_cmd_new_window_keywords">venster,bladeren,bestanden</string>
+    <string name="booklight_cmd_recents_keywords">recent,laatste,gewijzigd</string>
+    <string name="booklight_cmd_downloads_keywords">download,downloads</string>
+    <string name="booklight_cmd_documents_keywords">docs,documenten</string>
+    <string name="booklight_cmd_starred_keywords">favorieten,ster,bladwijzers</string>
 </resources>

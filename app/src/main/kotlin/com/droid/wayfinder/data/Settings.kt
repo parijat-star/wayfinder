@@ -255,19 +255,6 @@ class Settings(context: Context) {
     var booklightSearchEnabled: Boolean
         get() = p.getBoolean("booklightSearchEnabled", false)
         set(v) = p.edit().putBoolean("booklightSearchEnabled", v).apply()
-
-    /** Lowercase hex SHA-256 certificate digests paired for Booklight AppSearch visibility. */
-    var booklightTrustedCerts: Set<String>
-        get() = p.getString("booklightTrustedCerts", null)
-            ?.split(',')
-            ?.map { it.trim().lowercase() }
-            ?.filter { it.length == 64 }
-            ?.toSet()
-            .orEmpty()
-        set(v) {
-            if (v.isEmpty()) p.edit().remove("booklightTrustedCerts").apply()
-            else p.edit().putString("booklightTrustedCerts", v.joinToString(",")).apply()
-        }
 }
 
 fun normalizeColumnOrder(order: List<SortKey>): List<SortKey> {

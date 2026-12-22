@@ -1049,16 +1049,17 @@ class MainActivity : ComponentActivity() {
                         launchShortcutInSeparateWindow(this, item.path, openWidgetFile = item.openFile)
                     }
                 }
-            } else if (intent.action == com.droid.wayfinder.data.BooklightAppSearch.ACTION_OPEN_APPSEARCH_ITEM) {
-                val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
-                val resolved = clean?.let { runCatching { BooklightAppSearchSync.resolveIncomingLaunch(this, it) }.getOrNull() }
-                if (resolved != null) {
-                    launchShortcutInSeparateWindow(
-                        context = this,
-                        targetPath = resolved.path,
-                        openDirect = !resolved.revealInFolder,
-                        booklightReveal = resolved.revealInFolder,
-                    )
+                com.droid.wayfinder.data.BooklightAppSearch.ACTION_OPEN_APPSEARCH_ITEM -> {
+                    val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                    val resolved = clean?.let { runCatching { BooklightAppSearchSync.resolveIncomingLaunch(this, it) }.getOrNull() }
+                    if (resolved != null) {
+                        launchShortcutInSeparateWindow(
+                            context = this,
+                            targetPath = resolved.path,
+                            openDirect = !resolved.revealInFolder,
+                            booklightReveal = resolved.revealInFolder,
+                        )
+                    }
                 }
             }
             return

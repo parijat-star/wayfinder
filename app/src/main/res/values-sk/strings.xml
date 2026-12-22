@@ -1188,4 +1188,27 @@
     <string name="kind_apk">Aplikácia pre Android</string>
     <string name="kind_text">Textový súbor</string>
     <string name="kind_other">Súbor</string>
+
+    <!-- Booklight AppSearch & command extension integration -->
+    <string name="booklight_search_title">Vyhľadávanie Booklight</string>
+    <string name="booklight_search_off_installed">Zdieľať indexované súbory a priečinky s Booklight v tomto zariadení</string>
+    <string name="booklight_search_off_not_installed">Zdieľať indexované súbory a priečinky s Booklight v zariadení</string>
+    <string name="booklight_status_syncing">Aktualizácia lokálneho indexu AppSearch…</string>
+    <string name="booklight_status_connected_plural">{0, plural, one {Pripojené k Booklight · # indexovaná položka} few {Pripojené k Booklight · # indexované položky} other {Pripojené k Booklight · # indexovaných položiek}}</string>
+    <string name="booklight_status_waiting_plural">{0, plural, one {Index pripravený · # indexovaná položka (Booklight nie je nainštalovaný)} few {Index pripravený · # indexované položky (Booklight nie je nainštalovaný)} other {Index pripravený · # indexovaných položiek (Booklight nie je nainštalovaný)}}</string>
+    <string name="booklight_status_untrusted_signer">Nerozpoznaný podpis Booklight — nainštalujte oficiálny Booklight z Google Play</string>
+    <string name="booklight_action_rebuild_index">Znova zostaviť index</string>
+    <string name="toast_booklight_index_updated_plural">{0, plural, one {Index Booklight aktualizovaný (# položka)} few {Index Booklight aktualizovaný (# položky)} other {Index Booklight aktualizovaný (# položiek)}}</string>
+    <string name="palette_enable_booklight">Povoliť vyhľadávanie Booklight</string>
+    <string name="palette_disable_booklight">Zakázať vyhľadávanie Booklight</string>
+    <string name="palette_booklight_desc">Zdieľať miestne výsledky vyhľadávania súborov a priečinkov s Booklight</string>
+    <string name="palette_rebuild_booklight">Znova zostaviť vyhľadávací index Booklight</string>
+    <string name="palette_rebuild_booklight_desc">Obnoviť položky Wayfinder publikované v Android AppSearch</string>
+    <string name="booklight_scope_search">Hľadať súbory</string>
+    <string name="booklight_scope_search_hint">Názov súboru alebo priečinka…</string>
+    <string name="booklight_cmd_new_window_keywords">okno,prehliadať,súbory</string>
+    <string name="booklight_cmd_recents_keywords">nedávne,posledné,upravené</string>
+    <string name="booklight_cmd_downloads_keywords">stiahnuté,sťahovania</string>
+    <string name="booklight_cmd_documents_keywords">dokumenty,súbory</string>
+    <string name="booklight_cmd_starred_keywords">obľúbené,s hviezdičkou,záložky</string>
 </resources>

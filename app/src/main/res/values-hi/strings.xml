@@ -1188,4 +1188,27 @@
     <string name="kind_apk">Android ऐप</string>
     <string name="kind_text">टेक्स्ट फ़ाइल</string>
     <string name="kind_other">फ़ाइल</string>
+
+    <!-- Booklight AppSearch & command extension integration -->
+    <string name="booklight_search_title">Booklight खोज</string>
+    <string name="booklight_search_off_installed">इस डिवाइस पर अनुक्रमित फ़ाइलें और फ़ोल्डर Booklight के साथ साझा करें</string>
+    <string name="booklight_search_off_not_installed">डिवाइस पर अनुक्रमित फ़ाइलें और फ़ोल्डर Booklight के साथ साझा करें</string>
+    <string name="booklight_status_syncing">ऑन-डिवाइस AppSearch अनुक्रमणिका अपडेट हो रही है…</string>
+    <string name="booklight_status_connected_plural">{0, plural, one {Booklight से कनेक्ट · # आइटम अनुक्रमित} other {Booklight से कनेक्ट · # आइटम अनुक्रमित}}</string>
+    <string name="booklight_status_waiting_plural">{0, plural, one {अनुक्रमणिका तैयार · # आइटम अनुक्रमित (Booklight इंस्टॉल नहीं)} other {अनुक्रमणिका तैयार · # आइटम अनुक्रमित (Booklight इंस्टॉल नहीं)}}</string>
+    <string name="booklight_status_untrusted_signer">अपरिचित Booklight हस्ताक्षर — Google Play से आधिकारिक Booklight इंस्टॉल करें</string>
+    <string name="booklight_action_rebuild_index">अनुक्रमणिका पुनः बनाएँ</string>
+    <string name="toast_booklight_index_updated_plural">{0, plural, one {Booklight अनुक्रमणिका अपडेट (# आइटम)} other {Booklight अनुक्रमणिका अपडेट (# आइटम)}}</string>
+    <string name="palette_enable_booklight">Booklight खोज सक्षम करें</string>
+    <string name="palette_disable_booklight">Booklight खोज अक्षम करें</string>
+    <string name="palette_booklight_desc">ऑन-डिवाइस फ़ाइल और फ़ोल्डर खोज परिणाम Booklight के साथ साझा करें</string>
+    <string name="palette_rebuild_booklight">Booklight खोज अनुक्रमणिका पुनः बनाएँ</string>
+    <string name="palette_rebuild_booklight_desc">Android AppSearch पर प्रकाशित Wayfinder आइटम रीफ़्रेश करें</string>
+    <string name="booklight_scope_search">फ़ाइलें खोजें</string>
+    <string name="booklight_scope_search_hint">फ़ाइल या फ़ोल्डर का नाम…</string>
+    <string name="booklight_cmd_new_window_keywords">विंडो,ब्राउज़,फ़ाइलें</string>
+    <string name="booklight_cmd_recents_keywords">हालिया,नवीनतम,संशोधित</string>
+    <string name="booklight_cmd_downloads_keywords">डाउनलोड,डाउनलोड्स</string>
+    <string name="booklight_cmd_documents_keywords">दस्तावेज़,डॉक्यूमेंट्स</string>
+    <string name="booklight_cmd_starred_keywords">पसंदीदा,तारांकित,बुकमार्क</string>
 </resources>

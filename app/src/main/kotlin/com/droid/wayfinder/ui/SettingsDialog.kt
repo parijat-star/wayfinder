@@ -701,9 +701,9 @@ private fun IntegrationsSettingsContent(vm: BrowserViewModel, s: AppState) {
                 stringResource(R.string.booklight_search_off_not_installed)
             s.booklightSyncing ->
                 stringResource(R.string.booklight_status_syncing)
-            s.booklightCertStatus == com.droid.wayfinder.BooklightCertStatus.UntrustedKeyChanged ->
-                stringResource(R.string.booklight_status_key_changed)
-            s.booklightCertStatus == com.droid.wayfinder.BooklightCertStatus.Trusted || booklightInstalled ->
+            s.booklightCertStatus == com.droid.wayfinder.BooklightCertStatus.UntrustedSigner ->
+                stringResource(R.string.booklight_status_untrusted_signer)
+            s.booklightCertStatus == com.droid.wayfinder.BooklightCertStatus.Trusted ->
                 icuStringResource(R.string.booklight_status_connected_plural, s.booklightIndexedCount)
             else ->
                 icuStringResource(R.string.booklight_status_waiting_plural, s.booklightIndexedCount)

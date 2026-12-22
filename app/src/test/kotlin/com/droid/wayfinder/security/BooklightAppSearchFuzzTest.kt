@@ -30,6 +30,12 @@ class BooklightAppSearchFuzzTest {
             "smb://192.168.50.9/private/payroll.xlsx",
             "/data/data/com.droid.wayfinder/shared_prefs/settings.xml",
             "/storage/emulated/0/Android/data/com.bank/token.json",
+            "/storage/emulated/0/Android/media/com.whatsapp/sticker.webp",
+            "/storage/emulated/0/Projects/app/build/classes.dex",
+            "/storage/emulated/0/Projects/web/node_modules/pkg/index.js",
+            "/storage/emulated/0/Documents/draft.tmp",
+            "/storage/emulated/0/Documents/.trashed-99-secret.pdf",
+            "/storage/emulated/0/Documents/.nomedia",
             "/storage/emulated/0/.Wayfinder-Trash/trashed.pdf",
             "\r\n\t",
         )
@@ -80,6 +86,9 @@ class BooklightAppSearchFuzzTest {
                 assertFalse("IP leaked in subtitle $doc", doc.subtitle.contains("192.168.50.9"))
                 assertFalse("Private path indexed: ${doc.targetPath}", doc.targetPath.startsWith("/data/"))
                 assertFalse("Trash path indexed: ${doc.targetPath}", doc.targetPath.contains(".Wayfinder-Trash"))
+                assertFalse("Root Android path indexed: ${doc.targetPath}", doc.targetPath.startsWith("$primaryRoot/Android"))
+                assertFalse("Build clutter path indexed: ${doc.targetPath}", doc.targetPath.contains("/build/") || doc.targetPath.contains("/node_modules/"))
+                assertFalse("Junk file indexed: ${doc.name}", doc.name.equals(".nomedia", ignoreCase = true) || doc.name.endsWith(".tmp"))
                 for (field in listOf(doc.name, doc.subtitle, doc.keywords, doc.snippet.orEmpty())) {
                     assertFalse("Control/BiDi char remained in '$field'", field.any { c -> c < ' ' || c == '\u202E' || c == '\u2066' })
                 }

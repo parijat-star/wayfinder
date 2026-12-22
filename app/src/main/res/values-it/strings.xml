@@ -1188,4 +1188,27 @@
     <string name="kind_apk">App Android</string>
     <string name="kind_text">File di testo</string>
     <string name="kind_other">File</string>
+
+    <!-- Booklight AppSearch & command extension integration -->
+    <string name="booklight_search_title">Ricerca Booklight</string>
+    <string name="booklight_search_off_installed">Condividi file e cartelle indicizzati con Booklight su questo dispositivo</string>
+    <string name="booklight_search_off_not_installed">Condividi file e cartelle indicizzati con Booklight sul dispositivo</string>
+    <string name="booklight_status_syncing">Aggiornamento dell’indice AppSearch sul dispositivo…</string>
+    <string name="booklight_status_connected_plural">{0, plural, one {Connesso a Booklight · # elemento indicizzato} other {Connesso a Booklight · # elementi indicizzati}}</string>
+    <string name="booklight_status_waiting_plural">{0, plural, one {Indice pronto · # elemento indicizzato (Booklight non installato)} other {Indice pronto · # elementi indicizzati (Booklight non installato)}}</string>
+    <string name="booklight_status_untrusted_signer">Firma Booklight non riconosciuta — installa Booklight ufficiale da Google Play</string>
+    <string name="booklight_action_rebuild_index">Ricostruisci indice</string>
+    <string name="toast_booklight_index_updated_plural">{0, plural, one {Indice Booklight aggiornato (# elemento)} other {Indice Booklight aggiornato (# elementi)}}</string>
+    <string name="palette_enable_booklight">Attiva ricerca Booklight</string>
+    <string name="palette_disable_booklight">Disattiva ricerca Booklight</string>
+    <string name="palette_booklight_desc">Condividi i risultati locali di file e cartelle con Booklight</string>
+    <string name="palette_rebuild_booklight">Ricostruisci indice di ricerca Booklight</string>
+    <string name="palette_rebuild_booklight_desc">Aggiorna gli elementi Wayfinder pubblicati in Android AppSearch</string>
+    <string name="booklight_scope_search">Cerca file</string>
+    <string name="booklight_scope_search_hint">Nome di file o cartella…</string>
+    <string name="booklight_cmd_new_window_keywords">finestra,sfoglia,file</string>
+    <string name="booklight_cmd_recents_keywords">recenti,ultimi,modificati</string>
+    <string name="booklight_cmd_downloads_keywords">download,scaricati</string>
+    <string name="booklight_cmd_documents_keywords">doc,documenti</string>
+    <string name="booklight_cmd_starred_keywords">preferiti,speciali,segnalibri</string>
 </resources>

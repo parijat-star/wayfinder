@@ -1188,4 +1188,27 @@
     <string name="kind_apk">App Android</string>
     <string name="kind_text">Arquivo de texto</string>
     <string name="kind_other">Arquivo</string>
+
+    <!-- Booklight AppSearch & command extension integration -->
+    <string name="booklight_search_title">Pesquisa Booklight</string>
+    <string name="booklight_search_off_installed">Partilhar ficheiros e pastas indexados com o Booklight neste dispositivo</string>
+    <string name="booklight_search_off_not_installed">Partilhar ficheiros e pastas indexados com o Booklight no dispositivo</string>
+    <string name="booklight_status_syncing">A atualizar o índice AppSearch no dispositivo…</string>
+    <string name="booklight_status_connected_plural">{0, plural, one {Ligado ao Booklight · # item indexado} other {Ligado ao Booklight · # itens indexados}}</string>
+    <string name="booklight_status_waiting_plural">{0, plural, one {Índice pronto · # item indexado (Booklight não instalado)} other {Índice pronto · # itens indexados (Booklight não instalado)}}</string>
+    <string name="booklight_status_untrusted_signer">Assinatura do Booklight não reconhecida — instale o Booklight oficial no Google Play</string>
+    <string name="booklight_action_rebuild_index">Reconstruir índice</string>
+    <string name="toast_booklight_index_updated_plural">{0, plural, one {Índice Booklight atualizado (# item)} other {Índice Booklight atualizado (# itens)}}</string>
+    <string name="palette_enable_booklight">Ativar pesquisa Booklight</string>
+    <string name="palette_disable_booklight">Desativar pesquisa Booklight</string>
+    <string name="palette_booklight_desc">Partilhar resultados locais de ficheiros e pastas com o Booklight</string>
+    <string name="palette_rebuild_booklight">Reconstruir índice de pesquisa Booklight</string>
+    <string name="palette_rebuild_booklight_desc">Atualizar itens do Wayfinder publicados no Android AppSearch</string>
+    <string name="booklight_scope_search">Pesquisar ficheiros</string>
+    <string name="booklight_scope_search_hint">Nome do ficheiro ou pasta…</string>
+    <string name="booklight_cmd_new_window_keywords">janela,explorar,ficheiros</string>
+    <string name="booklight_cmd_recents_keywords">recentes,últimos,modificados</string>
+    <string name="booklight_cmd_downloads_keywords">transferência,transferências,downloads</string>
+    <string name="booklight_cmd_documents_keywords">docs,documentos</string>
+    <string name="booklight_cmd_starred_keywords">favoritos,com estrela,marcadores</string>
 </resources>

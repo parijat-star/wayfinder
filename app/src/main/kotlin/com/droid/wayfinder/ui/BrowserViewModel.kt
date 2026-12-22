@@ -1582,14 +1582,23 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     } else {
                         null
                     }
-                    list.take(256).forEach { entry ->
-                        if (!entry.isLink && !entry.isServer && !entry.isShare) {
-                            synchronized(visitedBooklightFiles) {
-                                if (visitedBooklightFiles.size >= 1_500) {
-                                    val firstKey = visitedBooklightFiles.keys.firstOrNull()
-                                    if (firstKey != null) visitedBooklightFiles.remove(firstKey)
+                    val knownRootsForBooklight = allKnownRootPaths()
+                    val parentNorm = FsPath.normalize(path)
+                    if (!com.droid.wayfinder.data.BooklightAppSearch.isClutterPath(parentNorm, knownRootsForBooklight, isDir = true) &&
+                        !DirectoryIndex.hasHiddenSegment(parentNorm, knownRootsForBooklight)
+                    ) {
+                        list.take(256).forEach { entry ->
+                            if (!entry.isLink && !entry.isServer && !entry.isShare && !entry.isHidden && !entry.name.startsWith(".")) {
+                                val normEntry = FsPath.normalize(entry.path)
+                                if (!com.droid.wayfinder.data.BooklightAppSearch.isClutterPath(normEntry, knownRootsForBooklight, isDir = entry.isDir)) {
+                                    synchronized(visitedBooklightFiles) {
+                                        if (visitedBooklightFiles.size >= 1_500) {
+                                            val firstKey = visitedBooklightFiles.keys.firstOrNull()
+                                            if (firstKey != null) visitedBooklightFiles.remove(firstKey)
+                                        }
+                                        visitedBooklightFiles[normEntry] = entry
+                                    }
                                 }
-                                visitedBooklightFiles[FsPath.normalize(entry.path)] = entry
                             }
                         }
                     }
@@ -4648,7 +4657,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (enabled) {
             _state.update { it.copy(booklightSearchEnabled = true) }
             SharedUi.setBooklightSearchEnabled(true)
-            syncBooklightIndex(reauthorizeInstalledCert = true, showToast = false)
+            syncBooklightIndex(showToast = false)
         } else {
             _state.update {
                 it.copy(
@@ -4674,17 +4683,17 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
     }
 
-    /** Rebuilds and re-authorizes Wayfinder's Booklight AppSearch index on demand. */
+    /** Rebuilds Wayfinder's Booklight AppSearch index on demand. */
     fun rebuildBooklightIndex() {
         if (picker != null) return
         if (!_state.value.booklightSearchEnabled) {
             SharedUi.setBooklightSearchEnabled(true)
             _state.update { it.copy(booklightSearchEnabled = true) }
         }
-        syncBooklightIndex(reauthorizeInstalledCert = true, showToast = true)
+        syncBooklightIndex(showToast = true)
     }
 
-    private fun syncBooklightIndex(reauthorizeInstalledCert: Boolean = false, showToast: Boolean = false) {
+    private fun syncBooklightIndex(showToast: Boolean = false) {
         if (picker != null || !_state.value.booklightSearchEnabled || !SharedUi.isCurrentApp(app)) return
         val gen = booklightSyncGen.incrementAndGet()
         booklightSyncJob?.cancel()
@@ -4746,6 +4755,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                         }
                     }
 
+                    val localExclusionFilter = com.droid.wayfinder.BooklightAppSearchSync.createLocalExclusionFilter(
+                        context = app,
+                        allowedRoots = allowedRoots,
+                        trashRoot = trashRoot,
+                    )
                     val labels = com.droid.wayfinder.AppShortcutSync.standardLabels(app)
                     val secretKey = com.droid.wayfinder.IntentGuard.token(app)
                     val docs = com.droid.wayfinder.data.BooklightAppSearch.planDocuments(
@@ -4756,15 +4770,15 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                         marks = snapshot.marks,
                         directoryIndex = snapshot.directoryIndex,
                         knownFiles = visibleFiles,
-                        includeHidden = snapshot.showHidden,
+                        includeHidden = false,
                         trashRoot = trashRoot,
                         secretKey = secretKey,
+                        isPathExcluded = localExclusionFilter,
                     )
                     if (!ioCtx.isActive || booklightSyncGen.get() != gen) return@withContext 0 to snapshot.booklightCertStatus
                     val (_, status) = com.droid.wayfinder.BooklightAppSearchSync.publishDocuments(
                         context = app,
                         documents = docs,
-                        reauthorizeInstalledCert = reauthorizeInstalledCert,
                     )
                     docs.size to status
                 }
