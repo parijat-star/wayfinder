@@ -583,6 +583,7 @@ object BooklightAppSearchSync {
             val dirFile = File(dirPath)
             val excluded = (dirPath != rootPath && FileInfo.isSymlink(dirPath)) ||
                 (normTrash != null && FsPath.isWithin(normTrash, dirPath)) ||
+                (dirPath != rootPath && BooklightAppSearch.isTrashDirName(dirFile.name)) ||
                 hasDirExclusionMarker(dirPath) ||
                 (dirPath != rootPath && RecentFiles.isExcludedBuildDir(dirFile.name, dirFile.parentFile))
             dirExcludedMemo[dirPath] = excluded
@@ -594,6 +595,7 @@ object BooklightAppSearchSync {
             val norm = FsPath.normalize(rawPath)
             if (privateDirs.any { FsPath.isWithin(it, norm) }) return@filter true
             if (normTrash != null && FsPath.isWithin(normTrash, norm)) return@filter true
+            if (BooklightAppSearch.isTrashPath(norm)) return@filter true
             val matchedRoot = normalizedRoots.firstOrNull { FsPath.isWithin(it, norm) } ?: return@filter true
             if (FileInfo.isSymlink(norm)) return@filter true
             val nioPath = runCatching { Paths.get(norm) }.getOrNull() ?: return@filter true
@@ -707,6 +709,7 @@ object BooklightAppSearchSync {
     ): Boolean {
         if (!AppShortcuts.isSafeLocalPathSyntax(path, trashRoot)) return false
         val norm = FsPath.normalize(path)
+        if (BooklightAppSearch.isTrashPath(norm)) return false
         if (MainActivity.isPrivateAppPath(context, norm)) return false
         val matchedRoot = allowedRoots.firstOrNull { FsPath.isWithin(it, norm) } ?: return false
         if (AppShortcutSync.hasSymlinkSegment(matchedRoot, norm)) return false
@@ -716,6 +719,7 @@ object BooklightAppSearchSync {
         val canonicalRoot = runCatching { File(matchedRoot).canonicalPath }.getOrNull() ?: return false
         if (!FsPath.isWithin(canonicalRoot, canonicalTarget)) return false
         if (MainActivity.isPrivateAppPath(context, canonicalTarget)) return false
+        if (BooklightAppSearch.isTrashPath(canonicalTarget)) return false
         if (trashRoot != null) {
             val canonicalTrash = runCatching { File(trashRoot).canonicalPath }.getOrDefault(trashRoot)
             if (FsPath.isWithin(canonicalTrash, canonicalTarget)) return false

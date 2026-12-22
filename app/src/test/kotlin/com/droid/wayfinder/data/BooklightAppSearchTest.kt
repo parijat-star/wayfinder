@@ -268,4 +268,60 @@ class BooklightAppSearchTest {
             assertFalse("Expected clutter item '$clutter' to be excluded, got $names", clutter in names)
         }
     }
+
+    @Test
+    fun trashStorageAndVolumeTrashFoldersAreUnconditionallyExcludedFromIndexingAndLaunchResolution() {
+        val trashPaths = listOf(
+            "$primaryRoot/.Wayfinder-Trash/deleted-wayfinder.pdf",
+            "$primaryRoot/.trash-storage/deleted-android.pdf",
+            "$primaryRoot/.trash-storage/sub/nested.txt",
+            "/storage/USB-1/.Trash/usb-deleted.docx",
+            "/storage/USB-1/.Trashes/501/mac-deleted.jpg",
+            "/storage/USB-1/.Trash-1000/files/linux-deleted.md",
+            "$primaryRoot/Download/.trashed-1700000000-photo.jpg",
+        )
+        val trashEntries = trashPaths.map { p ->
+            FileEntry(p, FsPath.name(p), isDir = false, size = 128L, modified = 1_700_000_500_000L)
+        }
+        val trashDirs = DirectoryIndex.EMPTY.withEntries(
+            listOf(
+                IndexedDirectory("$primaryRoot/.trash-storage", ".trash-storage", isHidden = true, depth = 1, source = DirectorySource.VISITED),
+                IndexedDirectory("/storage/USB-1/.Trash", ".Trash", isHidden = true, depth = 1, source = DirectorySource.VISITED),
+                IndexedDirectory("/storage/USB-1/.Trashes", ".Trashes", isHidden = true, depth = 1, source = DirectorySource.VISITED),
+                IndexedDirectory("/storage/USB-1/.Trash-1000", ".Trash-1000", isHidden = true, depth = 1, source = DirectorySource.VISITED),
+            ),
+        )
+        // Even if starred, pinned, AND includeHidden = true, no trash folder or file may be indexed.
+        val docs = BooklightAppSearch.planDocuments(
+            primaryStorageRoot = primaryRoot,
+            rootLabels = mapOf(primaryRoot to "Internal storage", "/storage/USB-1" to "USB"),
+            pins = listOf("$primaryRoot/.trash-storage", "/storage/USB-1/.Trash"),
+            marks = Marks(starred = trashPaths.toSet()),
+            directoryIndex = trashDirs,
+            knownFiles = trashEntries + FileEntry("$primaryRoot/Documents/Keep.pdf", "Keep.pdf", isDir = false, size = 64L, modified = 1_700_000_500_000L),
+            includeHidden = true,
+            trashRoot = trashRoot,
+            secretKey = secretKey,
+        )
+        assertEquals(listOf("Keep.pdf"), docs.map { it.name })
+
+        // Launch resolution must also unconditionally reject every trash path even with a valid HMAC token and ledger entry.
+        for (p in trashPaths) {
+            val id = BooklightAppSearch.documentId(p, secretKey)
+            val tok = BooklightAppSearch.computeLaunchToken(secretKey, id, p)
+            assertNull(
+                "resolveTargetPath must reject trash path $p",
+                BooklightAppSearch.resolveTargetPath(
+                    secretKey = secretKey,
+                    documentId = id,
+                    presentedToken = tok,
+                    localFallbackPath = p,
+                    ledger = mapOf(id to p),
+                    trashRoot = trashRoot,
+                    isSafeLocalTarget = { true },
+                    isValidRemoteTarget = { true },
+                ),
+            )
+        }
+    }
 }

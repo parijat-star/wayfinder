@@ -104,14 +104,23 @@ object BooklightAppSearch {
     private const val MAX_ID_LEN = 64
     private const val TOKEN_HEX_LEN = 64
 
-    internal val EXCLUDED_CLUTTER_DIR_NAMES_LOWER: Set<String> = setOf(
+    internal val TRASH_DIR_NAMES_LOWER: Set<String> = setOf(
+        ".wayfinder-trash",
+        ".trash-storage",
+        ".trash",
+        ".trashes",
+        "\$recycle.bin",
+    )
+
+    internal val EXCLUDED_CLUTTER_DIR_NAMES_LOWER: Set<String> = TRASH_DIR_NAMES_LOWER + setOf(
         "build",
         "node_modules",
         "__pycache__",
         "cmakefiles",
         "deriveddata",
         "pods",
-        ".wayfinder-trash",
+        ".nomedia",
+        "pyvenv.cfg",
         ".thumbnails",
         ".git",
         ".gradle",
@@ -121,7 +130,6 @@ object BooklightAppSearch {
         ".venv",
         "lost.dir",
         "lost+found",
-        "\$recycle.bin",
         "system volume information",
     )
 
@@ -191,6 +199,31 @@ object BooklightAppSearch {
         return out
     }
 
+    /** True when [name] is a Wayfinder, Android (`.trash-storage`), Linux/FreeDesktop (`.Trash`, `.Trash-<uid>`), macOS (`.Trashes`), or Windows (`$RECYCLE.BIN`) trash folder. */
+    fun isTrashDirName(name: String): Boolean {
+        val lower = name.lowercase(Locale.ROOT)
+        if (lower in TRASH_DIR_NAMES_LOWER) return true
+        if (lower.startsWith(".trash-") && lower.length > ".trash-".length &&
+            lower.substring(".trash-".length).all { it in '0'..'9' }
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /** True when [normPath] is or lies inside any known trash directory or names an Android `.trashed-*` file. */
+    fun isTrashPath(normPath: String): Boolean {
+        val rawRel = when {
+            FsPath.isLocalFile(normPath) -> normPath
+            FsPath.isRemote(normPath) -> RemoteUri.relOf(normPath)
+            else -> return false
+        }
+        val segs = rawRel.split('/').filter { it.isNotEmpty() }
+        if (segs.isEmpty()) return false
+        if (segs.any(::isTrashDirName)) return true
+        return segs.last().lowercase(Locale.ROOT).startsWith(".trashed-")
+    }
+
     /** True when [name] is a compiler intermediate, partial download, backup/swap file, or OS/Android junk marker. */
     fun isClutterFileName(name: String): Boolean {
         if (name.isBlank()) return true
@@ -216,6 +249,7 @@ object BooklightAppSearch {
         rootPaths: Collection<String>,
         isDir: Boolean,
     ): Boolean {
+        if (isTrashPath(normPath)) return true
         val relSegs = when {
             FsPath.isLocalFile(normPath) -> {
                 val matchingRoot = rootPaths
@@ -242,7 +276,11 @@ object BooklightAppSearch {
                 return true
             }
         }
-        if (!isDir && isClutterFileName(relSegs.last())) {
+        val leaf = relSegs.last()
+        if (leaf.lowercase(Locale.ROOT) in EXCLUDED_JUNK_FILE_NAMES_LOWER) {
+            return true
+        }
+        if (!isDir && isClutterFileName(leaf)) {
             return true
         }
         return false
@@ -345,6 +383,7 @@ object BooklightAppSearch {
             val norm = FsPath.normalize(rawPath)
             if (FsPath.isVirtual(norm) || FsPath.isZip(norm)) return null
             if (normTrash != null && FsPath.isWithin(normTrash, norm)) return null
+            if (isTrashPath(norm)) return null
             if (!isIndexableItemPath(norm)) return null
             if (isClutterPath(norm, rootPathSet, isDir)) return null
             if (!includeHidden && !explicitUserKeep && DirectoryIndex.hasHiddenSegment(norm, rootPathSet)) {
@@ -557,6 +596,7 @@ object BooklightAppSearch {
         if (!verifyLaunchToken(secretKey, cleanId, norm, presentedToken)) return null
         if (FsPath.isVirtual(norm) || FsPath.isZip(norm)) return null
         if (trashRoot != null && FsPath.isWithin(FsPath.normalize(trashRoot), norm)) return null
+        if (isTrashPath(norm)) return null
 
         return when {
             FsPath.isLocalFile(norm) ->

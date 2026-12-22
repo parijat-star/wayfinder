@@ -789,11 +789,27 @@ class BooklightAppSearchIntegrationTest {
         harness.dir("Android/media/com.whatsapp/WhatsApp Images")
         harness.file("Android/media/com.whatsapp/WhatsApp Images/IMG_001.jpg", "jpg")
 
-        // Turn on "Show hidden files" and actively browse into the .nomedia tree to test tab/visited leak paths
+        // System .trash-storage and removable/Linux volume trash folders (even if starred)
+        harness.dir(".trash-storage")
+        val sysTrashed = harness.file(".trash-storage/sys-deleted.pdf", "trashed-pdf").path
+        harness.dir(".Trash")
+        val linuxTrashed = harness.file(".Trash/linux-deleted.txt", "trashed-txt").path
+        harness.dir(".Trashes/501")
+        val macTrashed = harness.file(".Trashes/501/mac-deleted.jpg", "trashed-jpg").path
+        harness.dir(".Trash-1000/files")
+        val fdTrashed = harness.file(".Trash-1000/files/fd-deleted.md", "trashed-md").path
+
+        // Star the trashed items to verify explicit user marks cannot override trash exclusion
+        harness.vm.toggleStar(listOf(sysTrashed, linuxTrashed, macTrashed, fdTrashed))
+        harness.settle()
+
+        // Turn on "Show hidden files" and actively browse into .nomedia and .trash-storage trees
         harness.vm.toggleHidden()
         harness.vm.navigate(harness.pathOf("Pictures/PrivateStickers"))
         harness.settle()
         harness.vm.navigate(harness.pathOf("Pictures/PrivateStickers/NestedPack"))
+        harness.settle()
+        harness.vm.navigate(harness.pathOf(".trash-storage"))
         harness.settle()
 
         // Enable Booklight search and force a full rebuild
@@ -813,6 +829,8 @@ class BooklightAppSearchIntegrationTest {
             "node_modules", "leftpad", "index.js",
             "Android", "com.whatsapp", "IMG_001.jpg",
             "partial.crdownload", "scratch.tmp", "Thumbs.db", "notes.txt~",
+            ".trash-storage", "sys-deleted.pdf", ".Trash", "linux-deleted.txt",
+            ".Trashes", "mac-deleted.jpg", ".Trash-1000", "fd-deleted.md",
         )) {
             assertFalse("Expected clutter '$forbidden' to be excluded, got $indexedNames", forbidden in indexedNames)
         }
@@ -820,6 +838,36 @@ class BooklightAppSearchIntegrationTest {
             "No path inside PrivateStickers (.nomedia) may enter AppSearch: $indexedPaths",
             indexedPaths.none { it.contains("PrivateStickers") },
         )
+        assertTrue(
+            "No trash path may enter AppSearch: $indexedPaths",
+            indexedPaths.none { BooklightAppSearch.isTrashPath(it) },
+        )
+
+        // Launch guard: BooklightAppSearchSync.resolveIncomingLaunch must reject every trash path even with a valid token
+        val secretKey = IntentGuard.token(app)
+        for (trashedPath in listOf(sysTrashed, linuxTrashed, macTrashed, fdTrashed)) {
+            val tid = BooklightAppSearch.documentId(trashedPath, secretKey)
+            val ttok = BooklightAppSearch.computeLaunchToken(secretKey, tid, trashedPath)
+            app.getSharedPreferences(BooklightAppSearchSync.LEDGER_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(tid, trashedPath)
+                .commit()
+            val intent = BooklightAppSearchSync.buildLaunchIntent(
+                context = app,
+                documentId = tid,
+                launchToken = ttok,
+                localFallbackPath = trashedPath,
+                revealInFolder = false,
+            )
+            org.junit.Assert.assertNull(
+                "resolveIncomingLaunch must reject trashed file $trashedPath",
+                BooklightAppSearchSync.resolveIncomingLaunch(app, intent),
+            )
+            assertFalse(
+                "isSafeLocalFileOrDirectory must reject trashed file $trashedPath",
+                BooklightAppSearchSync.isSafeLocalFileOrDirectory(app, trashedPath),
+            )
+        }
     }
 
     @Suppress("DEPRECATION")
