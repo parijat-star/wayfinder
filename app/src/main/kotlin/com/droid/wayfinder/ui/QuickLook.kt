@@ -58,6 +58,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,8 +90,13 @@ import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.MediaPreviewSupport
 import com.droid.wayfinder.data.sortEntries
 import com.droid.wayfinder.data.SortKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 private const val TEXT_PREVIEW_BYTES = 256 * 1024
@@ -574,29 +580,107 @@ private fun ImagePreview(vm: BrowserViewModel, e: FileEntry, uri: Uri) {
     )
 }
 
+internal data class PdfPageBounds(val width: Int, val height: Int)
+
+internal interface PdfPageSource : AutoCloseable {
+    val pageCount: Int
+    fun renderPage(index: Int, maxWidth: Int, maxHeight: Int): ImageBitmap?
+}
+
+internal const val PDF_MAX_PAGE_WIDTH = 1400
+internal const val PDF_MAX_PAGE_HEIGHT = 2048
+private const val PDF_OPEN_TIMEOUT_MS = 15_000L
+private val pdfDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+internal fun computeBoundedPdfPageSize(
+    pageWidth: Int,
+    pageHeight: Int,
+    maxWidth: Int = PDF_MAX_PAGE_WIDTH,
+    maxHeight: Int = PDF_MAX_PAGE_HEIGHT,
+): PdfPageBounds? {
+    if (pageWidth <= 0 || pageHeight <= 0 || maxWidth <= 0 || maxHeight <= 0) return null
+    val scale = minOf(maxWidth.toFloat() / pageWidth, maxHeight.toFloat() / pageHeight)
+    val bmpWidth = (pageWidth * scale).toInt().coerceIn(1, maxWidth)
+    val bmpHeight = (pageHeight * scale).toInt().coerceIn(1, maxHeight)
+    return PdfPageBounds(bmpWidth, bmpHeight)
+}
+
+private class PlatformPdfPageSource(
+    private val fd: ParcelFileDescriptor,
+    private val renderer: PdfRenderer,
+) : PdfPageSource {
+    override val pageCount: Int get() = renderer.pageCount
+
+    override fun renderPage(index: Int, maxWidth: Int, maxHeight: Int): ImageBitmap? =
+        renderer.openPage(index).use { p ->
+            val bounds = computeBoundedPdfPageSize(p.width, p.height, maxWidth, maxHeight) ?: return@use null
+            val bmp = Bitmap.createBitmap(bounds.width, bounds.height, Bitmap.Config.ARGB_8888)
+            bmp.eraseColor(android.graphics.Color.WHITE)
+            p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            bmp.asImageBitmap()
+        }
+
+    override fun close() {
+        runCatching { renderer.close() }
+        runCatching { fd.close() }
+    }
+}
+
+private fun openPlatformPdfPageSource(file: File): PdfPageSource {
+    val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    return try {
+        PlatformPdfPageSource(fd, PdfRenderer(fd))
+    } catch (t: Throwable) {
+        runCatching { fd.close() }
+        throw t
+    }
+}
+
+internal val LocalPdfPreviewLoader =
+    staticCompositionLocalOf<suspend (File) -> List<ImageBitmap>> { ::renderPdfPages }
+
+private suspend fun renderPdfPages(file: File): List<ImageBitmap> =
+    renderPdfPagesWithOpener(file)
+
+internal suspend fun renderPdfPagesWithOpener(
+    file: File,
+    openTimeoutMs: Long = PDF_OPEN_TIMEOUT_MS,
+    opener: suspend (File) -> PdfPageSource = ::openPlatformPdfPageSource,
+): List<ImageBitmap> =
+    withContext(pdfDispatcher) {
+        var source: PdfPageSource? = null
+        try {
+            val opened = withContext(NonCancellable) {
+                withTimeoutOrNull(openTimeoutMs) {
+                    opener(file).also { source = it }
+                }
+            } ?: run {
+                currentCoroutineContext().ensureActive()
+                return@withContext emptyList()
+            }
+            source = opened
+            currentCoroutineContext().ensureActive()
+            val pageCount = opened.pageCount.coerceIn(0, PDF_PREVIEW_PAGES)
+            (0 until pageCount).mapNotNull { i ->
+                currentCoroutineContext().ensureActive()
+                opened.renderPage(i, PDF_MAX_PAGE_WIDTH, PDF_MAX_PAGE_HEIGHT)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            emptyList()
+        } catch (_: LinkageError) {
+            emptyList()
+        } finally {
+            runCatching { source?.close() }
+        }
+    }
+
 @Composable
 private fun PdfPreview(e: FileEntry) {
-    val pages by produceState<List<ImageBitmap>?>(null, e.path) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                ParcelFileDescriptor.open(File(e.path), ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                    PdfRenderer(fd).use { r ->
-                        (0 until minOf(r.pageCount, PDF_PREVIEW_PAGES)).mapNotNull { i ->
-                            r.openPage(i).use { p ->
-                                if (p.width <= 0 || p.height <= 0) return@use null
-                                val scale = minOf(1400f / p.width, 2048f / p.height)
-                                val bmpWidth = (p.width * scale).toInt().coerceAtLeast(1)
-                                val bmpHeight = (p.height * scale).toInt().coerceAtLeast(1)
-                                val bmp = Bitmap.createBitmap(bmpWidth, bmpHeight, Bitmap.Config.ARGB_8888)
-                                bmp.eraseColor(android.graphics.Color.WHITE)
-                                p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                bmp.asImageBitmap()
-                            }
-                        }
-                    }
-                }
-            }.getOrDefault(emptyList())
-        }
+    val pdfLoader = LocalPdfPreviewLoader.current
+    val pages by produceState<List<ImageBitmap>?>(null, e.path, pdfLoader) {
+        value = pdfLoader(File(e.path))
     }
     val listState = rememberLazyListState()
     when {

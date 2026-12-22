@@ -12,7 +12,7 @@ import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
-import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
+import java.util.zip.GZIPInputStream
 
 /** Quick Look summary of an archive: the first entries (name, size, dir), the entry count, total size and lock flag. */
 data class ZipSummary(
@@ -490,8 +490,25 @@ class ZipFileSystem : FileSystem {
 
         fun openTar(f: File): TarArchiveInputStream {
             val raw = FileInputStream(f).buffered(64 * 1024)
-            val stream: InputStream = if (isGz(f)) GzipCompressorInputStream(raw, true) else raw
-            return TarArchiveInputStream(stream, "UTF-8")
+            var stream: InputStream? = null
+            try {
+                stream = if (isGz(f)) {
+                    BoundedInputStream(
+                        input = GZIPInputStream(raw),
+                        limit = STREAM_EXTRACT_LIMITS.maxTotalBytes,
+                        what = f.name,
+                        archiveSize = f.length(),
+                        limits = STREAM_EXTRACT_LIMITS,
+                    )
+                } else {
+                    raw
+                }
+                return TarArchiveInputStream(stream, "UTF-8")
+            } catch (t: Throwable) {
+                runCatching { stream?.close() }
+                runCatching { raw.close() }
+                throw t
+            }
         }
 
         /**

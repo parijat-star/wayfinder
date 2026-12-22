@@ -988,41 +988,52 @@ class FileOperations(
         val seenDirs = HashSet<String>()
         val isGz = archivePath.endsWith(".tar.gz", ignoreCase = true) || archivePath.endsWith(".tgz", ignoreCase = true)
         try {
-            val raw = repo.fs(archivePath).openInput(archivePath).buffered(64 * 1024)
-            val inStream: java.io.InputStream = if (isGz) org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream(raw, true) else raw
-            org.apache.commons.compress.archivers.tar.TarArchiveInputStream(inStream, "UTF-8").use { tin ->
-                var e = tin.nextEntry
-                while (e != null) {
-                    check()
-                    if (++entries > limits.maxEntries) throw IOException("This archive has too many entries (over ${limits.maxEntries})")
-                    val rel = FileInfo.safeZipEntryPath(e.name)
-                    if (rel == null && e.name.replace('\\', '/').split('/').any { it == ".." }) throw IOException("Unsafe path in archive: ${e.name}")
-                    if (ZipFileSystem.isSafeTarEntry(e) && rel != null) {
-                        val segs = rel.split('/')
-                        val target = FsPath.child(outDir, rel)
-                        if (outCanonical != null &&
-                            !java.io.File(target).canonicalPath.startsWith(outCanonical)
-                        ) throw IOException("Unsafe path in archive: ${e.name}")
-                        recordNormalizedEntryPath(rel, e.isDirectory, seenFiles, seenDirs, caseInsensitive = foldCase)
-                        if (e.isDirectory) ensureExtractDir(outDir, target, rel, localKernelCheck) else {
-                            FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
-                            checkLocalExtractFileTarget(target, rel, localKernelCheck)
-                            fs.openOutput(target).useCommit { out ->
-                                val buf = ByteArray(128 * 1024)
-                                while (true) {
-                                    check()
-                                    val n = tin.read(buf)
-                                    if (n < 0) break
-                                    written += n
-                                    limits.check(written, total)
-                                    out.write(buf, 0, n)
-                                    state = state.copy(doneBytes = (state.doneBytes + n / 2).coerceAtMost(total), current = segs.last())
-                                    onProgress(state)
+            repo.fs(archivePath).openInput(archivePath).buffered(64 * 1024).use { raw ->
+                val inStream: java.io.InputStream = if (isGz) {
+                    BoundedInputStream(
+                        input = java.util.zip.GZIPInputStream(raw),
+                        limit = limits.maxTotalBytes,
+                        what = FsPath.name(archivePath),
+                        archiveSize = total,
+                        limits = limits,
+                    )
+                } else {
+                    raw
+                }
+                org.apache.commons.compress.archivers.tar.TarArchiveInputStream(inStream, "UTF-8").use { tin ->
+                    var e = tin.nextEntry
+                    while (e != null) {
+                        check()
+                        if (++entries > limits.maxEntries) throw IOException("This archive has too many entries (over ${limits.maxEntries})")
+                        val rel = FileInfo.safeZipEntryPath(e.name)
+                        if (rel == null && e.name.replace('\\', '/').split('/').any { it == ".." }) throw IOException("Unsafe path in archive: ${e.name}")
+                        if (ZipFileSystem.isSafeTarEntry(e) && rel != null) {
+                            val segs = rel.split('/')
+                            val target = FsPath.child(outDir, rel)
+                            if (outCanonical != null &&
+                                !java.io.File(target).canonicalPath.startsWith(outCanonical)
+                            ) throw IOException("Unsafe path in archive: ${e.name}")
+                            recordNormalizedEntryPath(rel, e.isDirectory, seenFiles, seenDirs, caseInsensitive = foldCase)
+                            if (e.isDirectory) ensureExtractDir(outDir, target, rel, localKernelCheck) else {
+                                FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
+                                checkLocalExtractFileTarget(target, rel, localKernelCheck)
+                                fs.openOutput(target).useCommit { out ->
+                                    val buf = ByteArray(128 * 1024)
+                                    while (true) {
+                                        check()
+                                        val n = tin.read(buf)
+                                        if (n < 0) break
+                                        written += n
+                                        limits.check(written, total)
+                                        out.write(buf, 0, n)
+                                        state = state.copy(doneBytes = (state.doneBytes + n / 2).coerceAtMost(total), current = segs.last())
+                                        onProgress(state)
+                                    }
                                 }
                             }
                         }
+                        e = tin.nextEntry
                     }
-                    e = tin.nextEntry
                 }
             }
         } catch (e: IOException) {

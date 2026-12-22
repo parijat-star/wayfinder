@@ -3,6 +3,7 @@
 
 package com.droid.wayfinder
 
+import com.droid.wayfinder.data.ExtractLimits
 import com.droid.wayfinder.data.FileOperations
 import com.droid.wayfinder.data.FileRepository
 import com.droid.wayfinder.data.FsPath
@@ -20,6 +21,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.util.zip.GZIPOutputStream
 
 class TarAndPhoneTest {
 
@@ -346,6 +349,91 @@ class TarAndPhoneTest {
         val extractedFile = File(extractedDir, "subfolder/data.txt")
         assertTrue(extractedFile.exists())
         assertEquals("Extract me please!", extractedFile.readText())
+    }
+
+    @Test
+    fun testTarGzExtractionRejectsDecompressionBombAndCorruptGzip() = runBlocking {
+        // Highly compressible 2 MiB payload compressed to a few kilobytes of .tar.gz
+        val bombTarGz = tmp.newFile("bomb.tar.gz")
+        val payload = ByteArray(2 * 1024 * 1024) { 0 }
+        FileOutputStream(bombTarGz).use { fos ->
+            GZIPOutputStream(fos).use { gzos ->
+                TarArchiveOutputStream(gzos).use { tos ->
+                    val entry = TarArchiveEntry("zeros.bin")
+                    entry.size = payload.size.toLong()
+                    tos.putArchiveEntry(entry)
+                    tos.write(payload)
+                    tos.closeArchiveEntry()
+                }
+            }
+        }
+        assertTrue("Expected high compression ratio", bombTarGz.length() < 64 * 1024)
+
+        val outParent = tmp.newFolder("bomb-out")
+        val localFs = LocalFileSystem()
+        val ops = FileOperations(FileRepository(localFs, localFs, null))
+        val tightLimits = ExtractLimits(
+            maxEntries = 100,
+            maxTotalBytes = 256L * 1024L,
+            maxRatio = 20,
+            ratioFloorBytes = 64L * 1024L,
+        )
+        var threw = false
+        try {
+            ops.extract(bombTarGz.path, outParent.path, limits = tightLimits, onProgress = {})
+        } catch (_: IOException) {
+            threw = true
+        }
+        assertTrue("Expected IOException when .tar.gz exceeds decompression bounds", threw)
+
+        // Corrupt gzip header must fail cleanly without leaking file descriptors.
+        val corruptTarGz = tmp.newFile("corrupt.tar.gz").apply {
+            writeBytes(byteArrayOf(0x00, 0x01, 0x02, 0x03))
+        }
+        var openFailed = false
+        try {
+            ZipFileSystem.openTar(corruptTarGz).use { it.nextEntry }
+        } catch (_: IOException) {
+            openFailed = true
+        }
+        assertTrue("Expected IOException on corrupt gzip header", openFailed)
+        assertTrue("Corrupt file should be deletable after failed open", corruptTarGz.delete())
+    }
+
+    @Test
+    fun testZipFileSystemOpenTarRejectsGzipDecompressionBomb() {
+        // 34 MiB of zeros inside a .tar.gz compresses to ~35 KiB (> 900x expansion ratio),
+        // exceeding ZipFileSystem.STREAM_EXTRACT_LIMITS (ratioFloorBytes = 32 MiB, maxExpansionRatio = 100).
+        val bombTarGz = tmp.newFile("stream-bomb.tar.gz")
+        val chunk = ByteArray(1024 * 1024)
+        val totalBytes = 34L * 1024L * 1024L
+        FileOutputStream(bombTarGz).use { fos ->
+            GZIPOutputStream(fos).use { gzos ->
+                TarArchiveOutputStream(gzos).use { tos ->
+                    val entry = TarArchiveEntry("huge.bin")
+                    entry.size = totalBytes
+                    tos.putArchiveEntry(entry)
+                    repeat(34) { tos.write(chunk) }
+                    tos.closeArchiveEntry()
+                }
+            }
+        }
+        assertTrue("Expected tiny compressed bomb", bombTarGz.length() < 128 * 1024)
+
+        var threw = false
+        try {
+            ZipFileSystem.openTar(bombTarGz).use { tin ->
+                val e = tin.nextEntry
+                assertNotNull(e)
+                val buf = ByteArray(64 * 1024)
+                while (tin.read(buf) >= 0) {
+                    // Drain until BoundedInputStream trips.
+                }
+            }
+        } catch (_: IOException) {
+            threw = true
+        }
+        assertTrue("Expected IOException when ZipFileSystem.openTar exceeds gzip ratio bound", threw)
     }
 
     @Test

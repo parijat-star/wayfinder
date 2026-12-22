@@ -31,6 +31,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
+import java.net.InetAddress
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
@@ -132,7 +133,7 @@ class WebDavIntegrationTest {
         files["/base/My File #1.txt"] = "spaces".toByteArray()
         files["/base/sub/deep.bin"] = ByteArray(300_000) { (it % 251).toByte() }
         server.dispatcher = dispatcher
-        server.start()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
         root = "dav://127.0.0.1:${server.port}/base"
         fs = WebDavFileSystem(CredentialProvider { SmbCred(user, password) })
     }
@@ -267,7 +268,7 @@ class WebDavIntegrationTest {
                 return MockResponse().setResponseCode(200).setBody("pwned")
             }
         }
-        otherServer.start()
+        otherServer.start(InetAddress.getByName("127.0.0.1"), 0)
         try {
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {

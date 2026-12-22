@@ -6,9 +6,12 @@ package com.droid.wayfinder.data
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,7 +26,7 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.InetSocketAddress
+import java.net.InetAddress
 import java.net.URL
 import java.net.URLDecoder
 import java.util.Base64
@@ -36,7 +39,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class OneDriveAuthAndStoreTest {
 
     private lateinit var ctx: Context
-    private var server: HttpServer? = null
+    private var server: MockWebServer? = null
 
     private class FakeXorCipher : TokenCipher {
         override fun encrypt(plain: String): String =
@@ -59,7 +62,7 @@ class OneDriveAuthAndStoreTest {
 
     @After
     fun tearDown() {
-        server?.stop(0)
+        runCatching { server?.shutdown() }
         server = null
     }
 
@@ -133,35 +136,37 @@ class OneDriveAuthAndStoreTest {
 
     @Test
     fun loopbackPkceFlowCompletesAndRejectsStateMismatch() = runBlocking {
-        val srv = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val srv = MockWebServer()
         server = srv
         var capturedCodeVerifier: String? = null
-        srv.createContext("/common/oauth2/v2.0/token") { ex ->
-            val body = ex.requestBody.bufferedReader().readText()
-            val params = body.split('&').associate {
-                val idx = it.indexOf('=')
-                URLDecoder.decode(it.substring(0, idx), "UTF-8") to URLDecoder.decode(it.substring(idx + 1), "UTF-8")
-            }
-            capturedCodeVerifier = params["code_verifier"]
-            val resp = """{"access_token":"AT_LOOP_1","refresh_token":"RT_LOOP_1","expires_in":3600}""".toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, resp.size.toLong())
-            ex.responseBody.use { it.write(resp) }
+        srv.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                when (request.requestUrl?.encodedPath) {
+                    "/common/oauth2/v2.0/token" -> {
+                        val body = request.body.readUtf8()
+                        val params = body.split('&').associate {
+                            val idx = it.indexOf('=')
+                            URLDecoder.decode(it.substring(0, idx), "UTF-8") to URLDecoder.decode(it.substring(idx + 1), "UTF-8")
+                        }
+                        capturedCodeVerifier = params["code_verifier"]
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody("""{"access_token":"AT_LOOP_1","refresh_token":"RT_LOOP_1","expires_in":3600}""")
+                    }
+                    "/v1.0/me" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"displayName":"Alex Personal","userPrincipalName":"alex@outlook.com"}""")
+                    "/v1.0/me/drive" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"id":"DRV123","driveType":"personal","quota":{"total":107374182400,"used":10737418240}}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
         }
-        srv.createContext("/v1.0/me") { ex ->
-            val resp = """{"displayName":"Alex Personal","userPrincipalName":"alex@outlook.com"}""".toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, resp.size.toLong())
-            ex.responseBody.use { it.write(resp) }
-        }
-        srv.createContext("/v1.0/me/drive") { ex ->
-            val resp = """{"id":"DRV123","driveType":"personal","quota":{"total":107374182400,"used":10737418240}}""".toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, resp.size.toLong())
-            ex.responseBody.use { it.write(resp) }
-        }
-        srv.start()
-        val base = "http://127.0.0.1:${srv.address.port}"
+        srv.start(InetAddress.getByName("127.0.0.1"), 0)
+        val base = "http://127.0.0.1:${srv.port}"
 
         val store = OneDriveAccountStore(ctx, cipher = FakeXorCipher())
         val auth = OneDriveAuthManager(
@@ -226,57 +231,58 @@ class OneDriveAuthAndStoreTest {
     fun deviceCodePollingAndSingleFlightConcurrentRefresh() = runBlocking {
         val pollCounter = AtomicInteger(0)
         val refreshCounter = AtomicInteger(0)
-        val srv = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val srv = MockWebServer()
         server = srv
-
-        srv.createContext("/common/oauth2/v2.0/devicecode") { ex ->
-            val resp = """
-                {
-                  "device_code": "DEV_CODE_1",
-                  "user_code": "ABCD-EFGH",
-                  "verification_uri": "https://microsoft.com/devicelogin",
-                  "expires_in": 600,
-                  "interval": 1,
-                  "message": "Enter ABCD-EFGH"
+        srv.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                when (request.requestUrl?.encodedPath) {
+                    "/common/oauth2/v2.0/devicecode" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(
+                            """
+                            {
+                              "device_code": "DEV_CODE_1",
+                              "user_code": "ABCD-EFGH",
+                              "verification_uri": "https://microsoft.com/devicelogin",
+                              "expires_in": 600,
+                              "interval": 1,
+                              "message": "Enter ABCD-EFGH"
+                            }
+                            """.trimIndent(),
+                        )
+                    "/common/oauth2/v2.0/token" -> {
+                        val body = request.body.readUtf8()
+                        val (code, json) = if (body.contains("device_code")) {
+                            when (pollCounter.incrementAndGet()) {
+                                1 -> 400 to """{"error":"authorization_pending"}"""
+                                else -> 200 to """{"access_token":"AT_DEV_1","refresh_token":"RT_DEV_1","expires_in":3600}"""
+                            }
+                        } else if (body.contains("refresh_token=REVOKED_RT")) {
+                            400 to """{"error":"invalid_grant","error_description":"Token has been revoked"}"""
+                        } else {
+                            Thread.sleep(60) // widen race window so all 10 threads arrive concurrently
+                            val n = refreshCounter.incrementAndGet()
+                            200 to """{"access_token":"AT_REFRESHED_$n","refresh_token":"RT_DEV_2","expires_in":3600}"""
+                        }
+                        MockResponse()
+                            .setResponseCode(code)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody(json)
+                    }
+                    "/v1.0/me" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"displayName":"Contoso Work","mail":"alex@contoso.com"}""")
+                    "/v1.0/me/drive" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"id":"DRV_BIZ","driveType":"business","quota":{"total":5497558138880,"used":137438953472}}""")
+                    else -> MockResponse().setResponseCode(404)
                 }
-            """.trimIndent().toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, resp.size.toLong())
-            ex.responseBody.use { it.write(resp) }
         }
-        srv.createContext("/common/oauth2/v2.0/token") { ex ->
-            val body = ex.requestBody.bufferedReader().readText()
-            val (code, json) = if (body.contains("device_code")) {
-                when (pollCounter.incrementAndGet()) {
-                    1 -> 400 to """{"error":"authorization_pending"}"""
-                    else -> 200 to """{"access_token":"AT_DEV_1","refresh_token":"RT_DEV_1","expires_in":3600}"""
-                }
-            } else if (body.contains("refresh_token=REVOKED_RT")) {
-                400 to """{"error":"invalid_grant","error_description":"Token has been revoked"}"""
-            } else {
-                Thread.sleep(60) // widen race window so all 10 threads arrive concurrently
-                val n = refreshCounter.incrementAndGet()
-                200 to """{"access_token":"AT_REFRESHED_$n","refresh_token":"RT_DEV_2","expires_in":3600}"""
-            }
-            val bytes = json.toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(code, bytes.size.toLong())
-            ex.responseBody.use { it.write(bytes) }
-        }
-        srv.createContext("/v1.0/me") { ex ->
-            val bytes = """{"displayName":"Contoso Work","mail":"alex@contoso.com"}""".toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, bytes.size.toLong())
-            ex.responseBody.use { it.write(bytes) }
-        }
-        srv.createContext("/v1.0/me/drive") { ex ->
-            val bytes = """{"id":"DRV_BIZ","driveType":"business","quota":{"total":5497558138880,"used":137438953472}}""".toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, bytes.size.toLong())
-            ex.responseBody.use { it.write(bytes) }
-        }
-        srv.start()
-        val base = "http://127.0.0.1:${srv.address.port}"
+        srv.start(InetAddress.getByName("127.0.0.1"), 0)
+        val base = "http://127.0.0.1:${srv.port}"
 
         val store = OneDriveAccountStore(ctx, cipher = FakeXorCipher())
         val auth = OneDriveAuthManager(
@@ -337,28 +343,28 @@ class OneDriveAuthAndStoreTest {
         }
 
         // 2. End-to-end OAuth callback over explicit IPv4 (127.0.0.1) AND IPv6 ([::1]) while redirect_uri remains http://localhost:<port>
-        val srv = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val srv = MockWebServer()
         server = srv
-        srv.createContext("/common/oauth2/v2.0/token") { ex ->
-            val resp = """{"access_token":"AT_DUAL","refresh_token":"RT_DUAL","expires_in":3600}""".toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, resp.size.toLong())
-            ex.responseBody.use { it.write(resp) }
+        srv.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                when (request.requestUrl?.encodedPath) {
+                    "/common/oauth2/v2.0/token" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"access_token":"AT_DUAL","refresh_token":"RT_DUAL","expires_in":3600}""")
+                    "/v1.0/me" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"displayName":"Dual Loopback","userPrincipalName":"dual@outlook.com"}""")
+                    "/v1.0/me/drive" -> MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody("""{"id":"DRV_DUAL","driveType":"personal","quota":{"total":1000,"used":100}}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
         }
-        srv.createContext("/v1.0/me") { ex ->
-            val resp = """{"displayName":"Dual Loopback","userPrincipalName":"dual@outlook.com"}""".toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, resp.size.toLong())
-            ex.responseBody.use { it.write(resp) }
-        }
-        srv.createContext("/v1.0/me/drive") { ex ->
-            val resp = """{"id":"DRV_DUAL","driveType":"personal","quota":{"total":1000,"used":100}}""".toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, resp.size.toLong())
-            ex.responseBody.use { it.write(resp) }
-        }
-        srv.start()
-        val base = "http://127.0.0.1:${srv.address.port}"
+        srv.start(InetAddress.getByName("127.0.0.1"), 0)
+        val base = "http://127.0.0.1:${srv.port}"
 
         val store = OneDriveAccountStore(ctx, cipher = FakeXorCipher())
         val auth = OneDriveAuthManager(

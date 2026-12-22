@@ -97,6 +97,31 @@ class ZipAdvancedAndCryptoTest {
         assertEquals(66, derived.size)
     }
 
+    @Test
+    fun winZipAesCtrCipherMatchesKnownKeystreamVectorsAcrossBatchBoundary() {
+        // Verify little-endian counter blocks 1, 2, and 257 (first block after the 4 KiB refill)
+        // against OpenSSL-derived AES-128 and AES-256 single-block known-answer vectors.
+        val key128 = ByteArray(16) { it.toByte() }
+        val buf128 = ByteArray(257 * 16)
+        WinZipAesCtrCipher(key128).apply {
+            processInPlace(buf128, 0, buf128.size)
+            clear()
+        }
+        assertEquals("e37cd363dd7c87a09aff0e3e60e09c82", hex(buf128.copyOfRange(0, 16)))
+        assertEquals("fb8ae31ba5db9cad97364d8722d47326", hex(buf128.copyOfRange(16, 32)))
+        assertEquals("6d820fbb3ae162cdae0387ea5a1a7bfd", hex(buf128.copyOfRange(256 * 16, 257 * 16)))
+
+        val key256 = ByteArray(32) { it.toByte() }
+        val buf256 = ByteArray(257 * 16)
+        WinZipAesCtrCipher(key256).apply {
+            processInPlace(buf256, 0, buf256.size)
+            clear()
+        }
+        assertEquals("c7b519846a11411cd6ac07cb03f801a8", hex(buf256.copyOfRange(0, 16)))
+        assertEquals("4ef4b88bebd54953c37ffaf66efaca7b", hex(buf256.copyOfRange(16, 32)))
+        assertEquals("7ab7df3fef9b90c7503292e0204741a7", hex(buf256.copyOfRange(256 * 16, 257 * 16)))
+    }
+
     // ------------------------------------------------------------------ Compression levels (unencrypted)
 
     @Test
