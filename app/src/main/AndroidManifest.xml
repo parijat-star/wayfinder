@@ -197,7 +197,7 @@
         <!-- Home-screen collection widgets (Starred & Color tags) -->
         <receiver
             android:name=".widget.CollectionWidgetProvider"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/widget_collection_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -234,7 +234,7 @@
         <!-- Home-screen 1x1 file or folder shortcut widget -->
         <receiver
             android:name=".widget.ShortcutWidgetProvider"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/widget_shortcut_label">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

@@ -338,11 +338,37 @@ class ShortcutWidgetsIntegrationTest {
 
     @Test
     fun configureActivityRejectsInvalidWidgetIdAndLeavesValidIdOpenUntilConfirmed() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
         val invalid = Robolectric.buildActivity(ShortcutWidgetConfigureActivity::class.java, Intent()).setup()
         assertTrue(invalid.get().isFinishing)
         assertEquals(Activity.RESULT_CANCELED, shadowOf(invalid.get()).resultCode)
         invalid.destroy()
 
+        val unknownIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 777)
+        }
+        val unknown = Robolectric.buildActivity(ShortcutWidgetConfigureActivity::class.java, unknownIntent).setup()
+        assertTrue(unknown.get().isFinishing)
+        assertEquals(Activity.RESULT_CANCELED, shadowOf(unknown.get()).resultCode)
+        unknown.destroy()
+
+        val shadowMgr = shadowOf(AppWidgetManager.getInstance(app))
+        val foreignInfo = android.appwidget.AppWidgetProviderInfo().apply {
+            provider = ComponentName(app, com.droid.wayfinder.widget.CollectionWidgetProvider::class.java)
+        }
+        shadowMgr.addBoundWidget(99, foreignInfo)
+        val foreignIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 99)
+        }
+        val foreign = Robolectric.buildActivity(ShortcutWidgetConfigureActivity::class.java, foreignIntent).setup()
+        assertTrue(foreign.get().isFinishing)
+        assertEquals(Activity.RESULT_CANCELED, shadowOf(foreign.get()).resultCode)
+        foreign.destroy()
+
+        val ownedInfo = android.appwidget.AppWidgetProviderInfo().apply {
+            provider = ComponentName(app, ShortcutWidgetProvider::class.java)
+        }
+        shadowMgr.addBoundWidget(88, ownedInfo)
         val validIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
             putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 88)
         }

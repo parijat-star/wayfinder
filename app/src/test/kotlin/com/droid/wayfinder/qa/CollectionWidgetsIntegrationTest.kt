@@ -666,7 +666,34 @@ class CollectionWidgetsIntegrationTest {
         assertEquals(Activity.RESULT_CANCELED, shadowOf(invalidController.get()).resultCode)
         invalidController.destroy()
 
-        // Valid widget ID saves config and returns RESULT_OK.
+        // Unknown / unbound widget ID finishes immediately with RESULT_CANCELED.
+        val unknownIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 777)
+        }
+        val unknownController = Robolectric.buildActivity(CollectionWidgetConfigureActivity::class.java, unknownIntent).setup()
+        assertTrue(unknownController.get().isFinishing)
+        assertEquals(Activity.RESULT_CANCELED, shadowOf(unknownController.get()).resultCode)
+        unknownController.destroy()
+
+        // Foreign-provider widget ID finishes immediately with RESULT_CANCELED.
+        val shadowMgr = shadowOf(AppWidgetManager.getInstance(app))
+        val foreignInfo = android.appwidget.AppWidgetProviderInfo().apply {
+            provider = android.content.ComponentName(app, com.droid.wayfinder.widget.ShortcutWidgetProvider::class.java)
+        }
+        shadowMgr.addBoundWidget(99, foreignInfo)
+        val foreignIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 99)
+        }
+        val foreignController = Robolectric.buildActivity(CollectionWidgetConfigureActivity::class.java, foreignIntent).setup()
+        assertTrue(foreignController.get().isFinishing)
+        assertEquals(Activity.RESULT_CANCELED, shadowOf(foreignController.get()).resultCode)
+        foreignController.destroy()
+
+        // Valid owned widget ID stays open until confirmed.
+        val ownedInfo = android.appwidget.AppWidgetProviderInfo().apply {
+            provider = android.content.ComponentName(app, CollectionWidgetProvider::class.java)
+        }
+        shadowMgr.addBoundWidget(42, ownedInfo)
         val validIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
             putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, 42)
         }
