@@ -25,7 +25,7 @@ enum class Protocol(val scheme: String, val label: String, val defaultPort: Int)
 
   companion object {
     fun fromScheme(s: String): Protocol? =
-      when (s.lowercase()) {
+      when (s.lowercase(Locale.ROOT)) {
         "smb",
         "cifs" -> SMB
         "dav",

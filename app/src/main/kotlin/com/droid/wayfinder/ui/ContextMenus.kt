@@ -556,7 +556,13 @@ fun MenuHost(menu: MenuController) {
                 is MenuEntry.Item -> {
                   val isSubOpen = activeSubmenuIndex == idx
                   val req =
-                    if (e.enabled) parentRequesters.getOrPut(idx) { FocusRequester() } else null
+                    if (e.enabled) {
+                      remember(parentRequesters, idx) {
+                        parentRequesters.getOrPut(idx) { FocusRequester() }
+                      }
+                    } else {
+                      null
+                    }
                   ContextMenuItemRow(
                     entry = e,
                     isSubmenuExpanded = isSubOpen,
@@ -655,8 +661,13 @@ fun MenuHost(menu: MenuController) {
                   MenuEntry.Divider -> HorizontalDivider(Modifier.padding(vertical = 4.dp))
                   is MenuEntry.Item -> {
                     val subReq =
-                      if (subEntry.enabled) subRequesters.getOrPut(subIdx) { FocusRequester() }
-                      else null
+                      if (subEntry.enabled) {
+                        remember(subRequesters, subIdx) {
+                          subRequesters.getOrPut(subIdx) { FocusRequester() }
+                        }
+                      } else {
+                        null
+                      }
                     ContextMenuItemRow(
                       entry = subEntry,
                       isSubmenuExpanded = false,

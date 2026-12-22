@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
+import java.util.Locale
 
 /**
  * Resolves local shared-storage media files to their indexed [MediaStore] content URIs
@@ -42,7 +43,7 @@ object LocalMediaStoreUri {
    * Returns the [MediaStore] collection for [fileName] / [mimeType], or `null` for non-media files.
    */
   fun collectionFor(fileName: String, mimeType: String? = null): MediaCollection? {
-    val normalizedMime = mimeType?.trim()?.lowercase().orEmpty()
+    val normalizedMime = mimeType?.trim()?.lowercase(Locale.ROOT).orEmpty()
     when {
       normalizedMime.startsWith("image/") -> return MediaCollection.Images
       normalizedMime.startsWith("video/") -> return MediaCollection.Video

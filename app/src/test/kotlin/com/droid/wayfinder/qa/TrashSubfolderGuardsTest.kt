@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -187,7 +188,7 @@ class TrashSubfolderGuardsTest {
 
     // PreviewPane hides Rename/Pin/Star/Share controls when inspecting a trashed file, while
     // keeping Properties
-    rule.onNodeWithText("notes.txt")
+    rule.onAllNodesWithText("notes.txt").onFirst().assertIsDisplayed()
     rule.onAllNodesWithText("Rename").assertCountEquals(0)
     rule.onAllNodesWithText("Share").assertCountEquals(0)
     rule.onAllNodesWithContentDescription("Rename").assertCountEquals(0)

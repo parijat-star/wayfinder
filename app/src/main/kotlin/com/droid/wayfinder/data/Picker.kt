@@ -3,6 +3,8 @@
 
 package com.droid.wayfinder.data
 
+import java.util.Locale
+
 enum class PickerMode {
   OpenFile,
   OpenTree,
@@ -43,9 +45,9 @@ object MimeFilter {
    * empty list accepts all.
    */
   fun matches(mime: String?, patterns: List<String>): Boolean {
-    val ps = patterns.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+    val ps = patterns.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
     if (ps.isEmpty() || "*/*" in ps || "*" in ps) return true
-    val m = mime?.lowercase() ?: return false
+    val m = mime?.lowercase(Locale.ROOT) ?: return false
     return ps.any { p ->
       if (p.endsWith("/*")) m.substringBefore('/') == p.substringBefore('/') else m == p
     }

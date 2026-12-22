@@ -7,6 +7,8 @@ import android.app.Application
 import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -124,7 +126,7 @@ class OneDriveUiTest {
     vm.showConnectOneDriveDialog()
 
     composeRule.setContent {
-      val s = vm.state.value
+      val s by vm.state.collectAsState()
       WayfinderTheme(dark = true) {
         ConnectOneDriveDialog(vm = vm, s = s)
       }
