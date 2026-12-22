@@ -13,6 +13,7 @@ androidxExifInterface = "1.4.2"
 coroutines = "1.10.2"
 junit = "4.13.2"
 kotlin = "2.3.20"
+ktfmtGradle = "0.29.0"
 nav3Core = "1.0.1"
 
 [libraries]
@@ -42,3 +43,4 @@ kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-t
 [plugins]
 android-application = { id = "com.android.application", version.ref = "androidGradlePlugin" }
 compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+ktfmt = { id = "com.ncorti.ktfmt.gradle", version.ref = "ktfmtGradle" }

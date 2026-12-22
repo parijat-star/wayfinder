@@ -44,6 +44,11 @@ abstract class GenerateOAuthBuildConfigTask : DefaultTask() {
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
+  alias(libs.plugins.ktfmt)
+}
+
+ktfmt {
+  googleStyle()
 }
 
 base.archivesName.set("Wayfinder")
