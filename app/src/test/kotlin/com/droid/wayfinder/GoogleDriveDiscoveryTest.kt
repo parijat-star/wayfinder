@@ -15,6 +15,7 @@ import com.droid.wayfinder.data.GoogleDriveManager
 import com.droid.wayfinder.data.SafMount
 import com.droid.wayfinder.data.SystemDocumentsBridge
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -70,7 +71,10 @@ class GoogleDriveDiscoveryTest {
                 authority = GoogleDriveManager.DOCS_AUTHORITY
                 exported = true
                 grantUriPermissions = true
-                applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = docsPkg }
+                applicationInfo = android.content.pm.ApplicationInfo().apply {
+                    packageName = docsPkg
+                    flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM
+                }
             },
         )
         shadowPm.addIntentFilterForProvider(
@@ -188,7 +192,10 @@ class GoogleDriveDiscoveryTest {
                 authority = GoogleDriveManager.DOCS_AUTHORITY
                 exported = true
                 grantUriPermissions = true
-                applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = docsPkg }
+                applicationInfo = android.content.pm.ApplicationInfo().apply {
+                    packageName = docsPkg
+                    flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM
+                }
             },
         )
         shadowPm.addIntentFilterForProvider(
@@ -706,5 +713,34 @@ class GoogleDriveDiscoveryTest {
         } finally {
             prefs.edit().clear().commit()
         }
+    }
+
+    @Test
+    fun isDriveDocumentUri_matchesExactAuthorityWithOptionalUserPrefixOnly() {
+        assertTrue(
+            GoogleDriveManager.isDriveDocumentUri(
+                "content://com.google.android.apps.docs.storage/tree/acc%3D1%3B0",
+            ),
+        )
+        assertTrue(
+            GoogleDriveManager.isDriveDocumentUri(
+                "content://10@com.google.android.apps.docs.storage/tree/acc%3D1%3B0",
+            ),
+        )
+        assertFalse(
+            GoogleDriveManager.isDriveDocumentUri(
+                "content://com.evil.com.google.android.apps.docs.storage/tree/acc%3D1%3B0",
+            ),
+        )
+        assertFalse(
+            GoogleDriveManager.isDriveDocumentUri(
+                "content://com.evil.docs.storage/tree/acc%3D1%3B0",
+            ),
+        )
+        assertFalse(
+            GoogleDriveManager.isDriveDocumentUri(
+                "content://com.evil.provider/com.google.android.apps.docs.storage/file",
+            ),
+        )
     }
 }

@@ -618,7 +618,7 @@ class DropboxAuthAndRestTest {
         assertEquals(wsB.accountId, store.findByDropboxAccountId("dbid:AAHCASE123")?.accountId)
         assertNull(store.findByDropboxAccountId("dbid:aahcase123"))
 
-        // Auth-expired error messages expose displayLabel, never raw opaque dbid-<hex> key
+        // Auth-expired error messages never expose raw email or opaque dbid-<hex> key
         ctx.getSharedPreferences(DropboxAccountStore.PREFS_NAME, Context.MODE_PRIVATE)
             .edit().remove("tok_${wsA.accountId}").commit()
         val coldStore = DropboxAccountStore(ctx, cipher = TestCipher)
@@ -629,10 +629,12 @@ class DropboxAuthAndRestTest {
         } catch (e: RemoteAuthException) {
             assertEquals("dropbox://${wsA.accountId}", e.host)
             val topMsg = e.message.orEmpty()
-            assertTrue(topMsg.contains("Dropbox · Acme Corp (alex@example.com)"))
+            assertEquals("Sign in required", topMsg)
+            assertFalse(topMsg.contains("alex@example.com"))
             assertFalse(topMsg.contains("dbid-"))
             val msg = e.cause?.message.orEmpty()
-            assertTrue(msg.contains("Dropbox · Acme Corp (alex@example.com)"))
+            assertTrue(msg.contains("Not signed in to Dropbox"))
+            assertFalse(msg.contains("alex@example.com"))
             assertFalse(msg.contains("dbid-"))
         }
     }

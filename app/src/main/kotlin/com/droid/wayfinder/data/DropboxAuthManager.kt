@@ -4,6 +4,7 @@
 package com.droid.wayfinder.data
 
 import android.net.Uri
+import com.droid.wayfinder.BuildConfig
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -64,28 +65,56 @@ internal data class DropboxRedirectResult(
  * coroutine is actively awaiting one, and never persists callback query parameters to disk.
  */
 internal object DropboxOAuthCallbackBus {
-    private val pending = AtomicReference<CompletableDeferred<DropboxRedirectResult>?>(null)
+    private class PendingRedirect(
+        val expectedState: String,
+        val expectedScheme: String,
+        val deferred: CompletableDeferred<DropboxRedirectResult>,
+    )
 
-    fun register(deferred: CompletableDeferred<DropboxRedirectResult>) {
-        pending.getAndSet(deferred)?.cancel()
+    private val pending = AtomicReference<PendingRedirect?>(null)
+
+    fun register(
+        deferred: CompletableDeferred<DropboxRedirectResult>,
+        expectedState: String,
+        expectedScheme: String = DropboxAuthManager.REDIRECT_SCHEME,
+    ) {
+        pending.getAndSet(PendingRedirect(expectedState, expectedScheme, deferred))?.deferred?.cancel()
     }
 
     fun unregister(deferred: CompletableDeferred<DropboxRedirectResult>) {
-        pending.compareAndSet(deferred, null)
+        while (true) {
+            val current = pending.get() ?: return
+            if (current.deferred !== deferred) return
+            if (pending.compareAndSet(current, null)) return
+        }
     }
 
-    fun deliver(uri: Uri?): Boolean {
+    fun deliver(
+        uri: Uri?,
+        expectedScheme: String = DropboxAuthManager.REDIRECT_SCHEME,
+    ): Boolean {
         if (uri == null) return false
-        if (!uri.scheme.equals(DropboxAuthManager.REDIRECT_SCHEME, ignoreCase = true) ||
+        if (!uri.scheme.equals(expectedScheme, ignoreCase = true) ||
             !uri.host.equals(DropboxAuthManager.REDIRECT_HOST, ignoreCase = true)
         ) {
             return false
         }
-        val waiter = pending.getAndSet(null) ?: return false
-        return waiter.complete(
+        val entry = pending.get() ?: return false
+        if (!uri.scheme.equals(entry.expectedScheme, ignoreCase = true)) return false
+        val returnedState = uri.getQueryParameter("state")?.take(512).orEmpty()
+        if (entry.expectedState.isEmpty() || returnedState.isEmpty() ||
+            !MessageDigest.isEqual(
+                entry.expectedState.toByteArray(Charsets.UTF_8),
+                returnedState.toByteArray(Charsets.UTF_8),
+            )
+        ) {
+            return false
+        }
+        if (!pending.compareAndSet(entry, null)) return false
+        return entry.deferred.complete(
             DropboxRedirectResult(
                 code = uri.getQueryParameter("code")?.take(1024),
-                state = uri.getQueryParameter("state")?.take(512),
+                state = returnedState,
                 error = uri.getQueryParameter("error")?.take(256),
                 errorDescription = uri.getQueryParameter("error_description")?.take(512),
             ),
@@ -95,7 +124,7 @@ internal object DropboxOAuthCallbackBus {
 
 /**
  * Dropbox OAuth 2.0 public-client manager supporting:
- * 1. **System Browser Redirect + PKCE (`S256`)** (`com.droid.wayfinder.dropbox://oauth` with `token_access_type=offline`)
+ * 1. **System Browser Redirect + PKCE (`S256`)** (`<packageName>.dropbox://oauth` with `token_access_type=offline`)
  * 2. **No-Redirect PKCE Code Copy/Paste** (`redirect_uri` omitted — works on any device or custom App Key with zero redirect setup)
  * 3. **Single-flight automatic `refresh_token` access-token renewal** per connected account
  */
@@ -105,7 +134,10 @@ class DropboxAuthManager(
     private val apiBaseUrl: String = DEFAULT_API_BASE_URL,
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
     clientOverride: OkHttpClient? = null,
+    val redirectScheme: String = REDIRECT_SCHEME,
 ) {
+    val redirectUri: String
+        get() = "$redirectScheme://$REDIRECT_HOST"
     private val http: OkHttpClient = clientOverride ?: OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
@@ -121,10 +153,14 @@ class DropboxAuthManager(
         const val DEFAULT_AUTHORIZE_URL = "https://www.dropbox.com/oauth2/authorize"
         const val DEFAULT_API_BASE_URL = "https://api.dropboxapi.com"
         const val DEFAULT_CONTENT_BASE_URL = "https://content.dropboxapi.com"
-        const val BUNDLED_PUBLIC_APP_KEY = "prf937kdbc0vpc5"
-        const val REDIRECT_SCHEME = "com.droid.wayfinder.dropbox"
+        const val BUNDLED_PUBLIC_APP_KEY = BuildConfig.DROPBOX_APP_KEY
+        const val REDIRECT_SCHEME = "${BuildConfig.APPLICATION_ID}.dropbox"
         const val REDIRECT_HOST = "oauth"
         const val REDIRECT_URI = "$REDIRECT_SCHEME://$REDIRECT_HOST"
+
+        fun redirectScheme(packageName: String): String = "$packageName.dropbox"
+
+        fun redirectUri(packageName: String): String = "${redirectScheme(packageName)}://$REDIRECT_HOST"
         const val SCOPES = "files.metadata.read files.content.read files.content.write account_info.read"
         const val APP_CONSOLE_URL = "https://www.dropbox.com/developers/apps"
 
@@ -182,12 +218,12 @@ class DropboxAuthManager(
         val clampedTimeoutMs = timeoutMillis.coerceIn(5_000L, 300_000L)
 
         val deferred = CompletableDeferred<DropboxRedirectResult>()
-        DropboxOAuthCallbackBus.register(deferred)
+        DropboxOAuthCallbackBus.register(deferred, expectedState, redirectScheme)
         val authCode = try {
             val authorizeUrlBuilder = authorizeBaseUrl.toHttpUrl().newBuilder()
                 .addQueryParameter("client_id", appKey)
                 .addQueryParameter("response_type", "code")
-                .addQueryParameter("redirect_uri", REDIRECT_URI)
+                .addQueryParameter("redirect_uri", redirectUri)
                 .addQueryParameter("scope", SCOPES)
                 .addQueryParameter("token_access_type", "offline")
                 .addQueryParameter("state", expectedState)
@@ -228,7 +264,7 @@ class DropboxAuthManager(
             exchangeAuthorizationCode(
                 appKey = appKey,
                 code = authCode,
-                redirectUri = REDIRECT_URI,
+                redirectUri = redirectUri,
                 codeVerifier = verifier,
             )
         }
@@ -316,22 +352,26 @@ class DropboxAuthManager(
         val lock = refreshLocks.getOrPut(key) { Any() }
         synchronized(lock) {
             val acc = store.getAccount(key)
-            val label = acc?.displayLabel ?: "Dropbox"
             val current = store.getTokens(key)
-                ?: "Not signed in to $label. Please sign in again.".let { detail ->
-                    throw RemoteAuthException("${RemoteUri.DROPBOX_SCHEME}://$key", IOException(detail), detail)
-                }
+                ?: throw RemoteAuthException(
+                    "${RemoteUri.DROPBOX_SCHEME}://$key",
+                    IOException("Not signed in to Dropbox. Please sign in again."),
+                )
             if (current.accessToken.isNotBlank() && clockMillis() + 60_000L < current.expiresAtMillis) {
                 return current.accessToken
             }
             if (current.refreshToken.isBlank()) {
-                val detail = "Dropbox session expired for $label. Please sign in again."
-                throw RemoteAuthException("${RemoteUri.DROPBOX_SCHEME}://$key", IOException(detail), detail)
+                throw RemoteAuthException(
+                    "${RemoteUri.DROPBOX_SCHEME}://$key",
+                    IOException("Dropbox session expired. Please sign in again."),
+                )
             }
             val appKey = effectiveAppKey(acc?.appKey)
             if (!isValidAppKey(appKey)) {
-                val detail = "Missing Dropbox App Key for $label."
-                throw RemoteAuthException("${RemoteUri.DROPBOX_SCHEME}://$key", IOException(detail), detail)
+                throw RemoteAuthException(
+                    "${RemoteUri.DROPBOX_SCHEME}://$key",
+                    IOException("Missing Dropbox App Key."),
+                )
             }
 
             val form = FormBody.Builder()
@@ -349,8 +389,10 @@ class DropboxAuthManager(
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     if (resp.code == 400 || resp.code == 401) {
-                        val detail = "Dropbox authorization expired for $label: ${extractOAuthError(raw)}"
-                        throw RemoteAuthException("${RemoteUri.DROPBOX_SCHEME}://$key", IOException(detail), detail)
+                        throw RemoteAuthException(
+                            "${RemoteUri.DROPBOX_SCHEME}://$key",
+                            IOException("Dropbox authorization expired: ${extractOAuthError(raw)}"),
+                        )
                     }
                     throw IOException("Couldn't refresh Dropbox token (HTTP ${resp.code}): ${extractOAuthError(raw)}")
                 }
@@ -512,7 +554,7 @@ class DropboxAuthManager(
             detail.contains("max_users", ignoreCase = true) ||
             detail.contains("additional users", ignoreCase = true) ||
             detail.contains("user_limit", ignoreCase = true)
-        return if (appKey == BUNDLED_PUBLIC_APP_KEY && isUserLimit) {
+        return if (BUNDLED_PUBLIC_APP_KEY.isNotEmpty() && appKey == BUNDLED_PUBLIC_APP_KEY && isUserLimit) {
             "$detail (Tip: expand \"Advanced: Custom Dropbox App Key\" to connect with your own free key.)"
         } else {
             detail

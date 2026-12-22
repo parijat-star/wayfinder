@@ -33,7 +33,15 @@ import java.util.concurrent.TimeUnit
 open class RemoteAuthException(
     val host: String,
     cause: Throwable? = null,
-    message: String = "Sign in required for $host",
+    message: String = if (host.contains('@') ||
+        host.startsWith("dropbox://", ignoreCase = true) ||
+        host.startsWith("onedrive://", ignoreCase = true) ||
+        host.startsWith("gdrive://", ignoreCase = true)
+    ) {
+        "Sign in required"
+    } else {
+        "Sign in required for $host"
+    },
 ) : IOException(message, cause)
 
 class SmbAuthException(host: String, cause: Throwable? = null) : RemoteAuthException(host, cause)

@@ -170,7 +170,8 @@
         <activity
             android:name=".DropboxOAuthCallbackActivity"
             android:exported="true"
-            android:launchMode="singleTask"
+            android:launchMode="singleInstance"
+            android:taskAffinity=""
             android:noHistory="true"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.NoDisplay">
@@ -179,7 +180,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
-                    android:scheme="com.droid.wayfinder.dropbox"
+                    android:scheme="${applicationId}.dropbox"
                     android:host="oauth" />
             </intent-filter>
         </activity>

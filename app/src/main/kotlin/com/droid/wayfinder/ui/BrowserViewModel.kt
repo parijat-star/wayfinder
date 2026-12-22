@@ -209,7 +209,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     internal val oneDriveAuth = OneDriveAuthManager(oneDriveStore)
     internal val onedrive = OneDriveRestFileSystem(app, oneDriveAuth)
     internal val dropboxStore = DropboxAccountStore(app)
-    internal val dropboxAuth = DropboxAuthManager(dropboxStore)
+    internal val dropboxAuth = DropboxAuthManager(dropboxStore, redirectScheme = DropboxAuthManager.redirectScheme(app.packageName))
     internal val dropbox = DropboxRestFileSystem(app, dropboxStore, dropboxAuth)
     private val docFs = DocFileSystem(app)
     private val phoneFs = PhoneFileSystem(app)
@@ -5805,6 +5805,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         s.mounts.forEach { add(FsPath.normalize(it.path)) }
         s.driveAccounts.filter { it.isMounted }.mapNotNull { it.mountPath }.forEach { add(FsPath.normalize(it)) }
         s.oneDriveAccounts.forEach { add(FsPath.normalize(it.rootPath)) }
+        s.dropboxAccounts.forEach { add(FsPath.normalize(it.rootPath)) }
         s.pairedPhone?.takeIf { it.isMounted && it.path != FsPath.PHONE_ROOT }?.let { add(FsPath.normalize(it.path)) }
         if (s.phoneConnected) add(FsPath.PHONE_ROOT)
         s.linuxRootPath?.let { add(FsPath.normalize(it)) }
@@ -5853,6 +5854,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 }
             }
             s.oneDriveAccounts.forEach { acc ->
+                add(IndexedDirectory(FsPath.normalize(acc.rootPath), acc.sidebarTitle, depth = 0, source = DirectorySource.ROOT))
+            }
+            s.dropboxAccounts.forEach { acc ->
                 add(IndexedDirectory(FsPath.normalize(acc.rootPath), acc.sidebarTitle, depth = 0, source = DirectorySource.ROOT))
             }
             s.linuxRootPath?.let { lp ->
@@ -6494,7 +6498,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     fun signOutOneDrive(accountId: String) {
         val acc = oneDriveStore.getAccount(accountId)
-        val rootPath = "onedrive://$accountId"
+        val rootPath = acc?.rootPath ?: "${RemoteUri.ONEDRIVE_SCHEME}://${OneDriveAccountStore.sanitizeAccountKey(accountId)}"
         oneDriveStore.remove(accountId)
         onedrive.disconnect(accountId)
         val fallback = roots().firstOrNull()?.path ?: FsPath.RECENTS_ROOT
@@ -6832,6 +6836,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     children = st.tree.children.filterKeys { !FsPath.isWithin(rootPath, it) },
                     expanded = st.tree.expanded.filterTo(HashSet()) { !FsPath.isWithin(rootPath, it) },
                 ),
+                recentFolders = st.recentFolders.filter { !FsPath.isWithin(rootPath, it) },
+                directoryIndex = st.directoryIndex.removedWithin(rootPath),
             )
         }
         refreshMounts()
