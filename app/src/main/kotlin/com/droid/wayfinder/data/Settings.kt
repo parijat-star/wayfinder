@@ -60,6 +60,11 @@ class Settings(context: Context) {
         get() = runCatching { ThemeMode.valueOf(p.getString("theme", null) ?: "") }.getOrDefault(ThemeMode.System)
         set(v) = p.edit().putString("theme", v.name).apply()
 
+    /** When the file operations row (Cut, Copy, Paste, ...) shows above the file list. */
+    var fileOpsBar: FileOpsBarMode
+        get() = runCatching { FileOpsBarMode.valueOf(p.getString("fileOpsBar", null) ?: "") }.getOrDefault(FileOpsBarMode.Auto)
+        set(v) = p.edit().putString("fileOpsBar", v.name).apply()
+
     var touchHold: TouchHold
         get() = runCatching { TouchHold.valueOf(p.getString("touchHold", null) ?: "") }.getOrDefault(TouchHold.Auto)
         set(v) = p.edit().putString("touchHold", v.name).apply()

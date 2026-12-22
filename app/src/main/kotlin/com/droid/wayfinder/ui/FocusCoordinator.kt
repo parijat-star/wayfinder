@@ -60,6 +60,7 @@ internal class FocusCoordinator {
     var activeQuickLookLastRequester: FocusRequester? = null
     var activeQuickLookBodyLastRequester: FocusRequester? = null
     var activeQuickLookMediaActions by mutableStateOf<QuickLookMediaActions?>(null)
+    var activeFileOpsRequester: FocusRequester? = null
     var activeFileListRequester: FocusRequester? = null
     private val sidebarItems = LinkedHashMap<FocusRequester, Float>()
     private val focusedAuxZones = HashSet<Any>()
@@ -105,6 +106,10 @@ internal class FocusCoordinator {
 
     fun requestToolbarLast(): Boolean =
         activeToolbarLastRequester?.let { fr -> runCatching { fr.requestFocus() }.getOrDefault(false) } == true
+
+    /** First enabled button of the file operations row; false while the row is hidden. */
+    fun requestFileOpsFirst(): Boolean =
+        activeFileOpsRequester?.let { fr -> runCatching { fr.requestFocus() }.getOrDefault(false) } == true
 
     fun requestPreviewFirst(): Boolean =
         activePreviewFirstRequester?.let { fr -> runCatching { fr.requestFocus() }.getOrDefault(false) } == true

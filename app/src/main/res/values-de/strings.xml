@@ -1188,4 +1188,15 @@
     <string name="kind_apk">Android-App</string>
     <string name="kind_text">Textdatei</string>
     <string name="kind_other">Datei</string>
+    <string name="tooltip_paste">Einfügen (Strg+V)</string>
+    <string name="tooltip_new_folder">Neuer Ordner (Strg+Umschalt+N)</string>
+    <string name="tooltip_select_all">Alle auswählen (Strg+A)</string>
+    <string name="tooltip_new_text_file">Neue Textdatei (Strg+Umschalt+M)</string>
+    <string name="tooltip_duplicate">Duplizieren (Strg+D)</string>
+    <string name="tooltip_copy_path">Pfad kopieren (Strg+Umschalt+C)</string>
+    <string name="settings_file_ops_title">Schaltflächen für Dateiaktionen</string>
+    <string name="settings_file_ops_subtitle">Zeigt Ausschneiden, Kopieren, Löschen, Umbenennen und weitere Aktionen in einer Zeile über der Dateiliste. „Auto“ zeigt sie nur auf schmalen Touchscreens.</string>
+    <string name="settings_file_ops_auto">Auto</string>
+    <string name="settings_file_ops_on">Ein</string>
+    <string name="settings_file_ops_off">Aus</string>
 </resources>

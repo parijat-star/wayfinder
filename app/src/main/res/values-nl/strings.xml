@@ -1188,4 +1188,15 @@
     <string name="kind_apk">Android-app</string>
     <string name="kind_text">Tekstbestand</string>
     <string name="kind_other">Bestand</string>
+    <string name="tooltip_paste">Plakken (Ctrl+V)</string>
+    <string name="tooltip_new_folder">Nieuwe map (Ctrl+Shift+N)</string>
+    <string name="tooltip_select_all">Alles selecteren (Ctrl+A)</string>
+    <string name="tooltip_new_text_file">Nieuw tekstbestand (Ctrl+Shift+M)</string>
+    <string name="tooltip_duplicate">Dupliceren (Ctrl+D)</string>
+    <string name="tooltip_copy_path">Pad kopiëren (Ctrl+Shift+C)</string>
+    <string name="settings_file_ops_title">Knoppen voor bestandsbewerkingen</string>
+    <string name="settings_file_ops_subtitle">Toont Knippen, Kopiëren, Verwijderen, Naam wijzigen en andere acties in een rij boven de bestandslijst. Automatisch toont ze alleen op smalle aanraakschermen.</string>
+    <string name="settings_file_ops_auto">Automatisch</string>
+    <string name="settings_file_ops_on">Aan</string>
+    <string name="settings_file_ops_off">Uit</string>
 </resources>

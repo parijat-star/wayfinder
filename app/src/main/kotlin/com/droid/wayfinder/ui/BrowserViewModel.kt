@@ -34,6 +34,7 @@ import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FileKind
 import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FileOperations
+import com.droid.wayfinder.data.FileOpsBarMode
 import com.droid.wayfinder.data.FileRepository
 import com.droid.wayfinder.data.GoogleDriveManager
 import com.droid.wayfinder.data.GooglebookEcosystem
@@ -441,6 +442,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             columnOrder = settings.columnOrder,
             columnWidths = settings.columnWidths,
             statusBarVisible = settings.statusBarVisible,
+            fileOpsBar = settings.fileOpsBar,
             touchHold = settings.touchHold,
             hideStatusBar = SharedUi.hideStatusBar.value,
             secondaryWindow = secondaryWindow,
@@ -3738,6 +3740,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         _state.update { it.copy(zoom = z) }
     }
 
+    fun setFileOpsBar(mode: FileOpsBarMode) { settings.fileOpsBar = mode; _state.update { it.copy(fileOpsBar = mode) } }
     fun setTouchHold(mode: TouchHold) { settings.touchHold = mode; _state.update { it.copy(touchHold = mode) } }
 
     fun setThemeMode(mode: ThemeMode) {

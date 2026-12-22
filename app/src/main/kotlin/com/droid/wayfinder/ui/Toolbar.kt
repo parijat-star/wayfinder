@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -43,12 +44,21 @@ import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.VerticalSplit
 import androidx.compose.material.icons.outlined.ViewColumn
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
+import androidx.compose.material.icons.outlined.AppRegistration
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.CopyAll
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentCut
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteForever
@@ -142,6 +152,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -221,7 +232,10 @@ fun Toolbar(
             selectionToolbarState(tab.path, selectedEntries, inTrash = tabInTrash)
         }
         val inputTakesPrecedence = s.addressEditing || searchFocusPending || searchFieldFocused || tab.query.isNotEmpty() || showExpandedCompactSearch
-        val showCompactSelectionMode = wide <= 960.dp && selectionActions.showToolbarActions && !inputTakesPrecedence
+        val compactSelection = wide <= 960.dp && selectionActions.showToolbarActions && !inputTakesPrecedence
+        // The file operations row replaces the contextual selection bar/actions while it shows.
+        val fileOpsRow = s.showsFileOpsBar(isCompact, hasDesktopCaption)
+        val showCompactSelectionMode = compactSelection && !fileOpsRow
         BackHandler(enabled = s.addressEditing) {
             vm.setAddressEditing(false)
             vm.setTextFocus(false)
@@ -233,7 +247,7 @@ fun Toolbar(
             compactSearchOpen = false
             searchFocusPending = false
         }
-        BackHandler(enabled = showCompactSelectionMode) {
+        BackHandler(enabled = compactSelection) {
             vm.clearSelection()
         }
         Column(Modifier.fillMaxWidth()) {
@@ -387,14 +401,14 @@ fun Toolbar(
                     )
                 }
                 if (wide > 960.dp) {
-                    if (selectionActions.showToolbarActions) SelectionActions(vm, selectionActions)
+                    if (selectionActions.showToolbarActions && !fileOpsRow) SelectionActions(vm, selectionActions)
                     else ViewToggle(vm, tab.viewMode, s.dualPane, spotlightActive = s.onboarding.isSpotlight)
                 }
                 if (wide > 760.dp) SortButton(vm, s)
                 OverflowMenu(
                     vm = vm,
                     s = s,
-                    showViewItems = wide <= 960.dp || selectionActions.showToolbarActions,
+                    showViewItems = wide <= 960.dp || (selectionActions.showToolbarActions && !fileOpsRow),
                     showSortItems = wide <= 760.dp,
                     hasDesktopCaption = hasDesktopCaption,
                     isCompactViewport = isCompact,
@@ -1641,6 +1655,94 @@ private fun CompactSelectionBar(
     }
 }
 
+/**
+ * File operations row above the file list (see [showsFileOpsBar]), so touch users without right-click can
+ * reach the common file actions. Buttons grey out when they don't apply, and never move: the ones used most
+ * on a selection come first so they fit on a 360.dp phone, and More has the full per-file menu.
+ */
+@Composable
+fun FileOpsBar(vm: BrowserViewModel, s: AppState, compact: Boolean) {
+    val tab = s.active
+    val visibleEntries = remember(tab.entries, tab.searchResults, tab.recentsFilter, tab.recentsNowMs, s.showHidden) { tab.visible(s.showHidden) }
+    val selectedEntries = remember(visibleEntries, tab.selection) { visibleEntries.filter { it.path in tab.selection } }
+    val tabInTrash = remember(tab.path) { vm.isInTrash(tab.path) }
+    val actions = remember(tab.path, selectedEntries, tabInTrash) { selectionToolbarState(tab.path, selectedEntries, inTrash = tabInTrash) }
+    val cs = MaterialTheme.colorScheme
+    val colors = IconButtonDefaults.iconButtonColors(
+        contentColor = cs.onSurfaceVariant,
+        disabledContentColor = cs.onSurface.copy(alpha = 0.38f),
+    )
+    // Same rules as the right-click and empty-space menus.
+    val canCreate = !FsPath.isReadOnly(tab.path) && !tabInTrash
+    val single = selectedEntries.singleOrNull()
+    val canOpenWith = !tabInTrash && single != null && !single.isDir && !single.isServer && !single.isShare
+    val canExtract = canCreate && selectedEntries.any { vm.isBrowsableArchive(it) }
+    val canDescribe = selectedEntries.isNotEmpty() || !FsPath.isVirtual(tab.path)
+    val canSelectAll = tab.path != FsPath.SMB_ROOT && visibleEntries.isNotEmpty()
+    val focusCoord = LocalFocusCoordinator.current
+    val rowFocus = remember { FocusRequester() }
+    androidx.compose.runtime.DisposableEffect(rowFocus) {
+        focusCoord.activeFileOpsRequester = rowFocus
+        onDispose { if (focusCoord.activeFileOpsRequester === rowFocus) focusCoord.activeFileOpsRequester = null }
+    }
+
+    @Composable
+    fun Op(icon: ImageVector, label: Int, tooltip: Int = label, enabled: Boolean, onClick: () -> Unit) =
+        SelectionActionButton(
+            icon, stringResource(tooltip), stringResource(label), enabled, colors,
+            // Greyed-out buttons would add a dozen dead stops to every TalkBack swipe through the window.
+            if (enabled) Modifier else Modifier.semantics { hideFromAccessibility() },
+            onClick,
+        )
+
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 4.dp).trackContentAuxFocus("file_ops_bar").focusRequester(rowFocus).focusGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            Op(Icons.Outlined.ContentCut, R.string.action_cut, R.string.tooltip_cut, actions.canCut) { vm.cut() }
+            Op(Icons.Outlined.ContentCopy, R.string.action_copy, R.string.tooltip_copy, actions.canCopy) { vm.copy() }
+            if (tabInTrash) {
+                Op(Icons.Outlined.Restore, R.string.action_restore, enabled = actions.canRestore) { vm.restoreFromTrash() }
+                Op(Icons.Outlined.DeleteForever, R.string.action_delete_permanently, R.string.tooltip_delete_permanently, actions.canDelete) {
+                    vm.requestDelete(permanent = true)
+                }
+            } else {
+                Op(Icons.Outlined.Delete, R.string.action_delete, R.string.tooltip_delete, actions.canDelete) { vm.requestDelete(permanent = false) }
+            }
+            Op(Icons.Outlined.Edit, R.string.action_rename, R.string.tooltip_rename, actions.canRename) { vm.requestRename() }
+            Op(Icons.Outlined.ContentPaste, R.string.action_paste, R.string.tooltip_paste, canCreate && s.clipboard != null) { vm.paste() }
+            Op(Icons.Outlined.CreateNewFolder, R.string.action_new_folder, R.string.tooltip_new_folder, canCreate) { vm.requestNewItem(true) }
+            Op(Icons.AutoMirrored.Outlined.NoteAdd, R.string.action_new_text_file, R.string.tooltip_new_text_file, canCreate) { vm.requestNewItem(false) }
+            Op(Icons.Outlined.Share, R.string.action_share, enabled = actions.canShare) { vm.share() }
+            // Duplicate takes what Cut takes and writes into this folder.
+            Op(Icons.Outlined.CopyAll, R.string.action_duplicate, R.string.tooltip_duplicate, canCreate && actions.canCut) { vm.duplicate() }
+            Op(Icons.Outlined.AppRegistration, R.string.action_open_with, enabled = canOpenWith) { vm.openWith() }
+            Op(Icons.Outlined.Archive, R.string.action_compress_to_zip, enabled = actions.canCompress) { vm.requestCompress() }
+            Op(Icons.Outlined.Unarchive, R.string.action_extract_archive_here, enabled = canExtract) { vm.extractSelection() }
+            Op(Icons.Outlined.Link, R.string.action_copy_path, R.string.tooltip_copy_path, canDescribe) { vm.copyPathToClipboard() }
+            Op(Icons.Outlined.Info, R.string.action_properties, R.string.tooltip_properties, canDescribe) { vm.showProperties() }
+            Op(Icons.Outlined.SelectAll, R.string.action_select_all, R.string.tooltip_select_all, canSelectAll) { vm.selectAll() }
+        }
+        // Count, clear and More sit at the end so the buttons above never shift when a selection appears.
+        if (selectedEntries.isNotEmpty()) {
+            if (actions.selectedCount > 0) {
+                val label = icuStringResource(R.string.selected_count_plural, actions.selectedCount)
+                Text(
+                    if (compact) formatLocalizedNumber(actions.selectedCount.toLong()) else label,
+                    Modifier.padding(start = 8.dp).semantics { contentDescription = label; liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = cs.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            Op(Icons.Outlined.Close, R.string.palette_clear_selection, R.string.tooltip_clear_selection, true) { vm.clearSelection() }
+            // hasSubFilterRow = true keeps the toolbar's own last button as the Shift+Tab target.
+            SelectionMoreButton(vm, s, selectedEntries, colors, hasSubFilterRow = true)
+        }
+    }
+}
+
 @Composable
 private fun SelectionMoreButton(
     vm: BrowserViewModel,
@@ -1803,12 +1905,13 @@ private fun SelectionActionButton(
     contentDesc: String,
     enabled: Boolean,
     colors: IconButtonColors,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     ActionTooltip(tooltip) {
         IconButton(
             onClick = onClick,
-            modifier = Modifier.size(48.dp).focusRing(CircleShape),
+            modifier = modifier.size(48.dp).focusRing(CircleShape),
             enabled = enabled,
             colors = colors,
         ) {

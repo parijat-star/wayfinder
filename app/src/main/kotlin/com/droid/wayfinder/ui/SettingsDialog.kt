@@ -105,6 +105,7 @@ import com.droid.wayfinder.data.SettingsSection
 import com.droid.wayfinder.data.SidebarModule
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.ThemeMode
+import com.droid.wayfinder.data.FileOpsBarMode
 import com.droid.wayfinder.data.TouchHold
 import com.droid.wayfinder.data.headerLabel
 import com.droid.wayfinder.data.normalizeColumnOrder
@@ -799,6 +800,33 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
             checked = s.showHidden,
             onCheckedChange = { if (s.showHidden != it) vm.toggleHidden() },
         )
+    }
+
+    SettingsCard(
+        title = stringResource(R.string.settings_file_ops_title),
+        subtitle = stringResource(R.string.settings_file_ops_subtitle),
+    ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            FileOpsBarMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = s.fileOpsBar == mode,
+                    onClick = { vm.setFileOpsBar(mode) },
+                    elevation = null,
+                    modifier = btnMod,
+                    label = {
+                        val label = when (mode) {
+                            FileOpsBarMode.Auto -> R.string.settings_file_ops_auto
+                            FileOpsBarMode.On -> R.string.settings_file_ops_on
+                            FileOpsBarMode.Off -> R.string.settings_file_ops_off
+                        }
+                        Text(stringResource(label), maxLines = 1, softWrap = false)
+                    },
+                )
+            }
+        }
     }
 
     val gridSizeA11y = stringResource(R.string.settings_grid_size_a11y)

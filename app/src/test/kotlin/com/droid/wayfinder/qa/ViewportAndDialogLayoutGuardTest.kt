@@ -182,8 +182,8 @@ class ViewportAndDialogLayoutGuardTest {
             .assertHeightIsAtLeast(48.dp)
         assertAllInteractiveTouchTargetsMeet48dp("360dp portrait (0 selected)", density)
 
-        // 2 selected on <= 960dp: CompactSelectionBar replaces toolbar row cleanly with >= 48dp targets,
-        // and Address bar retains >= 70.dp whenever address editing takes precedence.
+        // 2 selected on a phone: the file operations row takes the selection actions with >= 48dp targets, so the
+        // toolbar (and its Address bar, >= 70.dp) stays in place.
         harness.select("Workspace/alpha.txt", "Workspace/beta.txt")
         idle(harness)
         rule.onNodeWithContentDescription("Clear selection").assertIsDisplayed()

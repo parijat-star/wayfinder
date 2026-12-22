@@ -1188,4 +1188,15 @@
     <string name="kind_apk">Aplikace pro Android</string>
     <string name="kind_text">Textový soubor</string>
     <string name="kind_other">Soubor</string>
+    <string name="tooltip_paste">Vložit (Ctrl+V)</string>
+    <string name="tooltip_new_folder">Nová složka (Ctrl+Shift+N)</string>
+    <string name="tooltip_select_all">Vybrat vše (Ctrl+A)</string>
+    <string name="tooltip_new_text_file">Nový textový soubor (Ctrl+Shift+M)</string>
+    <string name="tooltip_duplicate">Duplikovat (Ctrl+D)</string>
+    <string name="tooltip_copy_path">Kopírovat cestu (Ctrl+Shift+C)</string>
+    <string name="settings_file_ops_title">Tlačítka operací se soubory</string>
+    <string name="settings_file_ops_subtitle">Zobrazí Vyjmout, Kopírovat, Odstranit, Přejmenovat a další akce v řádku nad seznamem souborů. Automaticky je zobrazí jen na úzkých dotykových obrazovkách.</string>
+    <string name="settings_file_ops_auto">Automaticky</string>
+    <string name="settings_file_ops_on">Zapnuto</string>
+    <string name="settings_file_ops_off">Vypnuto</string>
 </resources>

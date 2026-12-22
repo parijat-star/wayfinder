@@ -1188,4 +1188,15 @@
     <string name="kind_apk">Android アプリ</string>
     <string name="kind_text">テキストファイル</string>
     <string name="kind_other">ファイル</string>
+    <string name="tooltip_paste">貼り付け (Ctrl+V)</string>
+    <string name="tooltip_new_folder">新しいフォルダ (Ctrl+Shift+N)</string>
+    <string name="tooltip_select_all">すべて選択 (Ctrl+A)</string>
+    <string name="tooltip_new_text_file">新しいテキストファイル (Ctrl+Shift+M)</string>
+    <string name="tooltip_duplicate">複製 (Ctrl+D)</string>
+    <string name="tooltip_copy_path">パスをコピー (Ctrl+Shift+C)</string>
+    <string name="settings_file_ops_title">ファイル操作ボタン</string>
+    <string name="settings_file_ops_subtitle">切り取り、コピー、削除、名前の変更などの操作をファイル一覧の上に表示します。「自動」は幅の狭いタッチ画面でのみ表示します。</string>
+    <string name="settings_file_ops_auto">自動</string>
+    <string name="settings_file_ops_on">オン</string>
+    <string name="settings_file_ops_off">オフ</string>
 </resources>
