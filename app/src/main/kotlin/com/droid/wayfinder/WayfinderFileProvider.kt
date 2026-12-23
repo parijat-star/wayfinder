@@ -3,6 +3,7 @@
 
 package com.droid.wayfinder
 
+import android.content.ClipDescription
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.Cursor
@@ -15,6 +16,8 @@ import android.os.Process
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
+import com.droid.wayfinder.data.ImageClipboard
+import com.droid.wayfinder.data.LocalUriResolver
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -88,7 +91,7 @@ class WayfinderFileProvider : FileProvider() {
                 }
                 DocumentsContract.Document.COLUMN_MIME_TYPE -> {
                     cols += DocumentsContract.Document.COLUMN_MIME_TYPE
-                    vals += (getType(uri) ?: "application/octet-stream")
+                    vals += getType(uri)
                 }
                 DocumentsContract.Document.COLUMN_LAST_MODIFIED -> {
                     cols += DocumentsContract.Document.COLUMN_LAST_MODIFIED
@@ -103,6 +106,21 @@ class WayfinderFileProvider : FileProvider() {
         return MatrixCursor(cols.toTypedArray(), 1).apply {
             addRow(vals.toTypedArray())
         }
+    }
+
+    override fun getType(uri: Uri): String {
+        val base = runCatching { super.getType(uri) }.getOrNull()
+        if (!base.isNullOrBlank() && base != "application/octet-stream") return base
+        val leaf = uri.lastPathSegment.orEmpty()
+        return ImageClipboard.imageMimeTypeForName(leaf)
+            ?: LocalUriResolver.mimeTypeForPath(leaf)
+            ?: base
+            ?: "application/octet-stream"
+    }
+
+    override fun getStreamTypes(uri: Uri, mimeTypeFilter: String): Array<String>? {
+        val mime = getType(uri)
+        return if (ClipDescription.compareMimeTypes(mime, mimeTypeFilter)) arrayOf(mime) else null
     }
 
     @Throws(FileNotFoundException::class)
