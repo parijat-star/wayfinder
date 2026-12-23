@@ -728,6 +728,30 @@
     <string name="file_type_ext_format">Archivo %1$s</string>
     <string name="untitled_file_default">Sin título</string>
     <string name="settings_integrations_intro">Elige qué cuentas en la nube, dispositivos y secciones aparecen en la barra lateral. Al ocultar una sección, las sesiones y montajes guardados se conservan.</string>
+
+    <!-- Booklight AppSearch & command extension integration -->
+    <string name="booklight_search_title">Búsqueda de Booklight</string>
+    <string name="booklight_search_off_installed">Compartir archivos y carpetas indexados con Booklight en este dispositivo</string>
+    <string name="booklight_search_off_not_installed">Compartir archivos y carpetas indexados con Booklight en el dispositivo</string>
+    <string name="booklight_status_syncing">Actualizando el índice de AppSearch en el dispositivo…</string>
+    <string name="booklight_status_connected_plural">{0, plural, one {Conectado a Booklight · # elemento indexado} other {Conectado a Booklight · # elementos indexados}}</string>
+    <string name="booklight_status_waiting_plural">{0, plural, one {Índice listo · # elemento indexado (Booklight no instalado)} other {Índice listo · # elementos indexados (Booklight no instalado)}}</string>
+    <string name="booklight_status_untrusted_signer">Firma de Booklight no reconocida — instala la app oficial desde Google Play</string>
+    <string name="booklight_action_rebuild_index">Reconstruir índice</string>
+    <string name="toast_booklight_index_updated_plural">{0, plural, one {Índice de Booklight actualizado (# elemento)} other {Índice de Booklight actualizado (# elementos)}}</string>
+    <string name="palette_enable_booklight">Activar búsqueda de Booklight</string>
+    <string name="palette_disable_booklight">Desactivar búsqueda de Booklight</string>
+    <string name="palette_booklight_desc">Compartir resultados locales de archivos y carpetas con Booklight</string>
+    <string name="palette_rebuild_booklight">Reconstruir índice de Booklight</string>
+    <string name="palette_rebuild_booklight_desc">Actualizar los elementos de Wayfinder publicados en Android AppSearch</string>
+    <string name="booklight_scope_search">Buscar archivos</string>
+    <string name="booklight_scope_search_hint">Nombre de archivo o carpeta…</string>
+    <string name="booklight_cmd_new_window_keywords">ventana,explorar,archivos</string>
+    <string name="booklight_cmd_recents_keywords">recientes,últimos,modificados</string>
+    <string name="booklight_cmd_downloads_keywords">descarga,descargas</string>
+    <string name="booklight_cmd_documents_keywords">docs,documentos</string>
+    <string name="booklight_cmd_starred_keywords">favoritos,destacados,marcadores</string>
+
     <string name="settings_drive_connect_subtitle">Conectar cuenta de Google o montar una carpeta de Drive</string>
     <string name="settings_accounts_connected_plural">{0, plural, one {# cuenta conectada} other {# cuentas conectadas}}</string>
     <string name="settings_saved_servers_plural">{0, plural, one {# servidor guardado} other {# servidores guardados}}</string>
@@ -1188,27 +1212,4 @@
     <string name="kind_apk">Aplicación Android</string>
     <string name="kind_text">Archivo de texto</string>
     <string name="kind_other">Archivo</string>
-
-    <!-- Booklight AppSearch & command extension integration -->
-    <string name="booklight_search_title">Búsqueda de Booklight</string>
-    <string name="booklight_search_off_installed">Compartir archivos y carpetas indexados con Booklight en este dispositivo</string>
-    <string name="booklight_search_off_not_installed">Compartir archivos y carpetas indexados con Booklight en el dispositivo</string>
-    <string name="booklight_status_syncing">Actualizando el índice de AppSearch en el dispositivo…</string>
-    <string name="booklight_status_connected_plural">{0, plural, one {Conectado a Booklight · # elemento indexado} other {Conectado a Booklight · # elementos indexados}}</string>
-    <string name="booklight_status_waiting_plural">{0, plural, one {Índice listo · # elemento indexado (Booklight no instalado)} other {Índice listo · # elementos indexados (Booklight no instalado)}}</string>
-    <string name="booklight_status_untrusted_signer">Firma de Booklight no reconocida — instala la app oficial desde Google Play</string>
-    <string name="booklight_action_rebuild_index">Reconstruir índice</string>
-    <string name="toast_booklight_index_updated_plural">{0, plural, one {Índice de Booklight actualizado (# elemento)} other {Índice de Booklight actualizado (# elementos)}}</string>
-    <string name="palette_enable_booklight">Activar búsqueda de Booklight</string>
-    <string name="palette_disable_booklight">Desactivar búsqueda de Booklight</string>
-    <string name="palette_booklight_desc">Compartir resultados locales de archivos y carpetas con Booklight</string>
-    <string name="palette_rebuild_booklight">Reconstruir índice de Booklight</string>
-    <string name="palette_rebuild_booklight_desc">Actualizar los elementos de Wayfinder publicados en Android AppSearch</string>
-    <string name="booklight_scope_search">Buscar archivos</string>
-    <string name="booklight_scope_search_hint">Nombre de archivo o carpeta…</string>
-    <string name="booklight_cmd_new_window_keywords">ventana,explorar,archivos</string>
-    <string name="booklight_cmd_recents_keywords">recientes,últimos,modificados</string>
-    <string name="booklight_cmd_downloads_keywords">descarga,descargas</string>
-    <string name="booklight_cmd_documents_keywords">docs,documentos</string>
-    <string name="booklight_cmd_starred_keywords">favoritos,destacados,marcadores</string>
 </resources>
