@@ -8,20 +8,32 @@ import android.content.ContentValues
 import android.content.Intent
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.R
+import com.droid.wayfinder.data.ApkBinaryFixtures
+import com.droid.wayfinder.data.ApkIconExtractorTest
 import com.droid.wayfinder.data.CacheJanitor
 import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.SystemDocumentsBridge
+import com.droid.wayfinder.data.ViewMode
 import com.droid.wayfinder.data.ZipFileSystem
+import com.droid.wayfinder.ui.APK_THUMB_LOADED_TAG
+import com.droid.wayfinder.ui.AppRoot
 import com.droid.wayfinder.ui.BrowserViewModel
+import com.droid.wayfinder.ui.theme.WayfinderTheme
 import kotlinx.coroutines.runBlocking
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
@@ -32,10 +44,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowToast
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -46,11 +60,16 @@ import java.io.File
  */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class OpenPathApkAndThumbnailTest {
+    @get:Rule val composeRule = createAndroidComposeRule<ComponentActivity>()
     private val harnesses = mutableListOf<VmHarness>()
     private fun harness(extras: Map<String, Any?> = emptyMap()) = VmHarness(extras).also { harnesses += it }
 
-    @After fun tearDown() { harnesses.forEach { it.close() } }
+    @After fun tearDown() {
+        harnesses.forEach { it.close() }
+        MainActivity.hasAccessOverride = null
+    }
 
     @Test fun navigatingToApkOpensEnclosingFolderWithApkSelected() {
         val h = harness()
@@ -349,5 +368,129 @@ class OpenPathApkAndThumbnailTest {
         CacheJanitor.pruneStaleCaches(ctx.cacheDir, nowMillis = 10L * 24 * 3600 * 1000)
         assertFalse(old.exists())
         assertNotNull(thumbs)
+    }
+
+    @Test fun apkWithEmbeddedIconProducesCachedThumbnailAndIconlessApkReturnsNull() {
+        val h = harness()
+        val withIcon = File(h.root, "apks/with-icon.apk").apply { parentFile?.mkdirs() }
+        ApkIconExtractorTest.writeTestApk(
+            target = withIcon,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml("com.example.withicon", 0x7f020000),
+            arscBytes = ApkBinaryFixtures.buildResourcesArsc(
+                packageId = 0x7f,
+                typeId = 0x02,
+                configs = listOf(480 to listOf(0 to (0x03 to "res/mipmap-xxhdpi/ic_launcher.png"))),
+            ),
+            extraEntries = mapOf(
+                "res/mipmap-xxhdpi/ic_launcher.png" to ApkIconExtractorTest.createSolidPngBytes(48, 48, Color.rgb(30, 140, 240)),
+            ),
+        )
+        val withoutIcon = File(h.root, "apks/no-icon.apk")
+        ApkIconExtractorTest.writeTestApk(
+            target = withoutIcon,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml("com.example.noicon", iconResId = null),
+            arscBytes = null,
+        )
+
+        val withIconEntry = FileEntry(
+            path = withIcon.path,
+            name = withIcon.name,
+            isDir = false,
+            size = withIcon.length(),
+            modified = withIcon.lastModified(),
+        )
+        val withoutIconEntry = FileEntry(
+            path = withoutIcon.path,
+            name = withoutIcon.name,
+            isDir = false,
+            size = withoutIcon.length(),
+            modified = withoutIcon.lastModified(),
+        )
+        val remoteApk = FileEntry(
+            path = "smb://nas/builds/app.apk",
+            name = "app.apk",
+            isDir = false,
+            size = 10_000_000L,
+            modified = 1L,
+        )
+        val aabBundle = FileEntry(
+            path = h.file("apks/app.aab", "aab").path,
+            name = "app.aab",
+            isDir = false,
+            size = 3L,
+            modified = 1L,
+        )
+
+        assertTrue(h.vm.canApkThumbnail(withIconEntry))
+        assertTrue(h.vm.canApkThumbnail(withoutIconEntry))
+        assertFalse("Remote SMB APKs must not trigger full archive downloads for thumbnails", h.vm.canApkThumbnail(remoteApk))
+        assertFalse("Only .apk archives (not .aab bundles) are APK thumbnail eligible", h.vm.canApkThumbnail(aabBundle))
+
+        val thumbFile = runBlocking { h.vm.apkThumbnailSource(withIconEntry) }
+        assertNotNull("Expected cached PNG thumbnail for APK with embedded icon", thumbFile)
+        assertTrue(thumbFile!!.isFile && thumbFile.length() > 0L)
+        assertTrue(thumbFile.path.startsWith(File(h.app.cacheDir, BrowserViewModel.THUMBS_DIR).path))
+        val decoded = BitmapFactory.decodeFile(thumbFile.path)
+        assertNotNull(decoded)
+        assertTrue(Color.blue(decoded.getPixel(decoded.width / 2, decoded.height / 2)) > 180)
+
+        // Second request hits the cached PNG file.
+        assertEquals(thumbFile, runBlocking { h.vm.apkThumbnailSource(withIconEntry) })
+
+        // APK without an embedded icon returns null so Grid view falls back to the APK vector icon.
+        assertNull(runBlocking { h.vm.apkThumbnailSource(withoutIconEntry) })
+    }
+
+    @Test fun gridViewShowsEmbeddedApkThumbnailAndFallsBackInListOrDetailsOrWhenIconMissing() {
+        MainActivity.hasAccessOverride = { true }
+        val h = harness()
+        val withIcon = File(h.root, "grid-apks/featured.apk").apply { parentFile?.mkdirs() }
+        ApkIconExtractorTest.writeTestApk(
+            target = withIcon,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml("com.example.featured", 0x7f020000),
+            arscBytes = ApkBinaryFixtures.buildResourcesArsc(
+                packageId = 0x7f,
+                typeId = 0x02,
+                configs = listOf(480 to listOf(0 to (0x03 to "res/mipmap-xxhdpi/ic_launcher.png"))),
+            ),
+            extraEntries = mapOf(
+                "res/mipmap-xxhdpi/ic_launcher.png" to ApkIconExtractorTest.createSolidPngBytes(64, 64, Color.rgb(20, 180, 90)),
+            ),
+        )
+        val withoutIcon = File(h.root, "grid-apks/headless.apk")
+        ApkIconExtractorTest.writeTestApk(
+            target = withoutIcon,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml("com.example.headless", iconResId = null),
+            arscBytes = null,
+        )
+
+        h.vm.setViewMode(ViewMode.Details)
+        h.navigate(withIcon.parent!!)
+
+        composeRule.setContent {
+            WayfinderTheme(false) {
+                AppRoot(h.vm)
+            }
+        }
+        composeRule.waitForIdle()
+        h.settle()
+        composeRule.waitForIdle()
+
+        // Details view shows standard row icons rather than APK thumbnails.
+        composeRule.onNodeWithText("featured.apk").assertExists()
+        composeRule.onNodeWithText("headless.apk").assertExists()
+        assertEquals(0, composeRule.onAllNodesWithTag(APK_THUMB_LOADED_TAG, useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        // Switching to Grid view renders the embedded icon thumbnail for featured.apk, while headless.apk keeps the fallback icon.
+        h.vm.setViewMode(ViewMode.Grid)
+        composeRule.waitUntil(8_000) {
+            h.settle(stableMs = 20)
+            composeRule.onAllNodesWithTag(APK_THUMB_LOADED_TAG, useUnmergedTree = true).fetchSemanticsNodes().size == 1
+        }
+        assertEquals(
+            "Only the APK with an embedded app icon should render a loaded APK thumbnail in Grid view",
+            1,
+            composeRule.onAllNodesWithTag(APK_THUMB_LOADED_TAG, useUnmergedTree = true).fetchSemanticsNodes().size,
+        )
     }
 }

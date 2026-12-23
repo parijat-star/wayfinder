@@ -1,0 +1,1000 @@
+// Copyright 2026 The Wayfinder Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package com.droid.wayfinder.data
+
+import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.content.res.loader.ResourcesLoader
+import android.content.res.loader.ResourcesProvider
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.Drawable
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.util.DisplayMetrics
+import androidx.core.graphics.createBitmap
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeout
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+import java.util.zip.ZipFile
+import kotlin.coroutines.coroutineContext
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Extracts and renders the embedded application icon (when present) from an Android `.apk` archive
+ * without calling `ApplicationInfo.loadIcon(PackageManager)` (which caches open `ApkAssets` FDs in
+ * `ResourcesManager` until GC, risking pinned temp files or `vold` `SIGKILL` on USB unmount).
+ *
+ * Uses a two-tier strategy:
+ * 1. Platform [PackageManager.getPackageArchiveInfo] + FD-scoped [ResourcesProvider.loadFromApk]
+ *    (supports vector drawables, adaptive icons, layer lists, nine-patches, WebP, and PNGs).
+ * 2. Pure-Kotlin bounded binary `AndroidManifest.xml` + `resources.arsc` + [ZipFile] raster/adaptive
+ *    decoder fallback when [ResourcesProvider] cannot load the archive (e.g. legacy unaligned APKs
+ *    or headless JVM/Robolectric sandboxes).
+ *
+ * Returns `null` when the APK does not embed an application icon so callers fall back to Wayfinder's
+ * standard APK file-type icon rather than showing a generic system placeholder.
+ */
+object ApkIconExtractor {
+    const val DEFAULT_ICON_SIZE_PX = 256
+    private const val INSPECT_TIMEOUT_MS = 10_000L
+
+    private const val MAX_AXML_BYTES = 2 * 1024 * 1024
+    private const val MAX_ARSC_BYTES = 32 * 1024 * 1024
+    private const val MAX_ICON_ENTRY_BYTES = 8 * 1024 * 1024
+    private const val MAX_ICON_DECODE_DIM = 4096
+
+    // Little-endian Android resource chunk types
+    private const val RES_STRING_POOL_TYPE = 0x0001
+    private const val RES_TABLE_TYPE = 0x0002
+    private const val RES_XML_TYPE = 0x0003
+    private const val RES_XML_START_ELEMENT_TYPE = 0x0102
+    private const val RES_XML_RESOURCE_MAP_TYPE = 0x0180
+    private const val RES_TABLE_PACKAGE_TYPE = 0x0200
+    private const val RES_TABLE_TYPE_TYPE = 0x0201
+
+    private const val UTF8_FLAG = 0x0100
+    private const val TYPE_FLAG_SPARSE = 0x01
+    private const val TYPE_FLAG_OFFSET16 = 0x02
+    private const val ENTRY_FLAG_COMPLEX = 0x0001
+    private const val ENTRY_FLAG_COMPACT = 0x0008
+
+    // Res_value dataType constants
+    private const val DATA_TYPE_REFERENCE = 0x01
+    private const val DATA_TYPE_STRING = 0x03
+    private const val DATA_TYPE_FIRST_COLOR_INT = 0x1c
+    private const val DATA_TYPE_LAST_COLOR_INT = 0x1f
+
+    // Framework attribute resource IDs
+    private const val ATTR_ANDROID_ICON = 0x01010002
+    private const val ATTR_ANDROID_ROUND_ICON = 0x0101052c
+    private const val ATTR_ANDROID_DRAWABLE = 0x01010199
+
+    private val RASTER_ICON_EXTENSIONS = setOf("png", "webp", "jpg", "jpeg", "gif", "bmp")
+
+    /** Extracts the embedded app icon from a local `.apk` [file] as a square [Bitmap], or `null` if none is embedded. */
+    suspend fun extractIconBitmap(
+        context: Context,
+        file: File,
+        targetSizePx: Int = DEFAULT_ICON_SIZE_PX,
+    ): Bitmap? = withTimeout(INSPECT_TIMEOUT_MS) {
+        val appCtx = context.applicationContext ?: context
+        if (!ApkInspector.isRegularFileNoFollow(file) || !file.canRead()) return@withTimeout null
+        if (ApkInspector.isAppPrivateFile(appCtx, file)) return@withTimeout null
+        extractValidatedFileIconBitmap(appCtx, file, targetSizePx.coerceIn(32, 1024))
+    }
+
+    /** Stages a bounded local-document `.apk` stream, extracts its embedded icon [Bitmap], and deletes the temp file. */
+    suspend fun extractStagedStreamIconBitmap(
+        context: Context,
+        openInput: () -> InputStream,
+        targetSizePx: Int = DEFAULT_ICON_SIZE_PX,
+        maxBytes: Long = ApkInspector.LOCAL_DOC_STAGE_MAX_BYTES,
+    ): Bitmap? = withTimeout(INSPECT_TIMEOUT_MS) {
+        val appCtx = context.applicationContext ?: context
+        val dir = File(appCtx.cacheDir, "apk-inspect").apply { mkdirs() }
+        val tmp = File.createTempFile("icon-", ".apk", dir)
+        try {
+            if (!ApkInspector.isRegularFileNoFollow(tmp)) return@withTimeout null
+            val copied = openInput().use { input ->
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > maxBytes) return@use false
+                        out.write(buf, 0, n)
+                    }
+                    total > 0L
+                }
+            }
+            if (!copied || !ApkInspector.isRegularFileNoFollow(tmp)) return@withTimeout null
+            extractValidatedFileIconBitmap(appCtx, tmp, targetSizePx.coerceIn(32, 1024))
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private suspend fun extractValidatedFileIconBitmap(
+        appCtx: Context,
+        file: File,
+        targetSizePx: Int,
+    ): Bitmap? {
+        val zipCheck = ApkInspector.inspectZipStructure(file)
+        if (!zipCheck.zipValid) return null
+        coroutineContext.ensureActive()
+
+        val pkgInfo = queryPackageArchiveInfo(appCtx.packageManager, file.path)
+        val pmIconRes = pkgInfo?.applicationInfo?.icon ?: 0
+        if (pkgInfo != null && (pmIconRes ushr 24) == 0x01) {
+            return null
+        }
+
+        if (pmIconRes != 0 && (pmIconRes ushr 24) != 0x01) {
+            loadIconViaResourcesProvider(appCtx, file, pkgInfo?.packageName, pmIconRes, targetSizePx)?.let {
+                return it
+            }
+        }
+        coroutineContext.ensureActive()
+
+        val resolved = resolveEmbeddedIconEntryBytes(
+            file = file,
+            knownIconResId = if ((pmIconRes ushr 24) != 0x01) pmIconRes else 0,
+        ) ?: return null
+        return decodeResolvedZipIcon(resolved, targetSizePx)
+    }
+
+    private fun loadIconViaResourcesProvider(
+        context: Context,
+        file: File,
+        expectedPkg: String?,
+        iconRes: Int,
+        targetSizePx: Int,
+    ): Bitmap? = runCatching {
+        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)?.use { pfd ->
+            ResourcesProvider.loadFromApk(pfd).use { provider ->
+                val loader = ResourcesLoader().apply { addProvider(provider) }
+                val isolatedRes = context.createConfigurationContext(
+                    Configuration(context.resources.configuration),
+                ).resources
+                isolatedRes.addLoaders(loader)
+                try {
+                    val resPkg = runCatching { isolatedRes.getResourcePackageName(iconRes) }.getOrNull()
+                    if (resPkg == null || resPkg == "android") return@use null
+                    if (resPkg == context.packageName &&
+                        (expectedPkg != context.packageName || !zipContainsResourcesArsc(file))
+                    ) {
+                        return@use null
+                    }
+                    val drawable = runCatching {
+                        isolatedRes.getDrawableForDensity(iconRes, DisplayMetrics.DENSITY_XXXHIGH, null)
+                    }.getOrNull() ?: runCatching {
+                        isolatedRes.getDrawable(iconRes, null)
+                    }.getOrNull() ?: return@use null
+                    renderDrawableToBitmap(drawable, targetSizePx)?.takeIf(::hasVisiblePixels)
+                } finally {
+                    runCatching { isolatedRes.removeLoaders(loader) }
+                    loader.clearProviders()
+                }
+            }
+        }
+    }.getOrNull()
+
+    private fun zipContainsResourcesArsc(file: File): Boolean = runCatching {
+        ZipFile(file, StandardCharsets.ISO_8859_1).use { zip ->
+            zip.getEntry("resources.arsc") != null
+        }
+    }.getOrDefault(false)
+
+    private fun renderDrawableToBitmap(drawable: Drawable, targetSizePx: Int): Bitmap? = runCatching {
+        val out = createBitmap(targetSizePx, targetSizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        if (drawable is AdaptiveIconDrawable || drawable.intrinsicWidth <= 0 || drawable.intrinsicHeight <= 0) {
+            drawable.setBounds(0, 0, targetSizePx, targetSizePx)
+        } else {
+            val iw = drawable.intrinsicWidth.toFloat()
+            val ih = drawable.intrinsicHeight.toFloat()
+            val scale = min(targetSizePx / iw, targetSizePx / ih)
+            val dw = (iw * scale).roundToInt().coerceIn(1, targetSizePx)
+            val dh = (ih * scale).roundToInt().coerceIn(1, targetSizePx)
+            val left = (targetSizePx - dw) / 2
+            val top = (targetSizePx - dh) / 2
+            drawable.setBounds(left, top, left + dw, top + dh)
+        }
+        drawable.draw(canvas)
+        out
+    }.getOrNull()
+
+    private fun hasVisiblePixels(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return false
+        val row = IntArray(w)
+        for (y in 0 until h) {
+            bitmap.getPixels(row, 0, w, 0, y, w, 1)
+            for (px in row) {
+                if ((px ushr 24) != 0) return true
+            }
+        }
+        return false
+    }
+
+    private fun queryPackageArchiveInfo(pm: PackageManager, archivePath: String): PackageInfo? = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(archivePath, PackageManager.PackageInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(archivePath, 0)
+        }
+    }.getOrNull()
+
+    /** Pure binary manifest + `resources.arsc` + ZIP icon resolver (used as fallback and in JVM/fuzz tests). */
+    internal fun resolveEmbeddedIconEntryBytes(
+        file: File,
+        knownIconResId: Int = 0,
+    ): ResolvedZipIcon? {
+        if (!ApkInspector.isRegularFileNoFollow(file)) return null
+        if (!ApkInspector.inspectZipStructure(file).zipValid) return null
+        return runCatching {
+            ZipFile(file, StandardCharsets.ISO_8859_1).use { zip ->
+                val iconRef: ManifestIconRef = if (knownIconResId != 0 && (knownIconResId ushr 24) != 0x01) {
+                    ManifestIconRef.ResourceId(knownIconResId)
+                } else {
+                    val manifestBytes = readBoundedZipEntry(zip, "AndroidManifest.xml", MAX_AXML_BYTES)
+                        ?: return@use null
+                    parseManifestIconRef(manifestBytes) ?: return@use null
+                }
+
+                when (iconRef) {
+                    is ManifestIconRef.DirectPath -> {
+                        if (!isSafeRasterEntryPath(iconRef.path)) return@use null
+                        val bytes = readBoundedZipEntry(zip, iconRef.path, MAX_ICON_ENTRY_BYTES) ?: return@use null
+                        ResolvedZipIcon.RasterBytes(iconRef.path, bytes)
+                    }
+                    is ManifestIconRef.ResourceId -> {
+                        if (iconRef.resId == 0 || (iconRef.resId ushr 24) == 0x01) return@use null
+                        val arscBytes = readBoundedZipEntry(zip, "resources.arsc", MAX_ARSC_BYTES)
+                            ?: return@use null
+                        val candidates = resolveResourceTableIconCandidates(arscBytes, iconRef.resId)
+                        if (candidates.isEmpty()) return@use null
+
+                        resolveBestRasterFromCandidates(zip, candidates)?.let { return@use it }
+
+                        // Adaptive icon XML fallback (e.g. res/mipmap-anydpi-v26/ic_launcher.xml)
+                        for (cand in candidates) {
+                            if (!isSafeXmlEntryPath(cand.path)) continue
+                            val xmlBytes = readBoundedZipEntry(zip, cand.path, MAX_AXML_BYTES) ?: continue
+                            val parsedAdaptive = parseAdaptiveIconAxml(xmlBytes) ?: continue
+                            val fgBytes = resolveLayerRasterBytes(zip, arscBytes, parsedAdaptive.foreground) ?: continue
+                            val bgColor = resolveLayerColorArgb(arscBytes, parsedAdaptive.background)
+                            val bgBytes = if (bgColor == null) {
+                                resolveLayerRasterBytes(zip, arscBytes, parsedAdaptive.background)
+                            } else {
+                                null
+                            }
+                            return@use ResolvedZipIcon.AdaptiveLayers(
+                                backgroundColorArgb = bgColor,
+                                backgroundBytes = bgBytes,
+                                foregroundBytes = fgBytes,
+                            )
+                        }
+                        null
+                    }
+                }
+            }
+        }.getOrNull()
+    }
+
+    private fun resolveBestRasterFromCandidates(
+        zip: ZipFile,
+        candidates: List<ArscIconCandidate>,
+    ): ResolvedZipIcon.RasterBytes? {
+        val rasterCandidates = candidates.filter { isSafeRasterEntryPath(it.path) }
+        if (rasterCandidates.isEmpty()) return null
+        val ordered = rasterCandidates.sortedWith(
+            compareByDescending<ArscIconCandidate> { !it.path.endsWith(".9.png", ignoreCase = true) }
+                .thenByDescending { densityRank(it.density) },
+        )
+        for (cand in ordered) {
+            val bytes = readBoundedZipEntry(zip, cand.path, MAX_ICON_ENTRY_BYTES)
+            if (bytes != null && bytes.isNotEmpty()) {
+                return ResolvedZipIcon.RasterBytes(cand.path, bytes)
+            }
+        }
+        return null
+    }
+
+    private fun resolveLayerRasterBytes(
+        zip: ZipFile,
+        arscBytes: ByteArray,
+        layer: AdaptiveLayerValue?,
+    ): ByteArray? {
+        return when (layer) {
+            is AdaptiveLayerValue.DirectPath -> {
+                if (!isSafeRasterEntryPath(layer.path)) null
+                else readBoundedZipEntry(zip, layer.path, MAX_ICON_ENTRY_BYTES)
+            }
+            is AdaptiveLayerValue.Reference -> {
+                if (layer.resId == 0 || (layer.resId ushr 24) == 0x01) return null
+                val cands = resolveResourceTableIconCandidates(arscBytes, layer.resId)
+                resolveBestRasterFromCandidates(zip, cands)?.bytes
+            }
+            else -> null
+        }
+    }
+
+    private fun resolveLayerColorArgb(
+        arscBytes: ByteArray,
+        layer: AdaptiveLayerValue?,
+    ): Int? = when (layer) {
+        is AdaptiveLayerValue.ColorInt -> layer.argb
+        is AdaptiveLayerValue.Reference -> resolveResourceTableColor(arscBytes, layer.resId)
+        else -> null
+    }
+
+    private fun decodeResolvedZipIcon(resolved: ResolvedZipIcon, targetSizePx: Int): Bitmap? {
+        return when (resolved) {
+            is ResolvedZipIcon.RasterBytes -> {
+                val decoded = decodeSafeBitmap(resolved.bytes, targetSizePx) ?: return null
+                fitBitmapIntoSquare(decoded, targetSizePx).also { fitted ->
+                    if (fitted !== decoded && !decoded.isRecycled) decoded.recycle()
+                }.takeIf(::hasVisiblePixels)
+            }
+            is ResolvedZipIcon.AdaptiveLayers -> {
+                val fg = decodeSafeBitmap(resolved.foregroundBytes, targetSizePx) ?: return null
+                val bg = resolved.backgroundBytes?.let { decodeSafeBitmap(it, targetSizePx) }
+                try {
+                    compositeAdaptiveLayers(resolved.backgroundColorArgb, bg, fg, targetSizePx)
+                        ?.takeIf(::hasVisiblePixels)
+                } finally {
+                    if (!fg.isRecycled) fg.recycle()
+                    if (bg != null && !bg.isRecycled) bg.recycle()
+                }
+            }
+        }
+    }
+
+    private fun decodeSafeBitmap(bytes: ByteArray, targetSizePx: Int): Bitmap? = runCatching {
+        if (bytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0 || w > MAX_ICON_DECODE_DIM || h > MAX_ICON_DECODE_DIM) return null
+
+        var sample = 1
+        while (w / (sample * 2) >= targetSizePx && h / (sample * 2) >= targetSizePx) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }.getOrNull()
+
+    private fun fitBitmapIntoSquare(src: Bitmap, targetSizePx: Int): Bitmap {
+        if (src.width == targetSizePx && src.height == targetSizePx) return src
+        val out = createBitmap(targetSizePx, targetSizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val scale = min(targetSizePx.toFloat() / src.width.toFloat(), targetSizePx.toFloat() / src.height.toFloat())
+        val dw = (src.width * scale).coerceAtLeast(1f)
+        val dh = (src.height * scale).coerceAtLeast(1f)
+        val left = (targetSizePx - dw) / 2f
+        val top = (targetSizePx - dh) / 2f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(src, null, RectF(left, top, left + dw, top + dh), paint)
+        return out
+    }
+
+    private fun compositeAdaptiveLayers(
+        bgColorArgb: Int?,
+        bgBitmap: Bitmap?,
+        fgBitmap: Bitmap,
+        targetSizePx: Int,
+    ): Bitmap? = runCatching {
+        val out = createBitmap(targetSizePx, targetSizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val radius = targetSizePx * 0.22f
+        val clipPath = Path().apply {
+            addRoundRect(RectF(0f, 0f, targetSizePx.toFloat(), targetSizePx.toFloat()), radius, radius, Path.Direction.CW)
+        }
+        canvas.save()
+        canvas.clipPath(clipPath)
+
+        // Adaptive icon layers span 108dp while the visible safe mask spans the inner 72dp (1.5x full bleed).
+        val layerSpan = targetSizePx * 1.5f
+        val inset = (targetSizePx - layerSpan) / 2f
+        val layerRect = RectF(inset, inset, inset + layerSpan, inset + layerSpan)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+        if (bgColorArgb != null) {
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColorArgb }
+            canvas.drawRect(0f, 0f, targetSizePx.toFloat(), targetSizePx.toFloat(), bgPaint)
+        } else if (bgBitmap != null) {
+            canvas.drawBitmap(bgBitmap, null, layerRect, paint)
+        }
+        canvas.drawBitmap(fgBitmap, null, layerRect, paint)
+        canvas.restore()
+        out
+    }.getOrNull()
+
+    private fun readBoundedZipEntry(zip: ZipFile, entryName: String, maxBytes: Int): ByteArray? {
+        val entry = zip.getEntry(entryName) ?: return null
+        if (entry.isDirectory) return null
+        if (entry.size > maxBytes.toLong()) return null
+        return zip.getInputStream(entry).use { inp ->
+            val out = ByteArrayOutputStream(entry.size.toInt().coerceIn(256, 64 * 1024))
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = inp.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) return@use null
+                out.write(buf, 0, n)
+            }
+            out.toByteArray().takeIf { it.isNotEmpty() }
+        }
+    }
+
+    private fun isSafeApkAssetPath(path: String): Boolean {
+        if (path.isBlank() || path.length > 512) return false
+        if (path.contains('\u0000') || path.contains('\\') || path.startsWith('/')) return false
+        if (!path.startsWith("res/") && !path.startsWith("assets/")) return false
+        return path.split('/').none { it.isEmpty() || it == "." || it == ".." }
+    }
+
+    private fun isSafeRasterEntryPath(path: String): Boolean {
+        if (!isSafeApkAssetPath(path)) return false
+        val ext = path.substringAfterLast('.', "").lowercase(Locale.US)
+        return ext in RASTER_ICON_EXTENSIONS
+    }
+
+    private fun isSafeXmlEntryPath(path: String): Boolean =
+        isSafeApkAssetPath(path) && path.endsWith(".xml", ignoreCase = true)
+
+    private fun densityRank(density: Int): Int = when (density) {
+        640 -> 700 // xxxhdpi
+        480 -> 650 // xxhdpi
+        320 -> 600 // xhdpi
+        0xFFFF -> 550 // nodpi
+        240 -> 500 // hdpi
+        160 -> 400 // mdpi
+        0 -> 350 // default
+        120 -> 300 // ldpi
+        0xFFFE -> 100 // anydpi (typically XML)
+        else -> density.coerceIn(1, 699)
+    }
+
+    internal sealed interface ResolvedZipIcon {
+        data class RasterBytes(val entryPath: String, val bytes: ByteArray) : ResolvedZipIcon
+        data class AdaptiveLayers(
+            val backgroundColorArgb: Int?,
+            val backgroundBytes: ByteArray?,
+            val foregroundBytes: ByteArray,
+        ) : ResolvedZipIcon
+    }
+
+    internal sealed interface ManifestIconRef {
+        data class ResourceId(val resId: Int) : ManifestIconRef
+        data class DirectPath(val path: String) : ManifestIconRef
+    }
+
+    internal data class ArscIconCandidate(
+        val path: String,
+        val density: Int,
+    )
+
+    private sealed interface AdaptiveLayerValue {
+        data class Reference(val resId: Int) : AdaptiveLayerValue
+        data class ColorInt(val argb: Int) : AdaptiveLayerValue
+        data class DirectPath(val path: String) : AdaptiveLayerValue
+    }
+
+    private data class ParsedAdaptiveIcon(
+        val background: AdaptiveLayerValue?,
+        val foreground: AdaptiveLayerValue?,
+    )
+
+    /**
+     * Parses a binary `AndroidManifest.xml` (`RES_XML_TYPE = 0x0003`) to extract `<application android:icon>`
+     * (or `<application android:roundIcon>` when `android:icon` is omitted).
+     */
+    internal fun parseManifestIconRef(axml: ByteArray): ManifestIconRef? = runCatching {
+        if (axml.size < 8 || u16(axml, 0) != RES_XML_TYPE) return null
+        val fileHeaderSize = u16(axml, 2)
+        val totalSize = u32(axml, 4).toLong() and 0xFFFFFFFFL
+        if (fileHeaderSize < 8 || totalSize < fileHeaderSize || totalSize > axml.size) return null
+        val limit = totalSize.toInt()
+
+        var pool: BinaryStringPool? = null
+        var resIds = IntArray(0)
+        var pos = fileHeaderSize
+        while (limit - pos >= 8) {
+            val type = u16(axml, pos)
+            val headerSize = u16(axml, pos + 2)
+            val chunkSize = u32(axml, pos + 4).toLong() and 0xFFFFFFFFL
+            if (headerSize < 8 || chunkSize < headerSize || chunkSize > (limit - pos).toLong()) break
+            val chunkEnd = pos + chunkSize.toInt()
+
+            when (type) {
+                RES_STRING_POOL_TYPE -> {
+                    if (pool == null) pool = BinaryStringPool.parse(axml, pos, chunkEnd)
+                }
+                RES_XML_RESOURCE_MAP_TYPE -> {
+                    val count = ((chunkEnd - (pos + headerSize)) / 4).coerceIn(0, 4096)
+                    resIds = IntArray(count) { idx -> u32(axml, pos + headerSize + idx * 4) }
+                }
+                RES_XML_START_ELEMENT_TYPE -> {
+                    val sp = pool
+                    if (sp != null && chunkEnd - (pos + headerSize) >= 20) {
+                        val extBase = pos + headerSize
+                        val elemNameIdx = u32(axml, extBase + 4)
+                        if (sp.get(elemNameIdx) == "application") {
+                            val attrStart = u16(axml, extBase + 8)
+                            val attrSize = u16(axml, extBase + 10)
+                            val attrCount = u16(axml, extBase + 12).coerceAtMost(512)
+                            if (attrSize >= 20 && extBase + attrStart <= chunkEnd) {
+                                var primaryIcon: ManifestIconRef? = null
+                                var roundIcon: ManifestIconRef? = null
+                                for (i in 0 until attrCount) {
+                                    val aPos = extBase + attrStart + i * attrSize
+                                    if (aPos + 20 > chunkEnd) break
+                                    val attrNameIdx = u32(axml, aPos + 4)
+                                    val attrResId = if (attrNameIdx in resIds.indices) resIds[attrNameIdx] else 0
+                                    val attrName = sp.get(attrNameIdx)
+                                    val isIcon = attrResId == ATTR_ANDROID_ICON || (attrResId == 0 && attrName == "icon")
+                                    val isRound = attrResId == ATTR_ANDROID_ROUND_ICON || (attrResId == 0 && attrName == "roundIcon")
+                                    if (!isIcon && !isRound) continue
+
+                                    val dataType = u8(axml, aPos + 15)
+                                    val data = u32(axml, aPos + 16)
+                                    val parsed = when (dataType) {
+                                        DATA_TYPE_REFERENCE -> if (data != 0 && (data ushr 24) != 0x01) {
+                                            ManifestIconRef.ResourceId(data)
+                                        } else {
+                                            null
+                                        }
+                                        DATA_TYPE_STRING -> sp.get(data)?.takeIf { it.isNotBlank() }?.let {
+                                            ManifestIconRef.DirectPath(it)
+                                        }
+                                        else -> null
+                                    }
+                                    if (isIcon && parsed != null) primaryIcon = parsed
+                                    if (isRound && parsed != null && roundIcon == null) roundIcon = parsed
+                                }
+                                return primaryIcon ?: roundIcon
+                            }
+                        }
+                    }
+                }
+            }
+            pos = chunkEnd
+        }
+        null
+    }.getOrNull()
+
+    private fun parseAdaptiveIconAxml(axml: ByteArray): ParsedAdaptiveIcon? = runCatching {
+        if (axml.size < 8 || u16(axml, 0) != RES_XML_TYPE) return null
+        val fileHeaderSize = u16(axml, 2)
+        val totalSize = u32(axml, 4).toLong() and 0xFFFFFFFFL
+        if (fileHeaderSize < 8 || totalSize < fileHeaderSize || totalSize > axml.size) return null
+        val limit = totalSize.toInt()
+
+        var pool: BinaryStringPool? = null
+        var resIds = IntArray(0)
+        var sawAdaptiveRoot = false
+        var bg: AdaptiveLayerValue? = null
+        var fg: AdaptiveLayerValue? = null
+
+        var pos = fileHeaderSize
+        while (limit - pos >= 8) {
+            val type = u16(axml, pos)
+            val headerSize = u16(axml, pos + 2)
+            val chunkSize = u32(axml, pos + 4).toLong() and 0xFFFFFFFFL
+            if (headerSize < 8 || chunkSize < headerSize || chunkSize > (limit - pos).toLong()) break
+            val chunkEnd = pos + chunkSize.toInt()
+
+            when (type) {
+                RES_STRING_POOL_TYPE -> if (pool == null) pool = BinaryStringPool.parse(axml, pos, chunkEnd)
+                RES_XML_RESOURCE_MAP_TYPE -> {
+                    val count = ((chunkEnd - (pos + headerSize)) / 4).coerceIn(0, 4096)
+                    resIds = IntArray(count) { idx -> u32(axml, pos + headerSize + idx * 4) }
+                }
+                RES_XML_START_ELEMENT_TYPE -> {
+                    val sp = pool
+                    if (sp != null && chunkEnd - (pos + headerSize) >= 20) {
+                        val extBase = pos + headerSize
+                        val tag = sp.get(u32(axml, extBase + 4))
+                        if (tag == "adaptive-icon") {
+                            sawAdaptiveRoot = true
+                        } else if (sawAdaptiveRoot && (tag == "background" || tag == "foreground")) {
+                            val attrStart = u16(axml, extBase + 8)
+                            val attrSize = u16(axml, extBase + 10)
+                            val attrCount = u16(axml, extBase + 12).coerceAtMost(64)
+                            if (attrSize >= 20 && extBase + attrStart <= chunkEnd) {
+                                for (i in 0 until attrCount) {
+                                    val aPos = extBase + attrStart + i * attrSize
+                                    if (aPos + 20 > chunkEnd) break
+                                    val attrNameIdx = u32(axml, aPos + 4)
+                                    val attrResId = if (attrNameIdx in resIds.indices) resIds[attrNameIdx] else 0
+                                    val attrName = sp.get(attrNameIdx)
+                                    if (attrResId != ATTR_ANDROID_DRAWABLE && attrName != "drawable") continue
+                                    val dt = u8(axml, aPos + 15)
+                                    val data = u32(axml, aPos + 16)
+                                    val layerVal = when {
+                                        dt == DATA_TYPE_REFERENCE && data != 0 -> AdaptiveLayerValue.Reference(data)
+                                        dt in DATA_TYPE_FIRST_COLOR_INT..DATA_TYPE_LAST_COLOR_INT -> AdaptiveLayerValue.ColorInt(data)
+                                        dt == DATA_TYPE_STRING -> sp.get(data)?.let { AdaptiveLayerValue.DirectPath(it) }
+                                        else -> null
+                                    }
+                                    if (tag == "background" && bg == null) bg = layerVal
+                                    if (tag == "foreground" && fg == null) fg = layerVal
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            pos = chunkEnd
+        }
+        if (sawAdaptiveRoot && fg != null) ParsedAdaptiveIcon(bg, fg) else null
+    }.getOrNull()
+
+    /**
+     * Resolves file-path string entries for [resId] (`0xPPTTTEEE`) from a binary `resources.arsc`
+     * table, following up to [maxDepth] `TYPE_REFERENCE` aliases with cycle detection.
+     */
+    internal fun resolveResourceTableIconCandidates(
+        arsc: ByteArray,
+        resId: Int,
+        maxDepth: Int = 4,
+    ): List<ArscIconCandidate> = runCatching {
+        resolveArscValues(arsc, resId, maxDepth, visited = HashSet())
+            .mapNotNull { (dt, data, density, globalPool) ->
+                if (dt == DATA_TYPE_STRING) {
+                    globalPool.get(data)?.takeIf { it.isNotBlank() }?.let { ArscIconCandidate(it, density) }
+                } else {
+                    null
+                }
+            }
+            .sortedByDescending { densityRank(it.density) }
+    }.getOrDefault(emptyList())
+
+    private fun resolveResourceTableColor(
+        arsc: ByteArray,
+        resId: Int,
+        maxDepth: Int = 4,
+    ): Int? = runCatching {
+        resolveArscValues(arsc, resId, maxDepth, visited = HashSet())
+            .firstOrNull { (dt, _, _, _) -> dt in DATA_TYPE_FIRST_COLOR_INT..DATA_TYPE_LAST_COLOR_INT }
+            ?.second
+    }.getOrNull()
+
+    private data class RawArscMatch(
+        val dataType: Int,
+        val second: Int,
+        val density: Int,
+        val globalPool: BinaryStringPool,
+    )
+
+    private fun resolveArscValues(
+        arsc: ByteArray,
+        resId: Int,
+        remainingDepth: Int,
+        visited: MutableSet<Int>,
+    ): List<RawArscMatch> {
+        if (remainingDepth < 0 || resId == 0 || !visited.add(resId)) return emptyList()
+        if (arsc.size < 12 || u16(arsc, 0) != RES_TABLE_TYPE) return emptyList()
+        val tableHeaderSize = u16(arsc, 2)
+        val tableTotalSize = u32(arsc, 4).toLong() and 0xFFFFFFFFL
+        if (tableHeaderSize < 12 || tableTotalSize < tableHeaderSize || tableTotalSize > arsc.size) return emptyList()
+        val limit = tableTotalSize.toInt()
+
+        val targetPkgId = (resId ushr 24) and 0xFF
+        val targetTypeId = (resId ushr 16) and 0xFF
+        val targetEntryIdx = resId and 0xFFFF
+        if (targetPkgId == 0 || targetPkgId == 0x01 || targetTypeId == 0) return emptyList()
+
+        var globalPool: BinaryStringPool? = null
+        val directMatches = ArrayList<RawArscMatch>()
+        val aliasIds = LinkedHashSet<Int>()
+
+        var pos = tableHeaderSize
+        while (limit - pos >= 8) {
+            val chunkType = u16(arsc, pos)
+            val headerSize = u16(arsc, pos + 2)
+            val chunkSize = u32(arsc, pos + 4).toLong() and 0xFFFFFFFFL
+            if (headerSize < 8 || chunkSize < headerSize || chunkSize > (limit - pos).toLong()) break
+            val chunkEnd = pos + chunkSize.toInt()
+
+            when (chunkType) {
+                RES_STRING_POOL_TYPE -> if (globalPool == null) {
+                    globalPool = BinaryStringPool.parse(arsc, pos, chunkEnd)
+                }
+                RES_TABLE_PACKAGE_TYPE -> {
+                    val gp = globalPool
+                    if (gp != null && chunkEnd - pos >= 284) {
+                        val pkgId = u32(arsc, pos + 8) and 0xFF
+                        if (pkgId == targetPkgId) {
+                            val typeStringsOff = u32(arsc, pos + 268)
+                            val subStart = if (typeStringsOff in 284 until (chunkEnd - pos)) {
+                                pos + typeStringsOff
+                            } else {
+                                pos + headerSize
+                            }
+                            scanPackageTypeChunks(
+                                arsc = arsc,
+                                subStart = subStart,
+                                pkgEnd = chunkEnd,
+                                targetTypeId = targetTypeId,
+                                targetEntryIdx = targetEntryIdx,
+                                globalPool = gp,
+                                directOut = directMatches,
+                                aliasOut = aliasIds,
+                            )
+                        }
+                    }
+                }
+            }
+            pos = chunkEnd
+        }
+
+        if (directMatches.isNotEmpty() || remainingDepth == 0) return directMatches
+        val resolvedAliases = ArrayList<RawArscMatch>()
+        for (alias in aliasIds) {
+            resolvedAliases += resolveArscValues(arsc, alias, remainingDepth - 1, visited)
+        }
+        return resolvedAliases
+    }
+
+    private fun scanPackageTypeChunks(
+        arsc: ByteArray,
+        subStart: Int,
+        pkgEnd: Int,
+        targetTypeId: Int,
+        targetEntryIdx: Int,
+        globalPool: BinaryStringPool,
+        directOut: MutableList<RawArscMatch>,
+        aliasOut: MutableSet<Int>,
+    ) {
+        var pos = subStart
+        while (pkgEnd - pos >= 8) {
+            val type = u16(arsc, pos)
+            val headerSize = u16(arsc, pos + 2)
+            val chunkSize = u32(arsc, pos + 4).toLong() and 0xFFFFFFFFL
+            if (headerSize < 8 || chunkSize < headerSize || chunkSize > (pkgEnd - pos).toLong()) break
+            val chunkEnd = pos + chunkSize.toInt()
+
+            if (type == RES_TABLE_TYPE_TYPE && headerSize >= 24 && chunkEnd - pos >= headerSize) {
+                val typeId = u8(arsc, pos + 8)
+                if (typeId == targetTypeId) {
+                    val flags = u8(arsc, pos + 9)
+                    val entryCount = u32(arsc, pos + 12).toLong() and 0xFFFFFFFFL
+                    val entriesStart = u32(arsc, pos + 16).toLong() and 0xFFFFFFFFL
+                    val configSize = u32(arsc, pos + 20).toLong() and 0xFFFFFFFFL
+                    val density = if (configSize >= 16L && pos + 20 + 16 <= chunkEnd) {
+                        u16(arsc, pos + 20 + 14)
+                    } else {
+                        0
+                    }
+
+                    val entryPos = lookupTypeEntryOffset(
+                        arsc = arsc,
+                        chunkStart = pos,
+                        headerSize = headerSize,
+                        chunkEnd = chunkEnd,
+                        flags = flags,
+                        entryCount = entryCount,
+                        entriesStart = entriesStart,
+                        targetEntryIdx = targetEntryIdx,
+                    )
+                    if (entryPos >= 0 && chunkEnd - entryPos >= 8) {
+                        val entryFlags = u16(arsc, entryPos + 2)
+                        if ((entryFlags and ENTRY_FLAG_COMPACT) != 0) {
+                            val dt = (entryFlags ushr 8) and 0xFF
+                            val data = u32(arsc, entryPos + 4)
+                            if (dt == DATA_TYPE_REFERENCE && data != 0) {
+                                aliasOut += data
+                            } else {
+                                directOut += RawArscMatch(dt, data, density, globalPool)
+                            }
+                        } else if ((entryFlags and ENTRY_FLAG_COMPLEX) == 0) {
+                            val entryHeaderSize = u16(arsc, entryPos)
+                            val valPos = entryPos + entryHeaderSize
+                            if (entryHeaderSize >= 8 && valPos >= entryPos && chunkEnd - valPos >= 8) {
+                                val dt = u8(arsc, valPos + 3)
+                                val data = u32(arsc, valPos + 4)
+                                if (dt == DATA_TYPE_REFERENCE && data != 0) {
+                                    aliasOut += data
+                                } else {
+                                    directOut += RawArscMatch(dt, data, density, globalPool)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            pos = chunkEnd
+        }
+    }
+
+    private fun lookupTypeEntryOffset(
+        arsc: ByteArray,
+        chunkStart: Int,
+        headerSize: Int,
+        chunkEnd: Int,
+        flags: Int,
+        entryCount: Long,
+        entriesStart: Long,
+        targetEntryIdx: Int,
+    ): Int {
+        if (entryCount <= 0L || entriesStart < headerSize.toLong() || entriesStart >= (chunkEnd - chunkStart).toLong()) {
+            return -1
+        }
+        val offsetsBase = chunkStart + headerSize
+        val entriesBase = chunkStart + entriesStart.toInt()
+        val isSparse = (flags and TYPE_FLAG_SPARSE) != 0
+        val isOffset16 = (flags and TYPE_FLAG_OFFSET16) != 0
+
+        val relOffsetBytes: Long = when {
+            !isSparse && !isOffset16 -> {
+                if (targetEntryIdx.toLong() >= entryCount) return -1
+                val slot = offsetsBase.toLong() + targetEntryIdx.toLong() * 4L
+                if (slot + 4L > entriesBase.toLong()) return -1
+                val raw = u32(arsc, slot.toInt())
+                if (raw == -1) return -1
+                raw.toLong() and 0xFFFFFFFFL
+            }
+            !isSparse && isOffset16 -> {
+                if (targetEntryIdx.toLong() >= entryCount) return -1
+                val slot = offsetsBase.toLong() + targetEntryIdx.toLong() * 2L
+                if (slot + 2L > entriesBase.toLong()) return -1
+                val raw16 = u16(arsc, slot.toInt())
+                if (raw16 == 0xFFFF) return -1
+                raw16.toLong() * 4L
+            }
+            isSparse && isOffset16 -> {
+                val maxPairs = min(entryCount, ((entriesBase - offsetsBase) / 4).toLong().coerceAtLeast(0L)).toInt()
+                var found = -1L
+                for (i in 0 until maxPairs) {
+                    val slot = offsetsBase + i * 4
+                    if (u16(arsc, slot) == targetEntryIdx) {
+                        val off16 = u16(arsc, slot + 2)
+                        if (off16 != 0xFFFF) found = off16.toLong() * 4L
+                        break
+                    }
+                }
+                if (found < 0L) return -1 else found
+            }
+            else -> {
+                val maxPairs = min(entryCount, ((entriesBase - offsetsBase) / 8).toLong().coerceAtLeast(0L)).toInt()
+                var found = -1L
+                for (i in 0 until maxPairs) {
+                    val slot = offsetsBase + i * 8
+                    if (u16(arsc, slot) == targetEntryIdx) {
+                        val raw = u32(arsc, slot + 4)
+                        if (raw != -1) found = raw.toLong() and 0xFFFFFFFFL
+                        break
+                    }
+                }
+                if (found < 0L) return -1 else found
+            }
+        }
+
+        val absPos = entriesBase.toLong() + relOffsetBytes
+        return if (absPos in entriesBase.toLong()..(chunkEnd - 8).toLong()) absPos.toInt() else -1
+    }
+
+    private class BinaryStringPool private constructor(
+        private val buf: ByteArray,
+        private val chunkStart: Int,
+        private val chunkEnd: Int,
+        private val offsetsBase: Int,
+        private val stringCount: Int,
+        private val stringsBase: Int,
+        private val isUtf8: Boolean,
+    ) {
+        fun get(index: Int): String? {
+            if (index < 0 || index >= stringCount) return null
+            val offPos = offsetsBase + index * 4
+            if (offPos + 4 > chunkEnd) return null
+            val rel = u32(buf, offPos).toLong() and 0xFFFFFFFFL
+            val strPosLong = stringsBase.toLong() + rel
+            if (strPosLong < stringsBase.toLong() || strPosLong >= chunkEnd.toLong()) return null
+            var pos = strPosLong.toInt()
+
+            return if (isUtf8) {
+                if (pos >= chunkEnd) return null
+                val b0 = u8(buf, pos)
+                pos += if ((b0 and 0x80) != 0) 2 else 1
+                if (pos >= chunkEnd) return null
+                val l0 = u8(buf, pos)
+                val byteLen: Int
+                if ((l0 and 0x80) != 0) {
+                    if (pos + 1 >= chunkEnd) return null
+                    byteLen = ((l0 and 0x7F) shl 8) or u8(buf, pos + 1)
+                    pos += 2
+                } else {
+                    byteLen = l0
+                    pos += 1
+                }
+                if (byteLen < 0 || byteLen > MAX_STRING_LEN || pos + byteLen > chunkEnd) return null
+                String(buf, pos, byteLen, StandardCharsets.UTF_8)
+            } else {
+                if (pos + 2 > chunkEnd) return null
+                val c0 = u16(buf, pos)
+                val charLen: Int
+                if ((c0 and 0x8000) != 0) {
+                    if (pos + 4 > chunkEnd) return null
+                    charLen = ((c0 and 0x7FFF) shl 16) or u16(buf, pos + 2)
+                    pos += 4
+                } else {
+                    charLen = c0
+                    pos += 2
+                }
+                val byteLen = charLen.toLong() * 2L
+                if (charLen < 0 || charLen > MAX_STRING_LEN || pos.toLong() + byteLen > chunkEnd.toLong()) return null
+                String(buf, pos, byteLen.toInt(), StandardCharsets.UTF_16LE)
+            }
+        }
+
+        companion object {
+            private const val MAX_STRING_LEN = 4096
+
+            fun parse(buf: ByteArray, chunkStart: Int, chunkEnd: Int): BinaryStringPool? {
+                if (chunkEnd - chunkStart < 28) return null
+                val headerSize = u16(buf, chunkStart + 2)
+                if (headerSize < 28 || chunkStart + headerSize > chunkEnd) return null
+                val stringCountLong = u32(buf, chunkStart + 8).toLong() and 0xFFFFFFFFL
+                val flags = u32(buf, chunkStart + 16)
+                val stringsStartLong = u32(buf, chunkStart + 20).toLong() and 0xFFFFFFFFL
+                val offsetsBase = chunkStart + headerSize
+                val maxPossibleStrings = ((chunkEnd - offsetsBase) / 4).coerceAtLeast(0)
+                if (stringCountLong > maxPossibleStrings.toLong()) return null
+                val stringsBaseLong = chunkStart.toLong() + stringsStartLong
+                if (stringsBaseLong < offsetsBase.toLong() + stringCountLong * 4L || stringsBaseLong > chunkEnd.toLong()) {
+                    return null
+                }
+                return BinaryStringPool(
+                    buf = buf,
+                    chunkStart = chunkStart,
+                    chunkEnd = chunkEnd,
+                    offsetsBase = offsetsBase,
+                    stringCount = stringCountLong.toInt(),
+                    stringsBase = stringsBaseLong.toInt(),
+                    isUtf8 = (flags and UTF8_FLAG) != 0,
+                )
+            }
+        }
+    }
+
+    private fun u8(b: ByteArray, off: Int): Int = b[off].toInt() and 0xFF
+
+    private fun u16(b: ByteArray, off: Int): Int =
+        (b[off].toInt() and 0xFF) or ((b[off + 1].toInt() and 0xFF) shl 8)
+
+    private fun u32(b: ByteArray, off: Int): Int =
+        (b[off].toInt() and 0xFF) or
+            ((b[off + 1].toInt() and 0xFF) shl 8) or
+            ((b[off + 2].toInt() and 0xFF) shl 16) or
+            ((b[off + 3].toInt() and 0xFF) shl 24)
+}
