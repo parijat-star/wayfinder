@@ -581,6 +581,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             secondaryWindow = secondaryWindow,
             picker = picker,
             createFileName = picker?.suggestedName.orEmpty(),
+            booklightSearchEnabled = initialBooklightEnabled,
             driveAccounts = initialDrive,
             oneDriveAccounts = oneDriveStore.accounts(),
             oneDriveDefaultClientId = oneDriveStore.defaultClientId,
@@ -596,7 +597,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             sidebarVisibility = initialVisibility,
             showSafMountTip = settings.showSafMountTip,
             localizedVirtualLabels = buildLocalizedVirtualLabels(),
-            booklightSearchEnabled = initialBooklightEnabled,
         )
         refreshMounts()
         refreshDirectoryIndex()
