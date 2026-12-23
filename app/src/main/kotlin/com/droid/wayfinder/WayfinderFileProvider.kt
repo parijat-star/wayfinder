@@ -109,7 +109,8 @@ class WayfinderFileProvider : FileProvider() {
     }
 
     override fun getType(uri: Uri): String {
-        val base = runCatching { super.getType(uri) }.getOrNull()
+        // Let AndroidX FileProvider validate root confinement first (throws IllegalArgumentException on invalid URIs).
+        val base = super.getType(uri)
         if (!base.isNullOrBlank() && base != "application/octet-stream") return base
         val leaf = uri.lastPathSegment.orEmpty()
         return ImageClipboard.imageMimeTypeForName(leaf)

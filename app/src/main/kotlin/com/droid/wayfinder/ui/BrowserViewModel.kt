@@ -4443,12 +4443,20 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun copy() = clip(false)
     fun cut() = clip(true)
 
+    private fun cancelPendingSystemClipboardSync() {
+        systemClipboardGen.incrementAndGet()
+        systemClipboardJob?.cancel()
+        systemClipboardJob = null
+    }
+
     fun copyEntry(entry: FileEntry) {
-        if (FsPath.isVirtual(entry.path)) return
+        if (FsPath.isVirtual(entry.path) || entry.isServer || entry.isShare) return
         _state.update { it.copy(clipboard = Clipboard(listOf(entry.path), cut = false)) }
         toast(icuStr(com.droid.wayfinder.R.string.toast_clipboard_copy_plural, 1))
         if (com.droid.wayfinder.data.ImageClipboard.isClipboardImage(entry)) {
             syncImagesToSystemClipboard(listOf(entry))
+        } else {
+            cancelPendingSystemClipboardSync()
         }
     }
 
@@ -4462,6 +4470,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         toast(if (cut) icuStr(com.droid.wayfinder.R.string.toast_clipboard_cut_plural, p.size) else icuStr(com.droid.wayfinder.R.string.toast_clipboard_copy_plural, p.size))
         if (!cut && com.droid.wayfinder.data.ImageClipboard.areAllClipboardImages(selected)) {
             syncImagesToSystemClipboard(selected)
+        } else {
+            cancelPendingSystemClipboardSync()
         }
     }
 
@@ -4483,34 +4493,34 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             try {
                 val resolved = withContext(Dispatchers.IO) {
                     val ioPerms = runCatching { app.contentResolver.persistedUriPermissions }.getOrDefault(emptyList())
-                    val out = ArrayList<com.droid.wayfinder.data.ResolvedClipboardImage>(capped.size)
-                    for ((idx, entry) in capped.withIndex()) {
+                    val out = ArrayList<Pair<FileEntry, com.droid.wayfinder.data.ResolvedClipboardImage>>(capped.size)
+                    for (entry in capped) {
                         currentCoroutineContext().ensureActive()
-                        resolveClipboardImageItem(entry, idx, ioPerms)?.let { out += it }
+                        resolveClipboardImageItem(entry, ioPerms)?.let { out += entry to it }
                     }
                     out
                 }
                 if (gen != systemClipboardGen.get() || resolved.isEmpty()) return@launch
                 val label = if (resolved.size == 1) {
-                    capped[0].name.ifBlank { str(com.droid.wayfinder.R.string.drag_single_file_fallback) }
+                    resolved[0].first.name.ifBlank { str(com.droid.wayfinder.R.string.drag_single_file_fallback) }
                 } else {
                     icuStr(com.droid.wayfinder.R.string.drag_items_count_plural, resolved.size)
                 }
                 val cm = app.getSystemService(android.content.ClipboardManager::class.java) ?: return@launch
                 val primaryClip = com.droid.wayfinder.data.ImageClipboard.buildImageClipData(
                     label = label,
-                    items = resolved,
+                    items = resolved.map { it.second },
                     useFallbackUris = false,
                 ) ?: return@launch
                 try {
                     cm.setPrimaryClip(primaryClip)
                 } catch (_: SecurityException) {
                     val hydrated = withContext(Dispatchers.IO) {
-                        resolved.mapIndexed { idx, item ->
+                        resolved.map { (srcEntry, item) ->
                             if (item.fallbackFileProviderUri != null) {
                                 item
                             } else {
-                                item.copy(fallbackFileProviderUri = stageImageToClipboardCache(capped[idx], idx))
+                                item.copy(fallbackFileProviderUri = stageImageToClipboardCache(srcEntry))
                             }
                         }
                     }
@@ -4532,7 +4542,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     private suspend fun resolveClipboardImageItem(
         entry: FileEntry,
-        index: Int,
         cachedPerms: List<android.content.UriPermission>,
     ): com.droid.wayfinder.data.ResolvedClipboardImage? {
         if (!com.droid.wayfinder.data.ImageClipboard.isClipboardImage(entry)) return null
@@ -4543,12 +4552,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         when {
             FsPath.isLocalFile(path) -> {
                 if (!isSafeLocalRegularFile(entry)) return null
-                if (!trash.isInTrash(path)) {
+                if (FileRepository.localTestOverride == null && File(path).length() <= 0L) return null
+                val inTrash = trash.isInTrash(path) || LocalUriResolver.isTrashPath(path)
+                if (!inTrash) {
                     val preferred = LocalUriResolver.resolvePreferredLocalUri(
                         ctx = app,
                         path = path,
                         primaryStorageRoot = primary,
-                        allowScan = true,
+                        allowScan = false,
                         cachedPerms = cachedPerms,
                     )
                     val directFp = if (isDirectlyServableByFileProvider(path)) {
@@ -4563,14 +4574,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                         null
                     }
                     fallbackFpUri = directFp ?: if (preferred == null) {
-                        stageImageToClipboardCache(entry, index)
+                        stageImageToClipboardCache(entry)
                     } else {
                         null
                     }
                     primaryUri = preferred ?: fallbackFpUri
                 } else {
-                    // Stage trashed image copies into read-only cache rather than exposing .Wayfinder-Trash paths.
-                    fallbackFpUri = stageImageToClipboardCache(entry, index)
+                    // Stage trashed image copies into read-only cache rather than exposing trash directory paths.
+                    fallbackFpUri = stageImageToClipboardCache(entry)
                     primaryUri = fallbackFpUri
                 }
             }
@@ -4579,7 +4590,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 val outerArchive = FsPath.zipSplit(path)?.first ?: return null
                 if (FsPath.isLocal(outerArchive) && !isSafeLocalArchiveEntry(entry)) return null
                 if (entry.size > REMOTE_THUMB_MAX_IMAGE_BYTES) return null
-                fallbackFpUri = stageImageToClipboardCache(entry, index)
+                fallbackFpUri = stageImageToClipboardCache(entry)
                 primaryUri = fallbackFpUri
             }
             FsPath.isSaf(path) || FsPath.isDoc(path) -> {
@@ -4595,12 +4606,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     )
                 }
                 val grantableDocUri = docUri?.takeIf { hasSelfReadUriGrant(app, it) }
-                fallbackFpUri = stageImageToClipboardCache(entry, index)
+                fallbackFpUri = if (grantableDocUri == null) stageImageToClipboardCache(entry) else null
                 primaryUri = grantableDocUri ?: fallbackFpUri
             }
             FsPath.isRemote(path) && !FsPath.isPhone(path) -> {
                 if (entry.size > REMOTE_THUMB_MAX_IMAGE_BYTES) return null
-                fallbackFpUri = stageImageToClipboardCache(entry, index)
+                fallbackFpUri = stageImageToClipboardCache(entry)
                 primaryUri = fallbackFpUri
             }
         }
@@ -4615,13 +4626,21 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         )
     }
 
-    private suspend fun stageImageToClipboardCache(entry: FileEntry, index: Int): Uri? {
+    private suspend fun stageImageToClipboardCache(entry: FileEntry): Uri? {
+        if (!com.droid.wayfinder.data.ImageClipboard.isClipboardImage(entry)) return null
+        if (FsPath.isLocalFile(entry.path) && !isSafeLocalRegularFile(entry)) return null
+        if (FsPath.isZip(entry.path)) {
+            if (entry.isEncrypted || repo.zip.needsPassword(entry.path)) return null
+            val outer = FsPath.zipSplit(entry.path)?.first ?: return null
+            if (FsPath.isLocal(outer) && !isSafeLocalArchiveEntry(entry)) return null
+        }
         val dir = File(app.cacheDir, "remote-open/clipboard").apply { mkdirs() }
         val safeLeaf = com.droid.wayfinder.data.ImageClipboard.sanitizeStagingName(entry.name)
-        val key = cacheKeyFor("${entry.path}|${entry.size}|${entry.modified}|$index")
+        val key = cacheKeyFor("${entry.path}|${entry.size}|${entry.modified}")
         val target = File(dir, "$key-$safeLeaf")
+        if (FileInfo.isSymlink(target.path)) return null
         if (!target.isFile || target.length() == 0L) {
-            val tmp = File(dir, "${target.name}.part")
+            val tmp = runCatching { File.createTempFile(".clip-", ".part", dir) }.getOrNull() ?: return null
             val copied = try {
                 repo.fs(entry.path).openInput(entry.path).use { inp ->
                     tmp.outputStream().use { out ->
@@ -4648,7 +4667,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 tmp.delete()
                 return null
             }
+        } else {
+            runCatching { target.setLastModified(System.currentTimeMillis()) }
         }
+        pruneClipboardStagingDir(dir, keep = target)
         return runCatching {
             androidx.core.content.FileProvider.getUriForFile(
                 app,
@@ -4656,6 +4678,26 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 target.canonicalFile,
             )
         }.getOrNull()
+    }
+
+    private fun pruneClipboardStagingDir(dir: File, keep: File) {
+        val maxFiles = 64
+        val maxBytes = 96L * 1024L * 1024L
+        val entries = dir.listFiles()
+            ?.filter { it.isFile && !it.name.endsWith(".part") && it.name != keep.name }
+            ?.sortedByDescending { it.lastModified() }
+            ?: return
+        var keptFiles = 1
+        var keptBytes = keep.length().coerceAtLeast(0L)
+        for (f in entries) {
+            val len = f.length().coerceAtLeast(0L)
+            if (keptFiles >= maxFiles || keptBytes + len > maxBytes) {
+                runCatching { f.delete() }
+            } else {
+                keptFiles++
+                keptBytes += len
+            }
+        }
     }
 
     fun paste() {
@@ -5150,6 +5192,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
 
     fun copyPathToClipboard() {
+        cancelPendingSystemClipboardSync()
         val p = selectionPaths().ifEmpty { listOf(tab.path) }
         emit(UiEvent.CopyText(p.joinToString("\n"), str(com.droid.wayfinder.R.string.copy_label_path)))
     }
@@ -5286,7 +5329,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
     }
 
-    fun copyValue(text: String, what: String) = emit(UiEvent.CopyText(text, what))
+    fun copyValue(text: String, what: String) {
+        cancelPendingSystemClipboardSync()
+        emit(UiEvent.CopyText(text, what))
+    }
 
     /**
      * Loads compact preview-pane metadata off the main thread with an in-memory LRU cache:

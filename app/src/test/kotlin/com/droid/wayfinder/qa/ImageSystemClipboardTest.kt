@@ -209,6 +209,40 @@ class ImageSystemClipboardTest {
             h.settle()
             assertEquals("keep-my-copied-text", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
         }
+
+        // 4. Zero-byte empty image placeholder must NOT overwrite system clipboard
+        File(h.root, "work/empty.png").apply { writeBytes(ByteArray(0)) }
+        h.vm.refresh()
+        h.settle()
+        h.select("work/empty.png")
+        h.vm.copy()
+        h.settle()
+        assertEquals("keep-my-copied-text", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+
+        // 5. WayfinderFileProvider.getType and getStreamTypes must fail closed on unconfigured/traversal URIs
+        val badUri = android.net.Uri.parse("content://${app.packageName}.fileprovider/bogus/secret.png")
+        assertThrows(IllegalArgumentException::class.java) {
+            app.contentResolver.getType(badUri)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            app.contentResolver.getStreamTypes(badUri, "image/*")
+        }
+
+        // 6. CacheJanitor must evict stale staged clipboard files individually even while a fresh one exists
+        val clipDir = File(app.cacheDir, "remote-open/clipboard").apply { mkdirs() }
+        val nowMs = System.currentTimeMillis()
+        val staleFile = File(clipDir, "old-staged.png").apply {
+            writeBytes(createPngBytes(Color.GRAY))
+            setLastModified(nowMs - com.droid.wayfinder.data.CacheJanitor.DEFAULT_TTL_MS - 60_000L)
+        }
+        val freshFile = File(clipDir, "new-staged.png").apply {
+            writeBytes(createPngBytes(Color.WHITE))
+            setLastModified(nowMs)
+        }
+        com.droid.wayfinder.data.CacheJanitor.pruneStaleCaches(app.cacheDir, nowMillis = nowMs)
+        assertFalse("Stale staged clipboard image must be pruned individually", staleFile.exists())
+        assertTrue("Fresh staged clipboard image must be retained for clipboard history", freshFile.exists())
+        freshFile.delete()
     }
 
     @Test

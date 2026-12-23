@@ -41,7 +41,6 @@ object ImageClipboard {
         "heif" to "image/heif",
         "avif" to "image/avif",
         "svg" to "image/svg+xml",
-        "svgz" to "image/svg+xml",
         "ico" to "image/x-icon",
         "cur" to "image/x-icon",
         "wbmp" to "image/vnd.wap.wbmp",
@@ -78,6 +77,7 @@ object ImageClipboard {
         val dot = leaf.lastIndexOf('.')
         if (dot <= 0 || dot >= leaf.lastIndex) return null
         val ext = leaf.substring(dot + 1).lowercase(Locale.US)
+        if (ext == "svgz") return null
         IMAGE_EXTENSION_MIMES[ext]?.let { return it }
         return sanitizeConcreteImageMime(LocalUriResolver.mimeTypeForPath(leaf))
     }
@@ -126,8 +126,9 @@ object ImageClipboard {
         } else {
             ""
         }
-        val validExt = rawExt.takeIf { it in IMAGE_EXTENSION_MIMES || sanitizeConcreteImageMime(LocalUriResolver.mimeTypeForPath("a.$it")) != null }
-            ?: cleanFallbackExt
+        val validExt = rawExt.takeIf {
+            it != "svgz" && (it in IMAGE_EXTENSION_MIMES || sanitizeConcreteImageMime(LocalUriResolver.mimeTypeForPath("a.$it")) != null)
+        } ?: cleanFallbackExt
         val rawStem = (if (dot > 0) cleaned.substring(0, dot) else cleaned)
             .trim()
             .trim('.')
@@ -164,7 +165,7 @@ object ImageClipboard {
         val resolvedPairs = ArrayList<Pair<Uri, String>>(capped.size)
         for (item in capped) {
             val mime = sanitizeConcreteImageMime(item.mimeType) ?: continue
-            val uri = if (useFallbackUris) (item.fallbackFileProviderUri ?: item.uri) else item.uri
+            val uri = if (useFallbackUris) (item.fallbackFileProviderUri ?: continue) else item.uri
             resolvedPairs += uri to mime
         }
         if (resolvedPairs.isEmpty()) return null

@@ -62,6 +62,7 @@ class ImageClipboardTest {
         assertEquals("image/avif", ImageClipboard.imageMimeTypeForName("banner.avif"))
         assertEquals("image/heic", ImageClipboard.imageMimeTypeForName("IMG_1234.HEIC"))
         assertEquals("image/svg+xml", ImageClipboard.imageMimeTypeForName("vector.svg"))
+        assertNull("Gzip-compressed .svgz must not be advertised as raw image/svg+xml", ImageClipboard.imageMimeTypeForName("vector.svgz"))
         assertEquals("image/x-adobe-dng", ImageClipboard.imageMimeTypeForName("frame.dng"))
         assertEquals("image/tiff", ImageClipboard.imageMimeTypeForName("scan.tiff"))
         assertEquals("image/webp", ImageClipboard.imageMimeTypeForName("unknown.bin", queriedMime = "image/webp"))
@@ -92,12 +93,23 @@ class ImageClipboardTest {
         )
 
         val fallbackClip = ImageClipboard.buildImageClipData(
-            label = "1 image",
-            items = listOf(ResolvedClipboardImage(uri = uri1, mimeType = "image/png", fallbackFileProviderUri = fp1)),
+            label = "2 images",
+            items = listOf(
+                ResolvedClipboardImage(uri = uri1, mimeType = "image/png", fallbackFileProviderUri = fp1),
+                ResolvedClipboardImage(uri = uri2, mimeType = "image/webp", fallbackFileProviderUri = null),
+            ),
             useFallbackUris = true,
         )
         assertNotNull(fallbackClip)
-        assertEquals(fp1, fallbackClip!!.getItemAt(0).uri)
+        assertEquals("Fallback clip must skip items without a verified fallback FileProvider URI", 1, fallbackClip!!.itemCount)
+        assertEquals(fp1, fallbackClip.getItemAt(0).uri)
+        assertNull(
+            ImageClipboard.buildImageClipData(
+                label = "none",
+                items = listOf(ResolvedClipboardImage(uri = uri2, mimeType = "image/webp", fallbackFileProviderUri = null)),
+                useFallbackUris = true,
+            ),
+        )
     }
 
     @Test
