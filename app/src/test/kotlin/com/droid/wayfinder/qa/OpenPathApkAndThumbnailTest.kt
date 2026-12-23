@@ -8,6 +8,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
@@ -20,6 +21,11 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.decode.BitmapFactoryDecoder
+import coil3.request.allowHardware
+import coil3.request.bitmapConfig
 import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.ApkBinaryFixtures
@@ -58,8 +64,9 @@ import java.io.File
  * Opening paths that go through hidden folders, opening .apk files (their enclosing folder opens with the
  * APK selected), and thumbnails for network/cloud images.
  */
+@OptIn(coil3.annotation.DelicateCoilApi::class)
 @RunWith(AndroidJUnit4::class)
-@Config(sdk = [35])
+@Config(sdk = [35], qualifiers = "w1280dp-h800dp-land-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class OpenPathApkAndThumbnailTest {
     @get:Rule val composeRule = createAndroidComposeRule<ComponentActivity>()
@@ -69,6 +76,7 @@ class OpenPathApkAndThumbnailTest {
     @After fun tearDown() {
         harnesses.forEach { it.close() }
         MainActivity.hasAccessOverride = null
+        SingletonImageLoader.reset()
     }
 
     @Test fun navigatingToApkOpensEnclosingFolderWithApkSelected() {
@@ -443,6 +451,16 @@ class OpenPathApkAndThumbnailTest {
 
     @Test fun gridViewShowsEmbeddedApkThumbnailAndFallsBackInListOrDetailsOrWhenIconMissing() {
         MainActivity.hasAccessOverride = { true }
+        // Isolate Coil from prior tests in the same JVM and force software BitmapFactory decoding
+        // so Robolectric 4.16 never fails on ImageDecoder ALLOCATOR_HARDWARE or stale DiskCache state.
+        SingletonImageLoader.setUnsafe { ctx ->
+            ImageLoader.Builder(ctx)
+                .allowHardware(false)
+                .bitmapConfig(Bitmap.Config.ARGB_8888)
+                .diskCache(null)
+                .components { add(BitmapFactoryDecoder.Factory()) }
+                .build()
+        }
         val h = harness()
         val withIcon = File(h.root, "grid-apks/featured.apk").apply { parentFile?.mkdirs() }
         ApkIconExtractorTest.writeTestApk(
@@ -482,8 +500,11 @@ class OpenPathApkAndThumbnailTest {
         assertEquals(0, composeRule.onAllNodesWithTag(APK_THUMB_LOADED_TAG, useUnmergedTree = true).fetchSemanticsNodes().size)
 
         // Switching to Grid view renders the embedded icon thumbnail for featured.apk, while headless.apk keeps the fallback icon.
-        h.vm.setViewMode(ViewMode.Grid)
-        composeRule.waitUntil(8_000) {
+        composeRule.runOnIdle {
+            h.vm.setViewMode(ViewMode.Grid)
+        }
+        composeRule.waitForIdle()
+        composeRule.waitUntil(15_000) {
             h.settle(stableMs = 20)
             composeRule.onAllNodesWithTag(APK_THUMB_LOADED_TAG, useUnmergedTree = true).fetchSemanticsNodes().size == 1
         }
