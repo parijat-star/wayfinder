@@ -209,6 +209,88 @@ class ApkIconExtractorTest {
         if (linked) {
             assertNull(ApkIconExtractor.extractIconBitmap(ctx, symPath.toFile()))
         }
+
+        // 6. Restricted /Android/data/<pkg>/... path must be rejected directly by ApkIconExtractor
+        val restrictedDir = File(tmp.root, "Android/data/com.other.app/files").apply { mkdirs() }
+        val restrictedApk = File(restrictedDir, "leak.apk").apply { writeBytes(validBytes) }
+        assertNull(
+            "APK under /Android/data/ must be rejected",
+            ApkIconExtractor.extractIconBitmap(ctx, restrictedApk),
+        )
+
+        // 7. Spoofed host package name with dummy resources.arsc lacking iconRes must NOT bleed Wayfinder's icon
+        val spoofedApk = tmp.newFile("spoof-wayfinder.apk")
+        val dummyArsc = ApkBinaryFixtures.buildResourcesArsc(
+            packageId = 0x7f,
+            typeId = 0x02,
+            configs = listOf(320 to listOf(0 to (0x03 to "res/mipmap/other.png"))),
+        )
+        writeTestApk(
+            target = spoofedApk,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml(ctx.packageName, com.droid.wayfinder.R.mipmap.ic_launcher),
+            arscBytes = dummyArsc,
+        )
+        assertNull(
+            "Spoofed package APK lacking iconRes in its own resources.arsc must not bleed host icon",
+            ApkIconExtractor.extractIconBitmap(ctx, spoofedApk),
+        )
+
+        // 8. Crafted oversized PNG header (16384x16384 with valid IHDR CRC32) must be rejected before full decode (no OOM)
+        val bombPng = createSolidPngBytes(16, 16, Color.BLUE).copyOf().also { bytes ->
+            // Patch IHDR width (bytes 16..19) and height (bytes 20..23) big-endian to 16384x16384 and recompute CRC32
+            val dim = 16384
+            bytes[16] = (dim ushr 24).toByte(); bytes[17] = (dim ushr 16).toByte()
+            bytes[18] = (dim ushr 8).toByte(); bytes[19] = dim.toByte()
+            bytes[20] = (dim ushr 24).toByte(); bytes[21] = (dim ushr 16).toByte()
+            bytes[22] = (dim ushr 8).toByte(); bytes[23] = dim.toByte()
+            val crc = java.util.zip.CRC32().apply { update(bytes, 12, 17) }.value.toInt()
+            bytes[29] = (crc ushr 24).toByte(); bytes[30] = (crc ushr 16).toByte()
+            bytes[31] = (crc ushr 8).toByte(); bytes[32] = crc.toByte()
+        }
+        val bombApk = tmp.newFile("bomb.apk")
+        writeTestApk(
+            target = bombApk,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml("com.example.bomb", 0x7f020000),
+            arscBytes = ApkBinaryFixtures.buildResourcesArsc(
+                packageId = 0x7f,
+                typeId = 0x02,
+                configs = listOf(640 to listOf(0 to (0x03 to "res/mipmap-xxxhdpi/bomb.png"))),
+            ),
+            extraEntries = mapOf("res/mipmap-xxxhdpi/bomb.png" to bombPng),
+        )
+        assertNull(
+            "Oversized 16384x16384 PNG icon must be rejected without OOM",
+            ApkIconExtractor.extractIconBitmap(ctx, bombApk),
+        )
+    }
+
+    @Test
+    fun resolvesAapt2SparseTableAndShortenedResourcePaths() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        // AAPT2 --enable-sparse-encoding sets FLAG_SPARSE (0x01) with 4-byte ResTable_sparseTypeEntry pairs
+        // and --shorten-resource-paths stores drawables under r/...
+        val sparseArsc = ApkBinaryFixtures.buildSparseResourcesArsc(
+            packageId = 0x7f,
+            typeId = 0x02,
+            entryIdx = 7,
+            density = 480,
+            entryPath = "r/a.png",
+        )
+        val cands = ApkIconExtractor.resolveResourceTableIconCandidates(sparseArsc, 0x7f020007)
+        assertEquals(listOf("r/a.png"), cands.map { it.path })
+
+        val apk = tmp.newFile("sparse-shortened.apk")
+        writeTestApk(
+            target = apk,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml("com.example.sparse", 0x7f020007),
+            arscBytes = sparseArsc,
+            extraEntries = mapOf("r/a.png" to createSolidPngBytes(48, 48, Color.rgb(10, 220, 90))),
+        )
+        val bmp = ApkIconExtractor.extractIconBitmap(ctx, apk, targetSizePx = 96)
+        assertNotNull("Expected sparse + shortened-path APK icon to extract", bmp)
+        val center = bmp!!.getPixel(48, 48)
+        assertTrue(Color.green(center) > 180)
+        bmp.recycle()
     }
 
     @Test
@@ -583,6 +665,81 @@ internal object ApkBinaryFixtures {
                 put(a.dataType.toByte())
                 putInt(a.data)
             }
+        }.array()
+    }
+
+    fun buildSparseResourcesArsc(
+        packageId: Int,
+        typeId: Int,
+        entryIdx: Int,
+        density: Int,
+        entryPath: String,
+    ): ByteArray {
+        val globalPool = buildUtf8StringPool(listOf(entryPath))
+        val typePool = buildUtf8StringPool(listOf("drawable", "mipmap"))
+        val keyPool = buildUtf8StringPool(listOf("ic_launcher"))
+        val typeSpec = buildTypeSpecChunk(typeId, entryCount = entryIdx + 1)
+
+        val configSize = 36
+        val headerSize = 20 + configSize
+        // FLAG_SPARSE (0x01): 1 ResTable_sparseTypeEntry (uint16 idx, uint16 offset/4) = 4 bytes
+        val entriesStart = headerSize + 4
+        val entryBytes = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(8) // ResTable_entry.size
+            putShort(0) // flags
+            putInt(0) // key
+            putShort(8) // Res_value.size
+            put(0) // res0
+            put(0x03) // DATA_TYPE_STRING
+            putInt(0) // globalPool[0]
+        }.array()
+        val typeChunkSize = entriesStart + entryBytes.size
+        val typeChunk = ByteBuffer.allocate(typeChunkSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(RES_TABLE_TYPE_TYPE.toShort())
+            putShort(headerSize.toShort())
+            putInt(typeChunkSize)
+            put(typeId.toByte())
+            put(0x01) // TYPE_FLAG_SPARSE only (no FLAG_OFFSET16), matching AAPT2 --enable-sparse-encoding
+            putShort(0)
+            putInt(1) // sparse entry count
+            putInt(entriesStart)
+            val cfgStart = position()
+            putInt(configSize)
+            position(cfgStart + 14)
+            putShort(density.toShort())
+            position(cfgStart + configSize)
+            putShort(entryIdx.toShort()) // sparse idx
+            putShort(0) // offset / 4 = 0
+            put(entryBytes)
+        }.array()
+
+        val pkgHeaderSize = 288
+        val pkgSize = pkgHeaderSize + typePool.size + keyPool.size + typeSpec.size + typeChunk.size
+        val pkgChunk = ByteBuffer.allocate(pkgSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(RES_TABLE_PACKAGE_TYPE.toShort())
+            putShort(pkgHeaderSize.toShort())
+            putInt(pkgSize)
+            putInt(packageId)
+            put(ByteArray(256))
+            putInt(pkgHeaderSize)
+            putInt(0)
+            putInt(pkgHeaderSize + typePool.size)
+            putInt(0)
+            putInt(0)
+            put(typePool)
+            put(keyPool)
+            put(typeSpec)
+            put(typeChunk)
+        }.array()
+
+        val totalSize = 12 + globalPool.size + pkgChunk.size
+        return ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(RES_TABLE_TYPE.toShort())
+            putShort(12)
+            putInt(totalSize)
+            putInt(1)
+            put(globalPool)
+            put(pkgChunk)
         }.array()
     }
 

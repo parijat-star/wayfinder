@@ -3283,7 +3283,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             return e.mode == 0 || FileInfo.typeChar(e.mode) == '-'
         }
         if (FsPath.isSaf(e.path) || FsPath.isDoc(e.path)) {
-            return e.size <= com.droid.wayfinder.data.ApkInspector.LOCAL_DOC_STAGE_MAX_BYTES
+            return e.size <= com.droid.wayfinder.data.ApkIconExtractor.GRID_STAGE_MAX_BYTES
         }
         return false
     }
@@ -3295,19 +3295,19 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     suspend fun apkThumbnailSource(e: FileEntry): File? {
         if (!canApkThumbnail(e)) return null
         return withContext(Dispatchers.IO) {
-            val rawKey = "apk-icon|v1|${e.path}|${e.size}|${e.modified}"
-            val dir = File(app.cacheDir, THUMBS_DIR)
-            val target = File(dir, "${cacheKeyFor(rawKey)}.png")
-            if (target.isFile && target.length() > 0L) return@withContext target
-            val knownMissing = synchronized(missingApkIcons) { missingApkIcons.get(rawKey) == true }
-            if (knownMissing) return@withContext null
-
             val isLocal = FsPath.isLocalFile(e.path)
             if (isLocal) {
                 if (!isSafeLocalRegularFile(e)) return@withContext null
             } else if (!isLocalDocumentEntry(e)) {
                 return@withContext null
             }
+
+            val rawKey = "apk-icon|v1|${e.path}|${e.size}|${e.modified}"
+            val dir = File(app.cacheDir, THUMBS_DIR)
+            val target = File(dir, "${cacheKeyFor(rawKey)}.png")
+            if (target.isFile && target.length() > 0L) return@withContext target
+            val knownMissing = synchronized(missingApkIcons) { missingApkIcons.get(rawKey) == true }
+            if (knownMissing) return@withContext null
 
             val lock = thumbLocks.getOrPut(target.name) { kotlinx.coroutines.sync.Mutex() }
             lock.withLock {
@@ -3322,6 +3322,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                             com.droid.wayfinder.data.ApkIconExtractor.extractStagedStreamIconBitmap(
                                 context = app,
                                 openInput = { repo.fs(e.path).openInput(e.path) },
+                                maxBytes = com.droid.wayfinder.data.ApkIconExtractor.GRID_STAGE_MAX_BYTES,
                             )
                         }
                         currentCoroutineContext().ensureActive()
