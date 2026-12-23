@@ -1507,8 +1507,8 @@ private fun GridCell(vm: BrowserViewModel, s: AppState, tab: TabState, e: FileEn
             Modifier.fillMaxWidth().aspectRatio(1.3f).clip(RoundedCornerShape(12.dp)).background(cs.surfaceContainerLow),
             contentAlignment = Alignment.Center,
         ) {
-            // Thumbnails for local and network/cloud (SMB, NAS, WebDAV, FTP, SAF) images and videos.
-            EntryThumbnail(vm, e, sizePx = 360, iconSize = 44.dp, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            // Thumbnails for local and network/cloud (SMB, NAS, WebDAV, FTP, SAF) images and videos, plus embedded APK app icons.
+            EntryThumbnail(vm, e, sizePx = 360, iconSize = 44.dp, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(), allowApkIcon = true)
             MarkBadges(s, e.path, Modifier.align(Alignment.TopEnd).padding(6.dp), dot = 10.dp)
         }
         Text(
