@@ -12,11 +12,11 @@ import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
-import android.os.Looper
 import android.view.ContextThemeWrapper
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -33,11 +33,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Shadows
 import org.robolectric.annotation.Config
-import java.time.Duration
 
 /**
  * Verifies Wayfinder's window background, [ActivityManager.TaskDescription] background color,
@@ -48,6 +47,9 @@ import java.time.Duration
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], qualifiers = "w1360dp-h860dp-land-xhdpi")
 class WindowResizeBackgroundTest {
+
+    @get:Rule
+    val rule = createEmptyComposeRule()
 
     @Before
     fun setUp() {
@@ -138,9 +140,8 @@ class WindowResizeBackgroundTest {
         SharedUi.setTheme(ThemeMode.Light)
 
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            rule.waitForIdle()
             scenario.onActivity { activity ->
-                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
-
                 val expectedLight = expectedSurfaceLowArgb(activity, dark = false)
                 val lightDrawable = activity.window.decorView.background as? ColorDrawable
                 assertNotNull("Expected opaque ColorDrawable window background in light mode", lightDrawable)
@@ -157,11 +158,15 @@ class WindowResizeBackgroundTest {
                 assertNull("TaskDescription label should remain null to preserve manifest app name", lightTd.label)
                 @Suppress("DEPRECATION")
                 assertNull("TaskDescription icon should remain null to preserve manifest adaptive icon", lightTd.icon)
+            }
 
-                // Toggle in-app Dark theme override while the OS remains in Light mode.
+            // Toggle in-app Dark theme override while the OS remains in Light mode.
+            rule.runOnIdle {
                 SharedUi.setTheme(ThemeMode.Dark)
-                Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+            }
+            rule.waitForIdle()
 
+            scenario.onActivity { activity ->
                 val expectedDark = expectedSurfaceLowArgb(activity, dark = true)
                 val darkDrawable = activity.window.decorView.background as? ColorDrawable
                 assertNotNull("Expected opaque ColorDrawable window background in dark mode", darkDrawable)
