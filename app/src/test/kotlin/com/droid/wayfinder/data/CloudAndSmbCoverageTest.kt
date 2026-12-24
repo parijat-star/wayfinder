@@ -125,6 +125,7 @@ class CloudAndSmbCoverageTest {
             org.junit.Assert.fail("Expected IOException when no token cached and AccountManager has no token")
         } catch (e: IOException) {
             assertTrue(e.message!!.contains("Google Drive authorization required"))
+            assertFalse("Error message must not leak raw email", e.message!!.contains("alice@example.com"))
         }
 
         val overrideFs = DriveRestFileSystem(context, client, tokenOverride = { "override-$it" })
@@ -201,14 +202,68 @@ class CloudAndSmbCoverageTest {
             assertTrue(e.message!!.contains("HTTP 500"))
         }
 
-        // openOutput() success & error
+        // openOutput() new file at root uses multipart upload with metadata + payload
         nextStatus = 200
         nextBody = """{"id":"uploaded_1"}"""
         overrideFs.openOutput("gdrive://user@test.com/new.txt").use { out ->
             out.write('A'.code)
             out.write("BCDEF".toByteArray(), 0, 5)
         }
-        assertEquals("ABCDEF", calls.last().body)
+        val rootUpload = calls.last()
+        assertEquals("POST", rootUpload.method)
+        assertEquals("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", rootUpload.url)
+        assertTrue(rootUpload.body.contains("\"name\":\"new.txt\""))
+        assertTrue(rootUpload.body.contains("\"parents\":[\"root\"]"))
+        assertTrue(rootUpload.body.contains("ABCDEF"))
+
+        // openOutput() inside listed folder dir_a targets parent dir_a
+        overrideFs.openOutput("gdrive://user@test.com/dir_a/child.txt").use { out ->
+            out.write("folder-payload".toByteArray())
+        }
+        val folderUpload = calls.last()
+        assertEquals("POST", folderUpload.method)
+        assertEquals("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", folderUpload.url)
+        assertTrue(folderUpload.body.contains("\"name\":\"child.txt\""))
+        assertTrue(folderUpload.body.contains("\"parents\":[\"dir_a\"]"))
+        assertTrue(folderUpload.body.contains("folder-payload"))
+
+        // mkdir() inside dir_a records createdPathToId so nested uploads resolve the new folder ID
+        nextBody = """{"id":"sub_dir_1"}"""
+        overrideFs.mkdir("gdrive://user@test.com/dir_a/SubFolder")
+        val subMkdirJson = JSONObject(calls.last().body)
+        assertEquals("SubFolder", subMkdirJson.getString("name"))
+        assertEquals("application/vnd.google-apps.folder", subMkdirJson.getString("mimeType"))
+        assertEquals("dir_a", subMkdirJson.getJSONArray("parents").getString(0))
+
+        nextBody = """{"id":"nested_file_1"}"""
+        overrideFs.openOutput("gdrive://user@test.com/dir_a/SubFolder/nested.txt").use { out ->
+            out.write("nested-body".toByteArray())
+        }
+        val nestedUpload = calls.last()
+        assertEquals("POST", nestedUpload.method)
+        assertTrue(nestedUpload.body.contains("\"name\":\"nested.txt\""))
+        assertTrue(nestedUpload.body.contains("\"parents\":[\"sub_dir_1\"]"))
+        assertTrue(nestedUpload.body.contains("nested-body"))
+
+        // Unknown multi-segment parent fails fast before issuing any HTTP request
+        val callsBeforeUnknown = calls.size
+        try {
+            overrideFs.openOutput("gdrive://user@test.com/dir_a/UnknownSub/file.txt")
+            org.junit.Assert.fail("Expected unknown parent folder to throw IOException")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("Unknown Google Drive parent folder"))
+        }
+        assertEquals(callsBeforeUnknown, calls.size)
+
+        // Overwriting an existing known Drive file ID sends PATCH media upload
+        nextBody = """{"id":"file_b"}"""
+        overrideFs.openOutput("gdrive://user@test.com/file_b").use { out ->
+            out.write("overwritten-content".toByteArray())
+        }
+        val patchUpload = calls.last()
+        assertEquals("PATCH", patchUpload.method)
+        assertEquals("https://www.googleapis.com/upload/drive/v3/files/file_b?uploadType=media", patchUpload.url)
+        assertEquals("overwritten-content", patchUpload.body)
 
         nextStatus = 502
         try {
@@ -218,13 +273,49 @@ class CloudAndSmbCoverageTest {
             assertTrue(e.message!!.contains("HTTP 502"))
         }
 
-        // mkdir(), createFile(), delete(), rename()
+        // mkdir(), createFile() (root + folder-scoped), delete(), rename()
         nextStatus = 200
+        nextBody = """{"id":"new_folder_id"}"""
         overrideFs.mkdir("gdrive://user@test.com/NewFolder")
         assertEquals("application/vnd.google-apps.folder", JSONObject(calls.last().body).getString("mimeType"))
 
         overrideFs.createFile("gdrive://user@test.com/NewFile.txt")
-        assertTrue(calls.last().body.contains("NewFile.txt"))
+        val rootCreateJson = JSONObject(calls.last().body)
+        assertEquals("NewFile.txt", rootCreateJson.getString("name"))
+        assertEquals("root", rootCreateJson.getJSONArray("parents").getString(0))
+
+        nextBody = """{"id":"created_folder_file_id"}"""
+        overrideFs.createFile("gdrive://user@test.com/dir_a/FolderFile.txt")
+        val folderCreateJson = JSONObject(calls.last().body)
+        assertEquals("FolderFile.txt", folderCreateJson.getString("name"))
+        assertEquals("dir_a", folderCreateJson.getJSONArray("parents").getString(0))
+
+        // Deleting files created via openOutput() and createFile() resolves cached Drive IDs.
+        overrideFs.delete("gdrive://user@test.com/dir_a/FolderFile.txt")
+        assertEquals("DELETE", calls.last().method)
+        assertEquals("https://www.googleapis.com/drive/v3/files/created_folder_file_id", calls.last().url)
+
+        overrideFs.delete("gdrive://user@test.com/root/new.txt")
+        assertEquals("DELETE", calls.last().method)
+        assertEquals("https://www.googleapis.com/drive/v3/files/uploaded_1", calls.last().url)
+
+        // Root delete and rename are refused without issuing any HTTP request.
+        val callsBeforeRootGuard = calls.size
+        for (rootPath in listOf("gdrive://user@test.com", "gdrive://user@test.com/", "gdrive://user@test.com/root")) {
+            try {
+                overrideFs.delete(rootPath)
+                org.junit.Assert.fail("Expected delete($rootPath) to throw")
+            } catch (e: IOException) {
+                assertTrue(e.message!!.contains("Google Drive root"))
+            }
+            try {
+                overrideFs.rename(rootPath, "renamed")
+                org.junit.Assert.fail("Expected rename($rootPath) to throw")
+            } catch (e: IOException) {
+                assertTrue(e.message!!.contains("Google Drive root"))
+            }
+        }
+        assertEquals(callsBeforeRootGuard, calls.size)
 
         val renamed = overrideFs.rename("gdrive://user@test.com/file_b", "renamed.txt")
         assertEquals("gdrive://user@test.com/file_b", renamed)
@@ -232,6 +323,266 @@ class CloudAndSmbCoverageTest {
 
         overrideFs.delete("gdrive://user@test.com/file_b")
         assertEquals("DELETE", calls.last().method)
+        assertEquals("https://www.googleapis.com/drive/v3/files/file_b", calls.last().url)
+
+        // Deleting a mkdir-created multi-segment folder resolves createdPathToId and evicts both maps.
+        overrideFs.delete("gdrive://user@test.com/dir_a/SubFolder")
+        assertEquals("DELETE", calls.last().method)
+        assertEquals("https://www.googleapis.com/drive/v3/files/sub_dir_1", calls.last().url)
+        try {
+            overrideFs.openOutput("gdrive://user@test.com/dir_a/SubFolder/after_delete.txt").use {
+                it.write("x".toByteArray())
+            }
+            org.junit.Assert.fail("Expected deleted folder path to be evicted from createdPathToId")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("Unknown Google Drive parent folder"))
+        }
+
+        // disconnect() evicts cached idToParent and createdPathToId entries for the account.
+        nextStatus = 200
+        nextBody = """{"id":"temp_sub_id"}"""
+        overrideFs.mkdir("gdrive://user@test.com/dir_a/TempSub")
+        overrideFs.disconnect("USER@TEST.COM")
+        try {
+            overrideFs.openOutput("gdrive://user@test.com/dir_a/TempSub/f.txt").use { it.write("x".toByteArray()) }
+            org.junit.Assert.fail("Expected disconnect() to evict createdPathToId entries")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("Unknown Google Drive parent folder"))
+        }
+
+        // FileOperations replacing an existing gdrive:// file streams via PATCH media upload without deleting first.
+        nextStatus = 200
+        nextBody = """{"files":[{"id":"existing_doc","name":"existing_doc","mimeType":"text/plain","size":3,"modifiedTime":"2026-01-15T10:20:30Z"}]}"""
+        overrideFs.list("gdrive://user@test.com/root")
+        val localDir = java.nio.file.Files.createTempDirectory("wf-gdrive-replace").toFile()
+        try {
+            val localSrc = java.io.File(localDir, "existing_doc").apply { writeText("new-drive-body") }
+            val repo = FileRepository(LocalFileSystem(), LocalFileSystem(), null, byScheme = mapOf("gdrive" to overrideFs))
+            val ops = FileOperations(repo, stagingRoot = localDir)
+            val callsBeforeReplace = calls.size
+            nextBody = """{"id":"existing_doc","name":"existing_doc","mimeType":"text/plain","size":3,"modifiedTime":"2026-01-15T10:20:30Z"}"""
+            kotlinx.coroutines.runBlocking {
+                ops.transfer(listOf(localSrc.path), "gdrive://user@test.com", move = false, conflict = Conflict.Replace) {}
+            }
+            val replaceCalls = calls.drop(callsBeforeReplace)
+            assertFalse("Replacing existing gdrive:// file must not DELETE before PATCH", replaceCalls.any { it.method == "DELETE" })
+            val patchCall = replaceCalls.last { it.method == "PATCH" }
+            assertEquals("https://www.googleapis.com/upload/drive/v3/files/existing_doc?uploadType=media", patchCall.url)
+            assertEquals("new-drive-body", patchCall.body)
+        } finally {
+            localDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun driveRestResolvesListedNamedPathsForConflictReplaceRenameDeleteAndDisconnect() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val calls = mutableListOf<RecordedCall>()
+        var nextStatus = 200
+        var nextBody = "{}"
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                calls += RecordedCall(
+                    method = req.method,
+                    url = req.url.toString(),
+                    auth = req.header("Authorization"),
+                    body = buf.readUtf8(),
+                )
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(nextStatus)
+                    .message(if (nextStatus in 200..299) "OK" else "Error")
+                    .body(nextBody.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+
+        val fs = DriveRestFileSystem(context, client, tokenOverride = { "tok-$it" })
+
+        // Listing root and a subfolder caches named paths so stat/exists/openOutput resolve Drive IDs.
+        nextBody = """
+            {
+              "files": [
+                {"id": "file_b", "name": "notes.txt", "mimeType": "text/plain", "size": 5, "modifiedTime": "2026-01-15T10:20:30Z"},
+                {"id": "dir_a", "name": "Projects", "mimeType": "application/vnd.google-apps.folder", "modifiedTime": "2026-01-15T10:20:30Z"}
+              ]
+            }
+        """.trimIndent()
+        assertEquals(2, fs.list("gdrive://user@test.com/root").size)
+
+        nextBody = """
+            {
+              "files": [
+                {"id": "file_c", "name": "report.pdf", "mimeType": "application/pdf", "size": 99, "modifiedTime": "2026-01-15T10:20:30Z"}
+              ]
+            }
+        """.trimIndent()
+        assertEquals(1, fs.list("gdrive://user@test.com/dir_a").size)
+
+        // stat() and exists() resolve named paths under /root and /dir_a.
+        nextBody = """{"id":"file_b","name":"notes.txt","mimeType":"text/plain","size":5,"modifiedTime":"2026-01-15T10:20:30Z"}"""
+        val rootNamedStat = fs.stat("gdrive://user@test.com/root/notes.txt")
+        assertNotNull(rootNamedStat)
+        assertEquals("notes.txt", rootNamedStat!!.name)
+        assertTrue(calls.last().url.contains("/files/file_b"))
+
+        nextBody = """{"id":"file_c","name":"report.pdf","mimeType":"application/pdf","size":99,"modifiedTime":"2026-01-15T10:20:30Z"}"""
+        val subNamedStat = fs.stat("gdrive://user@test.com/dir_a/report.pdf")
+        assertNotNull(subNamedStat)
+        assertEquals("report.pdf", subNamedStat!!.name)
+        assertTrue(calls.last().url.contains("/files/file_c"))
+
+        // FileOperations.transfer(..., Conflict.Replace) into gdrive://user@test.com/root detects conflict
+        // on notes.txt and replaces in-place via PATCH without DELETE or duplicate POST.
+        val localDir = java.nio.file.Files.createTempDirectory("wf-gdrive-named-replace").toFile()
+        try {
+            val localNotes = java.io.File(localDir, "notes.txt").apply { writeText("updated-notes-body") }
+            val repo = FileRepository(LocalFileSystem(), LocalFileSystem(), null, byScheme = mapOf("gdrive" to fs))
+            val ops = FileOperations(repo, stagingRoot = localDir)
+            val callsBefore = calls.size
+            nextBody = """{"id":"file_b","name":"notes.txt","mimeType":"text/plain","size":5,"modifiedTime":"2026-01-15T10:20:30Z"}"""
+            kotlinx.coroutines.runBlocking {
+                ops.transfer(listOf(localNotes.path), "gdrive://user@test.com/root", move = false, conflict = Conflict.Replace) {}
+            }
+            val replaceCalls = calls.drop(callsBefore)
+            assertFalse("Conflict.Replace must not DELETE", replaceCalls.any { it.method == "DELETE" })
+            assertFalse("Conflict.Replace must not POST duplicate", replaceCalls.any { it.method == "POST" })
+            val patchCall = replaceCalls.single { it.method == "PATCH" }
+            assertEquals("https://www.googleapis.com/upload/drive/v3/files/file_b?uploadType=media", patchCall.url)
+            assertEquals("updated-notes-body", patchCall.body)
+        } finally {
+            localDir.deleteRecursively()
+        }
+
+        // rename() on a named path re-keys createdPathToId and returns the updated named path.
+        nextBody = """{"id":"file_b","name":"renamed.txt"}"""
+        val renamedNamed = fs.rename("gdrive://user@test.com/root/notes.txt", "renamed.txt")
+        assertEquals("gdrive://user@test.com/root/renamed.txt", renamedNamed)
+        assertNull("Old named path must be evicted after rename", fs.stat("gdrive://user@test.com/root/notes.txt"))
+        nextBody = """{"id":"file_b","name":"renamed.txt","mimeType":"text/plain","size":18,"modifiedTime":"2026-01-15T10:20:30Z"}"""
+        assertNotNull(fs.stat("gdrive://user@test.com/root/renamed.txt"))
+        assertTrue(calls.last().url.contains("/files/file_b"))
+
+        // Folder rename re-keys descendants, and folder delete evicts descendants too.
+        nextBody = """{"id":"folder_x"}"""
+        fs.mkdir("gdrive://user@test.com/dir_a/Alpha")
+        nextBody = """{"id":"child_x"}"""
+        fs.createFile("gdrive://user@test.com/dir_a/Alpha/doc.txt")
+        nextBody = """{"id":"folder_x","name":"Beta"}"""
+        assertEquals("gdrive://user@test.com/dir_a/Beta", fs.rename("gdrive://user@test.com/dir_a/Alpha", "Beta"))
+        assertNull(fs.stat("gdrive://user@test.com/dir_a/Alpha/doc.txt"))
+        nextBody = """{"id":"child_x","name":"doc.txt","mimeType":"text/plain","size":0,"modifiedTime":"2026-01-15T10:20:30Z"}"""
+        assertNotNull(fs.stat("gdrive://user@test.com/dir_a/Beta/doc.txt"))
+        assertTrue(calls.last().url.contains("/files/child_x"))
+
+        nextBody = "{}"
+        fs.delete("gdrive://user@test.com/dir_a/Beta")
+        assertNull("Deleted folder descendant must be evicted", fs.stat("gdrive://user@test.com/dir_a/Beta/doc.txt"))
+
+        // disconnect() strips gdrive:// scheme and trailing path before evicting caches and token.
+        val tokenFs = DriveRestFileSystem(context, client)
+        tokenFs.setToken("user@test.com", "tok-live")
+        nextBody = """{"id":"dir_z"}"""
+        tokenFs.mkdir("gdrive://user@test.com/dir_a/Zed")
+        tokenFs.disconnect("gdrive://USER@TEST.COM/root")
+        assertNull(tokenFs.stat("gdrive://user@test.com/dir_a/Zed"))
+        try {
+            tokenFs.getToken("user@test.com")
+            org.junit.Assert.fail("Expected disconnect(gdrive://USER@TEST.COM/root) to evict cached token")
+        } catch (_: IOException) {}
+    }
+
+    @Test
+    fun driveRestPreventsIdShadowingIsolatesAccountsHandlesRootRenameAndTransitiveDelete() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val calls = mutableListOf<RecordedCall>()
+        var nextBody = "{}"
+        val client = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                calls += RecordedCall(req.method, req.url.toString(), req.header("Authorization"), buf.readUtf8())
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(nextBody.toResponseBody("application/json".toMediaType()))
+                    .build()
+            })
+            .build()
+        val fs = DriveRestFileSystem(context, client, tokenOverride = { "tok-$it" })
+
+        // (a) A root-level item whose name equals another item's fileId must never shadow gdrive://<email>/<otherId>.
+        nextBody = """
+            {
+              "files": [
+                {"id": "other_id", "name": "victim.txt", "mimeType": "text/plain", "size": 6, "modifiedTime": "2026-01-15T10:20:30Z"},
+                {"id": "shadow_id", "name": "other_id", "mimeType": "text/plain", "size": 6, "modifiedTime": "2026-01-15T10:20:30Z"}
+              ]
+            }
+        """.trimIndent()
+        assertEquals(2, fs.list("gdrive://user@test.com/root").size)
+
+        nextBody = """{"id":"other_id","name":"victim.txt","mimeType":"text/plain","size":6,"modifiedTime":"2026-01-15T10:20:30Z"}"""
+        fs.stat("gdrive://user@test.com/other_id")
+        assertTrue("ID path must target other_id, got ${calls.last().url}", calls.last().url.contains("/files/other_id?"))
+        nextBody = """{"id":"shadow_id","name":"other_id","mimeType":"text/plain","size":6,"modifiedTime":"2026-01-15T10:20:30Z"}"""
+        fs.stat("gdrive://user@test.com/root/other_id")
+        assertTrue("Named path under /root must target shadow_id, got ${calls.last().url}", calls.last().url.contains("/files/shadow_id?"))
+
+        // (b) Account-scoped delete/rename: mutating a shared fileId in account A must not touch account B's cache.
+        nextBody = """{"files":[{"id":"shared_1","name":"SharedDoc","mimeType":"text/plain","size":4,"modifiedTime":"2026-01-15T10:20:30Z"}]}"""
+        fs.list("gdrive://alice@test.com/root")
+        fs.list("gdrive://bob@test.com/root")
+        nextBody = """{"id":"shared_1","name":"AliceRenamed"}"""
+        assertEquals("gdrive://alice@test.com/root/AliceRenamed", fs.rename("gdrive://alice@test.com/root/SharedDoc", "AliceRenamed"))
+        nextBody = """{"id":"shared_1","name":"SharedDoc","mimeType":"text/plain","size":4,"modifiedTime":"2026-01-15T10:20:30Z"}"""
+        assertNotNull("Bob's cached named path must survive Alice's rename", fs.stat("gdrive://bob@test.com/root/SharedDoc"))
+        assertTrue(calls.last().url.contains("/files/shared_1"))
+
+        nextBody = "{}"
+        fs.delete("gdrive://alice@test.com/root/AliceRenamed")
+        nextBody = """{"id":"shared_1","name":"SharedDoc","mimeType":"text/plain","size":4,"modifiedTime":"2026-01-15T10:20:30Z"}"""
+        assertNotNull("Bob's cached named path must survive Alice's delete", fs.stat("gdrive://bob@test.com/root/SharedDoc"))
+        assertTrue(calls.last().url.contains("/files/shared_1"))
+
+        // (c) Renaming root-level folder gdrive://user@test.com/root/foo -> "root" safely produces .../root/root without poisoning .../root.
+        nextBody = """{"id":"folder_foo"}"""
+        fs.mkdir("gdrive://user@test.com/root/foo")
+        nextBody = """{"id":"child_bar"}"""
+        fs.createFile("gdrive://user@test.com/root/foo/bar")
+        nextBody = """{"id":"folder_foo","name":"root"}"""
+        assertEquals("gdrive://user@test.com/root/root", fs.rename("gdrive://user@test.com/root/foo", "root"))
+        val myDriveRoot = fs.stat("gdrive://user@test.com/root")
+        assertNotNull(myDriveRoot)
+        assertEquals("My Drive", myDriveRoot!!.name)
+        assertNull("Old sibling path .../root/bar must not be poisoned", fs.stat("gdrive://user@test.com/root/bar"))
+        nextBody = """{"id":"child_bar","name":"bar","mimeType":"text/plain","size":0,"modifiedTime":"2026-01-15T10:20:30Z"}"""
+        assertNotNull(fs.stat("gdrive://user@test.com/root/root/bar"))
+        assertTrue(calls.last().url.contains("/files/child_bar"))
+
+        // (d) Deleting a folder transitively evicts nested ID-path descendants (gdrive://<email>/<idSub>/leaf.txt).
+        nextBody = """{"files":[{"id":"id_top","name":"Top","mimeType":"application/vnd.google-apps.folder","modifiedTime":"2026-01-15T10:20:30Z"}]}"""
+        fs.list("gdrive://user@test.com/root")
+        nextBody = """{"files":[{"id":"id_sub","name":"Sub","mimeType":"application/vnd.google-apps.folder","modifiedTime":"2026-01-15T10:20:30Z"}]}"""
+        fs.list("gdrive://user@test.com/id_top")
+        nextBody = """{"files":[{"id":"id_leaf","name":"leaf.txt","mimeType":"text/plain","size":5,"modifiedTime":"2026-01-15T10:20:30Z"}]}"""
+        fs.list("gdrive://user@test.com/id_sub")
+
+        nextBody = """{"id":"id_leaf","name":"leaf.txt","mimeType":"text/plain","size":5,"modifiedTime":"2026-01-15T10:20:30Z"}"""
+        assertNotNull(fs.stat("gdrive://user@test.com/id_sub/leaf.txt"))
+        assertTrue(calls.last().url.contains("/files/id_leaf"))
+
+        nextBody = "{}"
+        fs.delete("gdrive://user@test.com/root/Top")
+        assertNull("Transitive ID-path descendant must be evicted when parent folder is deleted", fs.stat("gdrive://user@test.com/id_sub/leaf.txt"))
     }
 
     // ------------------------------------------------------------------ SmbFileSystem

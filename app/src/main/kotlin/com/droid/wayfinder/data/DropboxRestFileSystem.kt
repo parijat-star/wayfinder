@@ -136,7 +136,9 @@ class DropboxRestFileSystem(
     private val binaryMedia: MediaType = "application/octet-stream".toMediaType()
 
     override fun disconnect(key: String) {
-        val accountId = key.removePrefix("${RemoteUri.DROPBOX_SCHEME}://").substringBefore('/')
+        val prefix = "${RemoteUri.DROPBOX_SCHEME}://"
+        val stripped = if (key.startsWith(prefix, ignoreCase = true)) key.substring(prefix.length) else key
+        val accountId = DropboxAccountStore.sanitizeAccountKey(stripped.substringBefore('/'))
         if (accountId.isNotBlank()) auth.invalidateAccessToken(accountId)
         http.connectionPool.evictAll()
     }
@@ -735,7 +737,8 @@ class DropboxRestFileSystem(
         }.getOrNull() ?: rawBody.take(160).ifBlank { "HTTP $code" }
         val base = IOException("Couldn't $action: $summary")
         if (code == 401) {
-            return RemoteAuthException("${RemoteUri.DROPBOX_SCHEME}://$accountId", base)
+            val label = store.getAccount(accountId)?.displayLabel ?: "Dropbox"
+            return RemoteAuthException("${RemoteUri.DROPBOX_SCHEME}://$accountId", base, "Sign in required for $label")
         }
         return base
     }

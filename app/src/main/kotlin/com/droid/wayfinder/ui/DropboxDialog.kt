@@ -102,7 +102,7 @@ fun ConnectDropboxDialog(
                     ) {
                         Text(
                             text = if (reauthAcc != null) {
-                                stringResource(R.string.cloud_sign_in_to_email, reauthAcc.email)
+                                stringResource(R.string.cloud_sign_in_to_email, reauthAcc.displayLabel)
                             } else {
                                 stringResource(R.string.dropbox_dialog_title)
                             },
@@ -163,14 +163,17 @@ fun ConnectDropboxDialog(
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
                                 text = if (mode == 0) {
-                                    stringResource(R.string.dropbox_mode_browser_desc, DropboxAuthManager.REDIRECT_URI)
+                                    stringResource(R.string.dropbox_mode_browser_desc, vm.dropboxAuth.redirectUri)
                                 } else {
                                     stringResource(R.string.dropbox_mode_code_desc)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant,
                             )
-                            if (s.dropboxDefaultAppKey.isNotBlank() && appKey.trim() == DropboxAuthManager.BUNDLED_PUBLIC_APP_KEY) {
+                            if (DropboxAuthManager.BUNDLED_PUBLIC_APP_KEY.isNotEmpty() &&
+                                s.dropboxDefaultAppKey.isNotBlank() &&
+                                appKey.trim() == DropboxAuthManager.BUNDLED_PUBLIC_APP_KEY
+                            ) {
                                 Text(
                                     text = stringResource(R.string.dropbox_beta_cap_note),
                                     style = MaterialTheme.typography.bodySmall,
@@ -223,7 +226,7 @@ fun ConnectDropboxDialog(
                                 color = cs.onSurface,
                             )
                             Text(
-                                text = stringResource(R.string.dropbox_setup_guide_steps, DropboxAuthManager.REDIRECT_URI),
+                                text = stringResource(R.string.dropbox_setup_guide_steps, vm.dropboxAuth.redirectUri),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSurfaceVariant,
                             )
@@ -239,7 +242,7 @@ fun ConnectDropboxDialog(
                                     Text(stringResource(R.string.dropbox_open_app_console), Modifier.padding(start = 6.dp))
                                 }
                                 OutlinedButton(
-                                    onClick = { vm.copyValue(DropboxAuthManager.REDIRECT_URI, redirectUriLabel) },
+                                    onClick = { vm.copyValue(vm.dropboxAuth.redirectUri, redirectUriLabel) },
                                 ) {
                                     Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
                                     Text(stringResource(R.string.dropbox_copy_redirect_uri), Modifier.padding(start = 6.dp))
