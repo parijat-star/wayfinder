@@ -86,7 +86,7 @@ sealed interface Dialog {
     data class ConnectOneDrive(val reauthAccountId: String? = null) : Dialog
     /** "Connect Dropbox"; [reauthAccountId] pre-selects an existing account when re-signing in. */
     data class ConnectDropbox(val reauthAccountId: String? = null) : Dialog
-    data class SmbAuth(val host: String, val user: String = "", val domain: String = "") : Dialog
+    data class SmbAuth(val host: String, val user: String = "", val domain: String = "", val allowLegacy: Boolean = false) : Dialog
     data object Shortcuts : Dialog
     /** Pre-flight guidance dialog shown before launching the system document tree picker. */
     data class SafMountTip(val accountEmail: String? = null) : Dialog

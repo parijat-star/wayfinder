@@ -3,6 +3,7 @@
 
 package com.droid.wayfinder.data
 
+import android.content.Context
 import okhttp3.Credentials
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -25,7 +26,11 @@ import java.util.concurrent.TimeUnit
  * WebDAV / WebDAVS file system on OkHttp. Paths look like `dav://host[:port]/base/dir/file` (plain HTTP)
  * or `davs://...` (HTTPS); credentials (HTTP Basic) are looked up by `scheme://authority`.
  */
-class WebDavFileSystem(private val creds: CredentialProvider) : RemoteFileSystem {
+class WebDavFileSystem(
+    private val creds: CredentialProvider,
+    private val context: Context? = null,
+    private val allowCleartextCheck: (String) -> Boolean = { RemoteUri.isLoopbackCredKey(it) },
+) : RemoteFileSystem {
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -40,27 +45,53 @@ class WebDavFileSystem(private val creds: CredentialProvider) : RemoteFileSystem
 
     override fun disconnect(key: String) = client.connectionPool.evictAll()
 
-    private fun key(path: String) = RemoteUri.credKeyOf(path) ?: throw IOException("Not a WebDAV path: $path")
+    private fun key(path: String) = RemoteUri.credKeyOf(path) ?: throw IOException("Not a WebDAV path")
 
     /** HTTP(S) URL for [path]; [dir] adds the trailing slash collections expect. */
     private fun url(path: String, dir: Boolean = false): HttpUrl {
-        val scheme = if (path.startsWith("davs://")) "https" else "http"
-        val authority = path.substringAfter("://").substringBefore('/')
-        val b = try { "$scheme://$authority/".toHttpUrl().newBuilder() } catch (e: IllegalArgumentException) {
-            throw IOException("Invalid server address: $authority", e)
+        val scheme = when {
+            path.startsWith("davs://") -> "https"
+            path.startsWith("dav://") -> "http"
+            else -> throw IOException("Not a WebDAV path")
         }
+        val authority = path.substringAfter("://").substringBefore('/')
+        if (authority.isEmpty() || authority.any { it.isWhitespace() || it in "@?#" }) {
+            throw IOException("Invalid server address")
+        }
+        val defaultPort = if (scheme == "https") Protocol.DAVS.defaultPort else Protocol.DAV.defaultPort
+        val (host, _) = RemoteUri.splitAuthority(authority, defaultPort)
+        if (!RemoteUri.isValidHost(host)) {
+            throw IOException("Invalid server address")
+        }
+        val parsed = try { "$scheme://$authority/".toHttpUrl() } catch (_: IllegalArgumentException) {
+            throw IOException("Invalid server address")
+        }
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty() ||
+            parsed.encodedQuery != null || parsed.fragment != null
+        ) {
+            throw IOException("Invalid server address")
+        }
+        val b = parsed.newBuilder()
         val segs = RemoteUri.relOf(path).split('/').filter { it.isNotEmpty() }
         // OkHttp resolves "." / ".." segments, which would silently leave the folder we were asked for.
-        if (segs.any { !FsPath.isSafeName(it) }) throw IOException("Invalid path: $path")
+        if (segs.any { !FsPath.isSafeName(it) }) throw IOException("Invalid path")
         segs.forEach { b.addPathSegment(it) }
         if (dir && segs.isNotEmpty()) b.addPathSegment("")
         return b.build()
     }
 
+    private fun checkCleartext(url: HttpUrl, credKey: String) {
+        if (url.scheme == "http" && !allowCleartextCheck(credKey)) {
+            throw IOException("Cleartext WebDAV is disabled; use davs:// or add the server explicitly")
+        }
+    }
+
     private fun request(path: String, url: HttpUrl = url(path)): Request.Builder {
+        val credKey = key(path)
+        checkCleartext(url, credKey)
+        val c = creds.get(credKey) ?: throw RemoteAuthException(credKey)
         val b = Request.Builder().url(url).header("User-Agent", "Wayfinder")
-        val c = creds.get(key(path))
-        if (c != null && c.user.isNotBlank()) b.header("Authorization", Credentials.basic(c.user, c.password, Charsets.UTF_8))
+        if (c.user.isNotBlank()) b.header("Authorization", Credentials.basic(c.user, c.password, Charsets.UTF_8))
         return b
     }
 
@@ -175,15 +206,20 @@ class WebDavFileSystem(private val creds: CredentialProvider) : RemoteFileSystem
     }
 
     override fun delete(path: String) {
-        exec(path, request(path).delete().build()).use { r ->
-            if (!r.isSuccessful && r.code != 404) fail(r, "Couldn't delete ${FsPath.name(path)}")
+        val norm = FsPath.normalize(path)
+        if (RemoteUri.relOf(norm).isEmpty()) throw IOException("Cannot delete WebDAV server root")
+        exec(norm, request(norm).delete().build()).use { r ->
+            if (!r.isSuccessful && r.code != 404) fail(r, "Couldn't delete ${FsPath.name(norm)}")
         }
     }
 
     override fun rename(path: String, newName: String): String {
         if (!FsPath.isSafeName(newName)) throw IOException("Invalid name")
-        val dst = FsPath.child(FsPath.parent(path)!!, newName)
-        if (!move(path, dst)) throw IOException("\"$newName\" already exists")
+        val norm = FsPath.normalize(path)
+        if (RemoteUri.relOf(norm).isEmpty()) throw IOException("Cannot rename WebDAV server root")
+        val parent = FsPath.parent(norm) ?: throw IOException("Cannot rename WebDAV server root")
+        val dst = FsPath.child(parent, newName)
+        if (!move(norm, dst)) throw IOException("\"$newName\" already exists")
         return dst
     }
 
@@ -209,19 +245,29 @@ class WebDavFileSystem(private val creds: CredentialProvider) : RemoteFileSystem
 
     /** Uploads are spooled to a temporary file and sent with a known length on close (no chunked PUTs). */
     override fun openOutput(path: String): OutputStream {
-        val tmp = File.createTempFile("wf-dav", ".part")
+        val targetUrl = url(path)
+        val credKey = key(path)
+        checkCleartext(targetUrl, credKey)
+        creds.get(credKey) ?: throw RemoteAuthException(credKey)
+        val cacheDir = runCatching { context?.cacheDir }.getOrNull()
+        val tmp = File.createTempFile("wf-dav", ".part", cacheDir)
         val fos = try {
             FileOutputStream(tmp).buffered(256 * 1024)
         } catch (e: Throwable) {
             tmp.delete()
             throw e
         }
-        return object : FilterOutputStream(fos) {
+        return object : FilterOutputStream(fos), AbortableOutputStream {
             private var closed = false
+            private var aborted = false
+            override fun abort() {
+                aborted = true
+            }
             override fun write(b: Int) {
                 try {
                     out.write(b)
                 } catch (e: IOException) {
+                    aborted = true
                     tmp.delete()
                     throw e
                 }
@@ -230,6 +276,7 @@ class WebDavFileSystem(private val creds: CredentialProvider) : RemoteFileSystem
                 try {
                     out.write(b, off, len)
                 } catch (e: IOException) {
+                    aborted = true
                     tmp.delete()
                     throw e
                 }
@@ -238,7 +285,8 @@ class WebDavFileSystem(private val creds: CredentialProvider) : RemoteFileSystem
                 if (closed) return
                 closed = true
                 try {
-                    super.close()
+                    runCatching { super.close() }.onFailure { if (!aborted) throw it }
+                    if (aborted) return
                     val req = request(path).put(tmp.asRequestBody("application/octet-stream".toMediaType())).build()
                     exec(path, req).use { r -> if (!r.isSuccessful) fail(r, "Couldn't upload ${FsPath.name(path)}") }
                 } finally {

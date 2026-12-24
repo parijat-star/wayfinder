@@ -847,6 +847,8 @@
     <string name="connect_port_label">Porta</string>
     <string name="connect_share_optional_label">Condivisione / cartella (facoltativa)</string>
     <string name="connect_base_path_optional_label">Percorso base (facoltativo)</string>
+    <string name="connect_allow_legacy_smb_label">Consenti connessione legacy / ospite</string>
+    <string name="connect_legacy_smb_warning">Avviso: consente SMB2 non firmato o non crittografato e accesso ospite solo per questo server.</string>
     <string name="connect_guest_label">Ospite</string>
     <string name="connect_anonymous_label">Anonimo</string>
     <string name="connect_username_label">Nome utente</string>
