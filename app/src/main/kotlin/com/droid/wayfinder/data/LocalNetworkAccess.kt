@@ -10,6 +10,16 @@ import androidx.core.content.ContextCompat
 import java.util.Locale
 
 /**
+ * Signaled when a local-network connection or file operation is blocked by Android 17+ Local Network
+ * Protections (`ACCESS_LOCAL_NETWORK`), either lexically before connecting or via kernel `EPERM`/`EACCES`
+ * at runtime (for example on split-horizon DNS hosts that resolve to private LAN IPs).
+ */
+class LocalNetworkBlockedException(
+    message: String,
+    cause: Throwable? = null,
+) : java.io.IOException(message, cause)
+
+/**
  * Pure lexical classifier and runtime permission helper for Android 17 (API 37+) Local Network Protections.
  *
  * All host and path classification is strictly lexical (zero DNS lookups or socket I/O) so UI tabs,
@@ -84,7 +94,7 @@ object LocalNetworkAccess {
             return isLocalIpv6(words, hasZone)
         }
 
-        parseIpv4Octets(addrPart)?.let { octets ->
+        parseIpv4Address(addrPart)?.let { octets ->
             return isLocalIpv4(octets[0], octets[1], octets[2], octets[3])
         }
         if (addrPart.all { it in '0'..'9' || it == '.' }) {
@@ -129,6 +139,25 @@ object LocalNetworkAccess {
     fun requiresPermissionForServerPath(path: String): Boolean =
         hostOfRemotePath(path)?.let(::isLocalNetworkHost) == true
 
+    /**
+     * Detects kernel / Bionic socket denials (`EPERM`, `EACCES`, [SecurityException]) thrown on Android 17+
+     * when `ACCESS_LOCAL_NETWORK` is ungranted or revoked (including split-horizon DNS names that resolve
+     * to private LAN addresses at connect time).
+     */
+    fun isKernelLocalNetworkDenial(t: Throwable): Boolean =
+        generateSequence(t) { it.cause }.any { cause ->
+            cause is SecurityException ||
+                (cause is android.system.ErrnoException &&
+                    (cause.errno == android.system.OsConstants.EPERM ||
+                        cause.errno == android.system.OsConstants.EACCES)) ||
+                cause.message?.let { msg ->
+                    msg.contains("EPERM", ignoreCase = true) ||
+                        msg.contains("EACCES", ignoreCase = true) ||
+                        msg.contains("Operation not permitted", ignoreCase = true) ||
+                        msg.contains("Permission denied", ignoreCase = true)
+                } == true
+        }
+
     private fun isLocalIpv4(o0: Int, o1: Int, o2: Int, o3: Int): Boolean = when {
         o0 == 127 || o0 == 0 -> false
         o0 == 10 -> true
@@ -166,18 +195,85 @@ object LocalNetworkAccess {
         }
     }
 
-    private fun parseIpv4Octets(s: String): IntArray? {
+    /**
+     * Parses canonical 4-octet decimal IPv4 literals (`a.b.c.d`, used in RFC 4291 IPv6 embedded IPv4 suffixes).
+     */
+    private fun parseCanonicalIpv4Octets(s: String): IntArray? {
         val parts = s.split('.')
         if (parts.size != 4) return null
         val out = IntArray(4)
         for (i in 0..3) {
             val p = parts[i]
-            if (p.isEmpty() || p.length > 3 || !p.all { it in '0'..'9' }) return null
+            if (p.isEmpty() || p.length > 3 || (p.length > 1 && p[0] == '0') || !p.all { it in '0'..'9' }) return null
             val v = p.toIntOrNull() ?: return null
             if (v !in 0..255) return null
             out[i] = v
         }
         return out
+    }
+
+    /**
+     * Parses standalone IPv4 literals including POSIX `inet_aton` non-standard numeric forms accepted by
+     * `InetAddress` / Bionic (`a.b.c.d`, 3-part `192.168.1`, 2-part `10.1`, 1-part 32-bit `3232235777`,
+     * and octal/hex parts such as `0300.0250.0.1` or `0xc0a80101`).
+     */
+    private fun parseIpv4Address(s: String): IntArray? {
+        parseCanonicalIpv4Octets(s)?.let { return it }
+        val parts = s.split('.')
+        if (parts.isEmpty() || parts.size > 4 || parts.any { it.isEmpty() }) return null
+        val values = LongArray(parts.size)
+        for (i in parts.indices) {
+            values[i] = parseInetAtonPart(parts[i]) ?: return null
+        }
+        for (i in 0 until parts.lastIndex) {
+            if (values[i] !in 0L..255L) return null
+        }
+        val last = values[parts.lastIndex]
+        val packed: Long = when (parts.size) {
+            1 -> {
+                if (last !in 0L..0xFFFF_FFFFL) return null
+                last
+            }
+            2 -> {
+                if (last !in 0L..0x00FF_FFFFL) return null
+                (values[0] shl 24) or last
+            }
+            3 -> {
+                if (last !in 0L..0x0000_FFFFL) return null
+                (values[0] shl 24) or (values[1] shl 16) or last
+            }
+            4 -> {
+                if (last !in 0L..0x0000_00FFL) return null
+                (values[0] shl 24) or (values[1] shl 16) or (values[2] shl 8) or last
+            }
+            else -> return null
+        }
+        return intArrayOf(
+            ((packed ushr 24) and 0xFFL).toInt(),
+            ((packed ushr 16) and 0xFFL).toInt(),
+            ((packed ushr 8) and 0xFFL).toInt(),
+            (packed and 0xFFL).toInt(),
+        )
+    }
+
+    private fun parseInetAtonPart(part: String): Long? {
+        if (part.isEmpty()) return null
+        return when {
+            part.startsWith("0x") -> {
+                val hex = part.substring(2)
+                if (hex.isEmpty() || hex.length > 8) return null
+                if (!hex.all { (it in '0'..'9') || (it in 'a'..'f') }) return null
+                hex.toLongOrNull(16)
+            }
+            part.length > 1 && part[0] == '0' -> {
+                if (part.length > 12 || !part.all { it in '0'..'7' }) return null
+                part.toLongOrNull(8)
+            }
+            else -> {
+                if (part.length > 10 || !part.all { it in '0'..'9' }) return null
+                part.toLongOrNull(10)
+            }
+        }
     }
 
     private fun parseIpv6Words(addr: String): IntArray? {
@@ -205,7 +301,7 @@ object LocalNetworkAccess {
             for ((idx, tok) in tokens.withIndex()) {
                 val isLast = idx == tokens.lastIndex
                 if (allowTrailingIpv4 && isLast && '.' in tok) {
-                    val v4 = parseIpv4Octets(tok) ?: return false
+                    val v4 = parseCanonicalIpv4Octets(tok) ?: return false
                     target += ((v4[0] shl 8) or v4[1])
                     target += ((v4[2] shl 8) or v4[3])
                 } else {

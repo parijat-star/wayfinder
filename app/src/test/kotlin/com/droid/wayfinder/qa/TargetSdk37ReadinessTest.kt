@@ -22,10 +22,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.ConnectConfig
+import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.LocalNetworkAccess
+import com.droid.wayfinder.data.LocalNetworkBlockedException
 import com.droid.wayfinder.data.Marks
 import com.droid.wayfinder.data.Protocol
+import com.droid.wayfinder.data.RemoteFileSystem
 import com.droid.wayfinder.data.SavedServer
 import com.droid.wayfinder.data.ServerStore
 import com.droid.wayfinder.data.Settings
@@ -35,6 +38,7 @@ import com.droid.wayfinder.data.WidgetCollection
 import com.droid.wayfinder.data.WidgetConfig
 import com.droid.wayfinder.data.WidgetViewMode
 import com.droid.wayfinder.ui.AppRoot
+import com.droid.wayfinder.ui.BrowserViewModel
 import com.droid.wayfinder.ui.Dialog
 import com.droid.wayfinder.ui.SharedUi
 import com.droid.wayfinder.ui.UiEvent
@@ -63,10 +67,13 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
+import java.net.SocketException
 import java.util.concurrent.Executor
 
 @RunWith(AndroidJUnit4::class)
@@ -93,6 +100,8 @@ class TargetSdk37ReadinessTest {
         CollectionWidgetItemsLoader.hasStorageAccessOverride = { true }
         CollectionWidgetProvider.updateExecutorOverride = Executor { it.run() }
         ShortcutWidgetProvider.updateExecutorOverride = Executor { it.run() }
+        BrowserViewModel.testConnectionFsFactoryOverride = null
+        BrowserViewModel.remoteFsBySchemeOverride = null
         LocalNetworkAccess.hasPermissionOverride = null
         val app = ApplicationProvider.getApplicationContext<Context>()
         app.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
@@ -102,6 +111,8 @@ class TargetSdk37ReadinessTest {
 
     @After
     fun tearDown() {
+        BrowserViewModel.testConnectionFsFactoryOverride = null
+        BrowserViewModel.remoteFsBySchemeOverride = null
         LocalNetworkAccess.hasPermissionOverride = null
         MainActivity.hasAccessOverride = null
         CollectionWidgetItemsLoader.hasStorageAccessOverride = null
@@ -381,8 +392,134 @@ class TargetSdk37ReadinessTest {
             assertEquals("Poster", shortcutRendered.findViewById<TextView>(R.id.widget_shortcut_label).text.toString())
             assertEquals(View.GONE, shortcutRendered.findViewById<ImageView>(R.id.widget_shortcut_thumb).visibility)
             assertEquals(View.VISIBLE, shortcutRendered.findViewById<ImageView>(R.id.widget_shortcut_icon).visibility)
+
+            // 3. Unrelated IllegalArgumentException bugs must NOT be masked as bitmap-memory overflows
+            assertTrue(
+                CollectionWidgetProvider.isRemoteViewsPayloadOrMemoryExceeded(
+                    IllegalArgumentException("RemoteViews for widget update exceeds maximum bitmap memory usage"),
+                ),
+            )
+            assertFalse(
+                CollectionWidgetProvider.isRemoteViewsPayloadOrMemoryExceeded(
+                    IllegalArgumentException("Invalid view id -1"),
+                ),
+            )
         } finally {
             workDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun revokingLocalNetworkPermissionStopsRunningDiscoveryAndHandlesSplitHorizonRuntimeEperm() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        var localNetGranted = true
+        LocalNetworkAccess.hasPermissionOverride = { localNetGranted }
+
+        val splitHorizonRoot = "dav://nas.home.example.com/share"
+        val splitHorizonFs = object : RemoteFileSystem {
+            override fun list(path: String): List<FileEntry> {
+                if (!localNetGranted) {
+                    throw SocketException("socket failed: EPERM (Operation not permitted)")
+                }
+                return listOf(
+                    FileEntry(
+                        path = "$splitHorizonRoot/notes.txt",
+                        name = "notes.txt",
+                        isDir = false,
+                        size = 128L,
+                        modified = 1_700_000_000_000L,
+                    ),
+                )
+            }
+
+            override fun stat(path: String): FileEntry? {
+                if (!localNetGranted) {
+                    throw SocketException("socket failed: EPERM (Operation not permitted)")
+                }
+                return null
+            }
+
+            override fun mkdir(path: String) {
+                if (!localNetGranted) {
+                    throw SocketException("socket failed: EPERM (Operation not permitted)")
+                }
+            }
+
+            override fun createFile(path: String) = mkdir(path)
+            override fun delete(path: String) = mkdir(path)
+            override fun rename(path: String, newName: String): String {
+                mkdir(path)
+                return "$splitHorizonRoot/$newName"
+            }
+            override fun openInput(path: String): InputStream = throw UnsupportedOperationException()
+            override fun openOutput(path: String): OutputStream = throw UnsupportedOperationException()
+            override fun disconnect(key: String) {}
+        }
+        BrowserViewModel.testConnectionFsFactoryOverride = { _, _ -> splitHorizonFs }
+        BrowserViewModel.remoteFsBySchemeOverride = mapOf("dav" to splitHorizonFs)
+
+        val harness = VmHarness().also { h = it }
+        val vm = harness.vm
+
+        assertTrue("Discovery starts when ACCESS_LOCAL_NETWORK is initially granted", vm.isNetworkDiscoveryRunning)
+        harness.navigate(splitHorizonRoot)
+        assertEquals(listOf("notes.txt"), harness.names())
+
+        // 1. User backgrounds Wayfinder, revokes ACCESS_LOCAL_NETWORK in Settings, and returns (refreshAll).
+        localNetGranted = false
+        vm.refreshAll()
+        harness.settle()
+
+        assertFalse("refreshAll must stop an already-running NetworkDiscovery when permission is revoked", vm.isNetworkDiscoveryRunning)
+        assertFalse(harness.s.localNetworkPermissionGranted)
+        assertTrue(
+            "Split-horizon LAN tab must surface inline local-network prompt on runtime EPERM",
+            harness.s.active.error?.requiresLocalNetwork == true,
+        )
+
+        // 2. testConnection() on a split-horizon DNS host catches runtime EPERM and returns LocalNetworkBlockedException.
+        val testRes = runBlocking { vm.testConnection(ConnectConfig(Protocol.DAV, "nas.home.example.com", path = "share")) }
+        assertTrue(testRes.isFailure)
+        assertTrue(
+            "Expected LocalNetworkBlockedException on split-horizon EPERM, got ${testRes.exceptionOrNull()}",
+            testRes.exceptionOrNull() is LocalNetworkBlockedException,
+        )
+        assertEquals(app.getString(R.string.local_network_tab_body), testRes.exceptionOrNull()?.message)
+
+        // 3. Re-grant permission, reload split-horizon tab, then revoke mid-session and trigger folder search & createItem.
+        localNetGranted = true
+        vm.onLocalNetworkPermissionResult(granted = true)
+        harness.settle()
+        assertTrue(vm.isNetworkDiscoveryRunning)
+        assertNull(harness.s.active.error)
+        assertEquals(listOf("notes.txt"), harness.names())
+
+        localNetGranted = false
+        vm.setQuery("notes")
+        harness.settle()
+        assertFalse(harness.s.localNetworkPermissionGranted)
+        assertFalse(harness.s.active.searching)
+        assertNull(harness.s.active.searchResults)
+        assertTrue(
+            "Remote folder search hitting EPERM after permission revocation must transition tab to local-network prompt",
+            harness.s.active.error?.requiresLocalNetwork == true,
+        )
+
+        // Re-grant, load tab, then revoke and run a non-listing file operation (createItem / mkdir).
+        localNetGranted = true
+        vm.setQuery("")
+        vm.onLocalNetworkPermissionResult(granted = true)
+        harness.settle()
+        assertEquals(listOf("notes.txt"), harness.names())
+
+        localNetGranted = false
+        vm.createItem("NewFolder", folder = true)
+        harness.settle()
+        assertFalse(harness.s.localNetworkPermissionGranted)
+        assertFalse(vm.isNetworkDiscoveryRunning)
+        assertTrue(
+            "Non-listing file operation hitting EPERM must transition open LAN tab to local-network prompt",
+            harness.s.active.error?.requiresLocalNetwork == true,
+        )
     }
 }
