@@ -13,8 +13,11 @@ import com.droid.wayfinder.data.OneDriveAuthManager
 import com.droid.wayfinder.data.OneDriveRestFileSystem
 import com.droid.wayfinder.data.OneDriveTokens
 import com.droid.wayfinder.data.TokenCipher
-import com.sun.net.httpserver.HttpServer
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,14 +29,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import java.io.IOException
-import java.net.InetSocketAddress
+import java.net.InetAddress
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35])
 class OneDriveSecurityTest {
 
     private lateinit var ctx: Context
-    private var server: HttpServer? = null
+    private var server: MockWebServer? = null
 
     private object NoopTestCipher : TokenCipher {
         override fun encrypt(plain: String): String = "ENC:$plain"
@@ -48,33 +51,39 @@ class OneDriveSecurityTest {
 
     @After
     fun tearDown() {
-        server?.stop(0)
+        runCatching { server?.shutdown() }
         server = null
     }
 
     @Test
     fun hostileDriveItemNamesAndTraversalSegmentsAreRejected() {
-        val srv = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val srv = MockWebServer()
         server = srv
-        srv.createContext("/v1.0/me/drive/root/children") { ex ->
-            // Hostile Graph listing containing traversal, slashes, NUL, and one legitimate file
-            val json = """
-                {
-                  "value": [
-                    {"id": "1", "name": "..", "size": 10},
-                    {"id": "2", "name": ".", "size": 10},
-                    {"id": "3", "name": "evil/../../etc/passwd", "size": 10},
-                    {"id": "4", "name": "bad\u0000name.txt", "size": 10},
-                    {"id": "5", "name": "Safe Report (2026).pdf", "size": 4096}
-                  ]
+        srv.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.requestUrl?.encodedPath == "/v1.0/me/drive/root/children") {
+                    // Hostile Graph listing containing traversal, slashes, NUL, and one legitimate file
+                    val json = """
+                        {
+                          "value": [
+                            {"id": "1", "name": "..", "size": 10},
+                            {"id": "2", "name": ".", "size": 10},
+                            {"id": "3", "name": "evil/../../etc/passwd", "size": 10},
+                            {"id": "4", "name": "bad\u0000name.txt", "size": 10},
+                            {"id": "5", "name": "Safe Report (2026).pdf", "size": 4096}
+                          ]
+                        }
+                    """.trimIndent()
+                    return MockResponse()
+                        .setResponseCode(200)
+                        .setHeader("Content-Type", "application/json")
+                        .setBody(json)
                 }
-            """.trimIndent().toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, json.size.toLong())
-            ex.responseBody.use { it.write(json) }
+                return MockResponse().setResponseCode(404)
+            }
         }
-        srv.start()
-        val base = "http://127.0.0.1:${srv.address.port}"
+        srv.start(InetAddress.getByName("127.0.0.1"), 0)
+        val base = "http://127.0.0.1:${srv.port}"
 
         val store = OneDriveAccountStore(ctx, cipher = NoopTestCipher)
         store.save(
@@ -110,34 +119,41 @@ class OneDriveSecurityTest {
 
     @Test
     fun insecureExternalHttpRedirectsUploadUrlsAndCrossOriginNextLinksAreBlocked() {
-        val srv = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val srv = MockWebServer()
         server = srv
-        srv.createContext("/v1.0/me/drive/root/children") { ex ->
-            // Malicious cross-origin @odata.nextLink attempting SSRF / token exfiltration
-            val json = """
-                {
-                  "value": [{"id": "1", "name": "ok.txt", "size": 1}],
-                  "@odata.nextLink": "https://evil.attacker.example/steal-bearer-token"
+        srv.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                when (request.requestUrl?.encodedPath) {
+                    "/v1.0/me/drive/root/children" -> {
+                        // Malicious cross-origin @odata.nextLink attempting SSRF / token exfiltration
+                        val json = """
+                            {
+                              "value": [{"id": "1", "name": "ok.txt", "size": 1}],
+                              "@odata.nextLink": "https://evil.attacker.example/steal-bearer-token"
+                            }
+                        """.trimIndent()
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody(json)
+                    }
+                    "/v1.0/me/drive/root:/leak.txt:/content" -> {
+                        // Cleartext non-loopback HTTP redirect must be refused
+                        MockResponse()
+                            .setResponseCode(302)
+                            .setHeader("Location", "http://evil.attacker.example/cleartext.bin")
+                    }
+                    "/v1.0/me/drive/root:/big.bin:/createUploadSession" -> {
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody("""{"uploadUrl": "http://evil.attacker.example/upload"}""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
                 }
-            """.trimIndent().toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, json.size.toLong())
-            ex.responseBody.use { it.write(json) }
         }
-        srv.createContext("/v1.0/me/drive/root:/leak.txt:/content") { ex ->
-            // Cleartext non-loopback HTTP redirect must be refused
-            ex.responseHeaders.add("Location", "http://evil.attacker.example/cleartext.bin")
-            ex.sendResponseHeaders(302, -1)
-            ex.close()
-        }
-        srv.createContext("/v1.0/me/drive/root:/big.bin:/createUploadSession") { ex ->
-            val json = """{"uploadUrl": "http://evil.attacker.example/upload"}""".toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, json.size.toLong())
-            ex.responseBody.use { it.write(json) }
-        }
-        srv.start()
-        val base = "http://127.0.0.1:${srv.address.port}"
+        srv.start(InetAddress.getByName("127.0.0.1"), 0)
+        val base = "http://127.0.0.1:${srv.port}"
 
         val store = OneDriveAccountStore(ctx, cipher = NoopTestCipher)
         store.save(
