@@ -159,13 +159,23 @@ class CollectionWidgetProvider : AppWidgetProvider() {
             generateSequence(t) { it.cause }.any { it is TransactionTooLargeException }
 
         /**
-         * Matches both Binder parcel overflow ([TransactionTooLargeException]) and Android 17+'s
-         * strict widget bitmap memory cap ([IllegalArgumentException] from `AppWidgetServiceImpl.checkBitmapMemory`).
+         * Matches Binder parcel overflow ([TransactionTooLargeException]) and Android 17+'s
+         * strict widget bitmap memory cap ([IllegalArgumentException] from `AppWidgetServiceImpl.checkBitmapMemory`,
+         * whose message reports `"RemoteViews for widget update exceeds maximum bitmap memory usage"`),
+         * while avoiding masking unrelated [IllegalArgumentException] bugs during widget updates.
          */
         internal fun isRemoteViewsPayloadOrMemoryExceeded(t: Throwable): Boolean =
-            generateSequence(t) { it.cause }.any {
-                it is TransactionTooLargeException || it is IllegalArgumentException
+            generateSequence(t) { it.cause }.any { cause ->
+                cause is TransactionTooLargeException ||
+                    (cause is IllegalArgumentException && isRemoteViewsBitmapMemoryMessage(cause.message))
             }
+
+        private fun isRemoteViewsBitmapMemoryMessage(message: String?): Boolean {
+            if (message.isNullOrBlank()) return false
+            return message.contains("bitmap", ignoreCase = true) ||
+                message.contains("memory", ignoreCase = true) ||
+                (message.contains("RemoteViews", ignoreCase = true) && message.contains("exceed", ignoreCase = true))
+        }
 
         fun collectionDisplayName(context: Context, collection: WidgetCollection): String {
             val tag = collection.colorTag

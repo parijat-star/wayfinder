@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -58,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.ConnectConfig
 import com.droid.wayfinder.data.LocalNetworkAccess
+import com.droid.wayfinder.data.LocalNetworkBlockedException
 import com.droid.wayfinder.data.Protocol
 import com.droid.wayfinder.data.RemoteUri
 import com.droid.wayfinder.data.SavedServer
@@ -86,10 +89,14 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
     var rememberPw by remember { mutableStateOf(initial?.remember ?: true) }
     var testing by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var runtimeLocalNetBlocked by remember { mutableStateOf(false) }
     var testJob by remember { mutableStateOf<Job?>(null) }
     val scope = rememberCoroutineScope()
     val fr = remember { FocusRequester() }
     LaunchedEffect(Unit) { fr.requestFocus() }
+    LaunchedEffect(s.localNetworkPermissionGranted) {
+        if (s.localNetworkPermissionGranted) runtimeLocalNetBlocked = false
+    }
 
     fun config() = ConnectConfig(
         protocol, host.trim(), port.toIntOrNull()?.takeIf { it in 1..65535 } ?: protocol.defaultPort, path,
@@ -99,17 +106,20 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
     fun fill(c: ConnectConfig) {
         protocol = c.protocol; host = c.host; port = c.port.toString(); path = c.path; user = c.user; pass = c.password
         domain = c.domain; guest = c.guest; alias = c.alias; rememberPw = c.remember; address = c.address.rootPath; result = null
+        runtimeLocalNetBlocked = false
     }
 
     fun setProtocol(p: Protocol) {
         if (port.isBlank() || port.toIntOrNull() == protocol.defaultPort) port = p.defaultPort.toString()
         protocol = p
         result = null
+        runtimeLocalNetBlocked = false
     }
 
     fun onAddress(text: String) {
         address = text
         result = null
+        runtimeLocalNetBlocked = false
         val explicit = text.contains("://") || text.trimStart().startsWith("\\\\") || text.trimStart().startsWith("//")
         val a = RemoteUri.parse(text, protocol) ?: return
         if (explicit) protocol = a.protocol
@@ -158,16 +168,17 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(host, { host = it.trim(); result = null }, Modifier.weight(1f), singleLine = true, label = { Text(stringResource(R.string.connect_host_label)) })
+                        OutlinedTextField(host, { host = it.trim(); result = null; runtimeLocalNetBlocked = false }, Modifier.weight(1f), singleLine = true, label = { Text(stringResource(R.string.connect_host_label)) })
                         OutlinedTextField(
                             port, { v -> port = v.filter { it.isDigit() }.take(5); result = null }, Modifier.width(92.dp), singleLine = true,
                             label = { Text(stringResource(R.string.connect_port_label)) }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         )
                     }
-                    if (host.isNotBlank() && !s.localNetworkPermissionGranted && LocalNetworkAccess.requiresPermission(protocol, host.trim())) {
+                    if (host.isNotBlank() && !s.localNetworkPermissionGranted && (LocalNetworkAccess.requiresPermission(protocol, host.trim()) || runtimeLocalNetBlocked)) {
+                        val localNetBtnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp))
                         Surface(
                             Modifier.fillMaxWidth(),
-                            shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(10.dp),
                             color = cs.surfaceContainerHigh,
                         ) {
                             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -187,11 +198,11 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                                     color = cs.onSurfaceVariant,
                                 )
                                 if (s.localNetworkPermissionPermanentlyDenied) {
-                                    OutlinedButton(onClick = { vm.openAppDetailsSettings() }) {
+                                    OutlinedButton(onClick = { vm.openAppDetailsSettings() }, modifier = localNetBtnMod) {
                                         Text(stringResource(R.string.action_open_app_settings))
                                     }
                                 } else {
-                                    OutlinedButton(onClick = { vm.requestLocalNetworkPermission(directPrompt = true) }) {
+                                    OutlinedButton(onClick = { vm.requestLocalNetworkPermission(directPrompt = true) }, modifier = localNetBtnMod) {
                                         Text(stringResource(R.string.action_allow_local_network))
                                     }
                                 }
@@ -266,6 +277,7 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                                     testing = true
                                     result = null
                                     val r = vm.testConnection(config())
+                                    runtimeLocalNetBlocked = r.exceptionOrNull() is LocalNetworkBlockedException
                                     result = r.fold(
                                         { res.getString(R.string.connect_connected_ms, it) to true },
                                         { (it.message ?: res.getString(R.string.connect_failed)) to false },

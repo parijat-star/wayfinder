@@ -51,6 +51,8 @@ import com.droid.wayfinder.data.InboundDropPlan
 import com.droid.wayfinder.data.InboundDropResolver
 import com.droid.wayfinder.data.LocalFileSystem
 import com.droid.wayfinder.data.LocalNetworkAccess
+import com.droid.wayfinder.data.LocalNetworkBlockedException
+import com.droid.wayfinder.data.ServerAddress
 import com.droid.wayfinder.data.LocalUriResolver
 import com.droid.wayfinder.data.NetworkDiscovery
 import com.droid.wayfinder.data.DropboxAccount
@@ -175,6 +177,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         private const val MAX_IMPORT_TREE_ITEMS = 10_000
         private val ADDRESS_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
+        @Volatile
+        @androidx.annotation.VisibleForTesting
+        internal var testConnectionFsFactoryOverride: ((ServerAddress, CredentialProvider) -> RemoteFileSystem)? = null
+
+        @Volatile
+        @androidx.annotation.VisibleForTesting
+        internal var remoteFsBySchemeOverride: Map<String, RemoteFileSystem>? = null
+
         internal fun thumbCacheKey(raw: String): String {
             val digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
             return digest.take(16).joinToString("") { "%02x".format(it) }
@@ -203,9 +213,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         )
     } else null
     private val servers = ServerStore(app)
-    private val smb = SmbFileSystem(servers)
-    private val dav = WebDavFileSystem(servers)
-    private val ftp = FtpFileSystem(servers)
+    private val smb: RemoteFileSystem = remoteFsBySchemeOverride?.get("smb") ?: SmbFileSystem(servers)
+    private val dav: RemoteFileSystem = remoteFsBySchemeOverride?.get("dav") ?: WebDavFileSystem(servers)
+    private val ftp: RemoteFileSystem = remoteFsBySchemeOverride?.get("ftp") ?: FtpFileSystem(servers)
     private val safMountsLock = Any()
     private val inFlightSafMountUris: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     @Volatile private var safMounts: List<SafMount> = settings.safMounts
@@ -1064,6 +1074,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
         if (localNetNow && _state.value.sidebarVisibility.networkAndCloud && !discovery.isStarted) {
             discovery.start()
+        } else if (!localNetNow && discovery.isStarted) {
+            discovery.stop()
         }
         if (granted) {
             PhoneDetector.warmConnectedClassicProfiles(app) { refreshPhoneStatus() }
@@ -1139,7 +1151,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
         val action = pendingLocalNetworkAction
         pendingLocalNetworkAction = null
-        if (!effectiveGranted) return
+        if (!effectiveGranted) {
+            if (discovery.isStarted) discovery.stop()
+            return
+        }
 
         if (_state.value.sidebarVisibility.networkAndCloud && !discovery.isStarted) {
             discovery.start()
@@ -1777,17 +1792,25 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (RemoteUri.protocolOf(path) == null) return false
         if (LocalNetworkAccess.hasPermission(app)) return false
         if (LocalNetworkAccess.requiresPermissionForServerPath(path)) return true
-        return generateSequence(t) { it.cause }.any { cause ->
-            cause is SecurityException ||
-                (cause is android.system.ErrnoException &&
-                    (cause.errno == android.system.OsConstants.EPERM || cause.errno == android.system.OsConstants.EACCES)) ||
-                cause.message?.let { msg ->
-                    msg.contains("EPERM", ignoreCase = true) ||
-                        msg.contains("EACCES", ignoreCase = true) ||
-                        msg.contains("Operation not permitted", ignoreCase = true) ||
-                        msg.contains("Permission denied", ignoreCase = true)
-                } == true
+        return LocalNetworkAccess.isKernelLocalNetworkDenial(t)
+    }
+
+    private fun blockedRemoteOperationPath(t: Throwable, involvedPaths: Collection<String>): String? {
+        if (LocalNetworkAccess.hasPermission(app)) return null
+        val candidates = buildList {
+            addAll(involvedPaths)
+            add(_state.value.active.path)
+            _state.value.secondary?.path?.let(::add)
+            _state.value.clipboard?.paths?.let(::addAll)
         }
+        val remoteCandidates = candidates.filter { RemoteUri.protocolOf(it) != null }
+        if (remoteCandidates.isEmpty()) return null
+        involvedPaths.firstOrNull { RemoteUri.protocolOf(it) != null && LocalNetworkAccess.requiresPermissionForServerPath(it) }
+            ?.let { return it }
+        if (LocalNetworkAccess.isKernelLocalNetworkDenial(t)) {
+            return involvedPaths.firstOrNull { RemoteUri.protocolOf(it) != null } ?: remoteCandidates.first()
+        }
+        return null
     }
 
     internal fun hasCachedRecents(now: Long = System.currentTimeMillis()): Boolean =
@@ -2333,6 +2356,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
         if (localNetNow && _state.value.sidebarVisibility.networkAndCloud && !discovery.isStarted) {
             discovery.start()
+        } else if (!localNetNow && discovery.isStarted) {
+            discovery.stop()
         }
         invalidateRecentsCache()
         refreshMounts()
@@ -3277,6 +3302,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     error = zipPasswordErrorMessage(e),
                 ) { stageAndOpenFile(path, chooser, displayName) }
             },
+            involvedPaths = listOf(path),
         ) { res ->
             val dir = stagedDir
             val fallbackName = FileInfo.sanitizeFileName(displayName.ifBlank { FsPath.name(path) }, "file")
@@ -4281,6 +4307,30 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             }
             return
         }
+        if (q.isNotBlank() && filter.scope == SearchScope.Folder &&
+            LocalNetworkAccess.requiresPermissionForServerPath(root) && !LocalNetworkAccess.hasPermission(app)
+        ) {
+            searchTabId = -1L
+            _state.update { it.copy(localNetworkPermissionGranted = false) }
+            updateTabPruningVisible(id) { cur, _ ->
+                if (cur.path == root) {
+                    cur.copy(
+                        query = q,
+                        loading = false,
+                        entries = emptyList(),
+                        searching = false,
+                        searchResults = null,
+                        error = TabError(
+                            message = str(com.droid.wayfinder.R.string.local_network_tab_body),
+                            requiresLocalNetwork = true,
+                        ),
+                    )
+                } else {
+                    cur
+                }
+            }
+            return
+        }
         updateTab(id) { it.copy(query = q, searchResults = it.searchResults ?: emptyList(), searching = true) }
         val needle = foldForSearch(q.trim())
         val now = System.currentTimeMillis()
@@ -4290,11 +4340,22 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             val seen = HashSet<String>().apply { addAll(starts) }
             var dirs = 0
             var lastPush = 0L
+            var blockedByLocalNet = false
             try {
                 while (queue.isNotEmpty() && found.size < 5000 && dirs < 200_000 && isActive) {
                     val dir = queue.removeFirst()
                     dirs++
-                    val list = try { repo.fs(dir).list(dir) } catch (_: Exception) { continue }
+                    val list = try {
+                        repo.fs(dir).list(dir)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (filter.scope == SearchScope.Folder && isLocalNetworkBlockedException(dir, e)) {
+                            blockedByLocalNet = true
+                            break
+                        }
+                        continue
+                    }
                     for (e in list) {
                         // Linked folders are not followed (symlink loops would make the walk endless).
                         if (e.isDir && !e.isLink && (hidden || !e.isHidden) && seen.add(e.path)) queue.add(e.path)
@@ -4308,9 +4369,31 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     }
                 }
             } finally {
-                val snapshot = found.toList()
-                updateTabPruningVisible(id) { cur, _ ->
-                    if (cur.query == q) cur.copy(searchResults = snapshot, searching = false) else cur
+                if (blockedByLocalNet) {
+                    _state.update { it.copy(localNetworkPermissionGranted = false) }
+                    updateTabPruningVisible(id) { cur, _ ->
+                        if (cur.query == q && cur.path == root) {
+                            cur.copy(
+                                loading = false,
+                                entries = emptyList(),
+                                searching = false,
+                                searchResults = null,
+                                error = TabError(
+                                    message = str(com.droid.wayfinder.R.string.local_network_tab_body),
+                                    requiresLocalNetwork = true,
+                                ),
+                            )
+                        } else if (cur.query == q) {
+                            cur.copy(searching = false)
+                        } else {
+                            cur
+                        }
+                    }
+                } else {
+                    val snapshot = found.toList()
+                    updateTabPruningVisible(id) { cur, _ ->
+                        if (cur.query == q) cur.copy(searchResults = snapshot, searching = false) else cur
+                    }
                 }
             }
         }
@@ -4378,11 +4461,25 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 _state.update { it.copy(tree = it.tree.copy(expanded = it.tree.expanded - path, loading = it.tree.loading - path)) }
                 promptAuth(e.host)
             } catch (e: Exception) {
-                _state.update {
-                    if (accessDenied || !isWithinKnownRoots(path, allKnownRootPaths(it))) {
-                        it.copy(tree = it.tree.copy(expanded = it.tree.expanded - path, loading = it.tree.loading - path))
-                    } else {
-                        it.copy(tree = it.tree.copy(children = it.tree.children + (path to emptyList()), loading = it.tree.loading - path))
+                val blockedByLocalNet = isLocalNetworkBlockedException(path, e)
+                if (blockedByLocalNet) {
+                    _state.update {
+                        it.copy(
+                            localNetworkPermissionGranted = false,
+                            tree = it.tree.copy(expanded = it.tree.expanded - path, loading = it.tree.loading - path),
+                        )
+                    }
+                    if (interactive) {
+                        pendingLocalNetworkAction = PendingLocalNetworkAction.ExpandTree(path)
+                        showDialog(Dialog.LocalNetworkPermission(forDiscovery = false))
+                    }
+                } else {
+                    _state.update {
+                        if (accessDenied || !isWithinKnownRoots(path, allKnownRootPaths(it))) {
+                            it.copy(tree = it.tree.copy(expanded = it.tree.expanded - path, loading = it.tree.loading - path))
+                        } else {
+                            it.copy(tree = it.tree.copy(children = it.tree.children + (path to emptyList()), loading = it.tree.loading - path))
+                        }
                     }
                 }
             }
@@ -4610,6 +4707,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         title: String,
         work: suspend (report: (Progress) -> Unit) -> T,
         onPasswordRequired: ((ZipPasswordRequiredException) -> Unit)? = null,
+        involvedPaths: Collection<String> = emptyList(),
         after: (T) -> Unit = {},
     ) {
         val id = ++opSeq
@@ -4628,7 +4726,22 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 if (onPasswordRequired != null) onPasswordRequired(e)
                 else toast(e.message ?: str(com.droid.wayfinder.R.string.toast_op_failed, title))
             } catch (e: Throwable) {
-                toast(e.message ?: str(com.droid.wayfinder.R.string.toast_op_failed, title))
+                val blockedRemotePath = blockedRemoteOperationPath(e, involvedPaths)
+                if (blockedRemotePath != null) {
+                    _state.update { it.copy(localNetworkPermissionGranted = false) }
+                    val blockedRoot = RemoteUri.rootOf(blockedRemotePath)
+                    val sNow = _state.value
+                    val visibleOnServer = listOfNotNull(sNow.active, sNow.secondary).any { visTab ->
+                        blockedRoot != null && RemoteUri.rootOf(visTab.path) == blockedRoot
+                    }
+                    if (!visibleOnServer) {
+                        showDialog(Dialog.LocalNetworkPermission(forDiscovery = false))
+                    } else {
+                        toast(str(com.droid.wayfinder.R.string.local_network_tab_body))
+                    }
+                } else {
+                    toast(e.message ?: str(com.droid.wayfinder.R.string.toast_op_failed, title))
+                }
             } finally {
                 opJobs.remove(id)
                 _state.update { s -> s.copy(ops = s.ops.filter { it.id != id }) }
@@ -4729,6 +4842,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     error = zipPasswordErrorMessage(e),
                 ) { runTransfer(sources, dest, move, how) }
             },
+            involvedPaths = sources + dest,
         ) { res ->
             if (res.isNotEmpty()) {
                 record(if (move) Undo.Moves(res) else Undo.Created(res.map { it.target }))
@@ -4803,9 +4917,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun confirmDelete(paths: List<String>) {
         dismissDialog()
         val originals = paths.mapNotNull { trash.originalOf(it) }
-        launchOp(str(com.droid.wayfinder.R.string.op_deleting), { report ->
-            paths.forEach { p -> if (trash.isInTrash(p)) trash.deletePermanently(p) else ops.deletePermanently(listOf(p), report) }
-        }) {
+        launchOp(
+            title = str(com.droid.wayfinder.R.string.op_deleting),
+            work = { report ->
+                paths.forEach { p -> if (trash.isInTrash(p)) trash.deletePermanently(p) else ops.deletePermanently(listOf(p), report) }
+            },
+            involvedPaths = paths,
+        ) {
             pruneDeletedPins(paths + originals)
             _state.update { s ->
                 s.copy(directoryIndex = paths.fold(s.directoryIndex) { idx, p -> idx.removedWithin(p) })
@@ -4846,7 +4964,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val name = newName.trim()
         if (name.isEmpty() || name == FsPath.name(path)) return
         FsPath.nameError(name)?.let { toast(localizedNameError(app.resources, it)); return }
-        launchOp(str(com.droid.wayfinder.R.string.op_renaming), { _ -> repo.fs(path).rename(path, name) }) { to ->
+        launchOp(
+            title = str(com.droid.wayfinder.R.string.op_renaming),
+            work = { _ -> repo.fs(path).rename(path, name) },
+            involvedPaths = listOf(path),
+        ) { to ->
             record(Undo.Renames(listOf(path to to)))
             remapMarks(listOf(path to to))
             updateTab(tab.id) { it.copy(selection = setOf(to), focused = to, anchor = to) }
@@ -4871,7 +4993,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
         val pairs = plan.filter { it.changed }.map { FsPath.child(dir, it.old) to FsPath.child(dir, it.new) }
         if (pairs.isEmpty()) return
-        launchOp(str(com.droid.wayfinder.R.string.op_renaming), { _ -> applyRenames(pairs) }) { done ->
+        launchOp(
+            title = str(com.droid.wayfinder.R.string.op_renaming),
+            work = { _ -> applyRenames(pairs) },
+            involvedPaths = listOf(dir),
+        ) { done ->
             record(Undo.Renames(done))
             val targets = done.map { it.second }.toSet()
             updateTab(tab.id) { it.copy(selection = targets) }
@@ -4912,7 +5038,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val paths = selectionPaths().filter { !FsPath.isReadOnly(it) && !trash.isInTrash(it) }
         val t = tab
         if (paths.isEmpty() || FsPath.isReadOnly(t.path) || trash.isInTrash(t.path)) return
-        launchOp(str(com.droid.wayfinder.R.string.op_duplicating), { report -> ops.duplicate(paths, report) }) { out ->
+        launchOp(
+            title = str(com.droid.wayfinder.R.string.op_duplicating),
+            work = { report -> ops.duplicate(paths, report) },
+            involvedPaths = paths,
+        ) { out ->
             record(Undo.Created(out))
             updateTab(t.id) { it.copy(selection = out.toSet(), focused = out.lastOrNull(), anchor = out.firstOrNull()) }
         }
@@ -4931,13 +5061,17 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         FsPath.nameError(n)?.let { toast(localizedNameError(app.resources, it)); return }
         val dir = tab.path
         if (FsPath.isReadOnly(dir) || trash.isInTrash(dir)) return
-        launchOp(str(com.droid.wayfinder.R.string.op_creating), { _ ->
-            val target = FsPath.child(dir, n)
-            if (repo.fs(dir).exists(target)) throw java.io.IOException("\"$n\" already exists")
-            if (folder) repo.fs(dir).mkdir(target) else repo.fs(dir).createFile(target)
-            scanLocalMediaPaths(listOf(target))
-            target
-        }) { target ->
+        launchOp(
+            title = str(com.droid.wayfinder.R.string.op_creating),
+            work = { _ ->
+                val target = FsPath.child(dir, n)
+                if (repo.fs(dir).exists(target)) throw java.io.IOException("\"$n\" already exists")
+                if (folder) repo.fs(dir).mkdir(target) else repo.fs(dir).createFile(target)
+                scanLocalMediaPaths(listOf(target))
+                target
+            },
+            involvedPaths = listOf(dir),
+        ) { target ->
             record(Undo.Created(listOf(target)))
             if (folder) {
                 _state.update { s ->
@@ -5908,11 +6042,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (!RemoteUri.isValidHost(addr.host)) return@withContext Result.failure(java.io.IOException(str(com.droid.wayfinder.R.string.error_enter_valid_server)))
         if (LocalNetworkAccess.requiresPermission(addr.protocol, addr.host) && !LocalNetworkAccess.hasPermission(app)) {
             _state.update { it.copy(localNetworkPermissionGranted = false) }
-            return@withContext Result.failure(java.io.IOException(str(com.droid.wayfinder.R.string.local_network_tab_body)))
+            return@withContext Result.failure(LocalNetworkBlockedException(str(com.droid.wayfinder.R.string.local_network_tab_body)))
         }
         val cred = effectiveCred(cfg)
         val creds = CredentialProvider { cred }
-        val fs: RemoteFileSystem = when {
+        val fs: RemoteFileSystem = testConnectionFsFactoryOverride?.invoke(addr, creds) ?: when {
             addr.protocol == Protocol.SMB -> SmbFileSystem(creds)
             addr.protocol.isWebDav -> WebDavFileSystem(creds)
             else -> FtpFileSystem(creds)
@@ -5926,7 +6060,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         } catch (e: RemoteAuthException) {
             Result.failure(java.io.IOException(str(if (cred.user.isBlank()) com.droid.wayfinder.R.string.error_server_needs_credentials else com.droid.wayfinder.R.string.error_sign_in_failed_creds)))
         } catch (e: Exception) {
-            Result.failure(e)
+            if (isLocalNetworkBlockedException(addr.rootPath, e)) {
+                _state.update { it.copy(localNetworkPermissionGranted = false) }
+                Result.failure(LocalNetworkBlockedException(str(com.droid.wayfinder.R.string.local_network_tab_body), e))
+            } else {
+                Result.failure(e)
+            }
         } finally {
             runCatching { fs.disconnect(addr.credKey) }
         }

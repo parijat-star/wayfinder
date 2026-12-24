@@ -191,6 +191,7 @@ private fun LocalNetworkPermissionDialog(
         forDiscovery -> R.string.local_network_discovery_body
         else -> R.string.local_network_tab_body
     }
+    val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp))
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Outlined.WifiFind, null, Modifier.size(28.dp), tint = cs.primary) },
@@ -198,17 +199,17 @@ private fun LocalNetworkPermissionDialog(
         text = { Text(stringResource(bodyRes)) },
         confirmButton = {
             if (permanentlyDenied) {
-                Button(onClick = onOpenSettings) {
+                Button(onClick = onOpenSettings, modifier = btnMod) {
                     Text(stringResource(R.string.action_open_app_settings))
                 }
             } else {
-                Button(onClick = onAllow) {
+                Button(onClick = onAllow, modifier = btnMod) {
                     Text(stringResource(R.string.action_allow_local_network))
                 }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = onDismiss, modifier = btnMod) {
                 Text(stringResource(R.string.action_cancel))
             }
         },

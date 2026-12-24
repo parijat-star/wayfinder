@@ -63,6 +63,20 @@ class LocalNetworkAccessTest {
         assertFalse(LocalNetworkAccess.isLocalNetworkHost("192.169.1.1"))
         assertFalse(LocalNetworkAccess.isLocalNetworkHost("8.8.8.8"))
         assertFalse(LocalNetworkAccess.isLocalNetworkHost("93.184.216.34"))
+
+        // Non-standard POSIX inet_aton numeric IPv4 forms (shorthand, 32-bit integer, octal, hex)
+        assertTrue(LocalNetworkAccess.isLocalNetworkHost("192.168.1")) // 192.168.0.1
+        assertTrue(LocalNetworkAccess.isLocalNetworkHost("10.1")) // 10.0.0.1
+        assertTrue(LocalNetworkAccess.isLocalNetworkHost("3232235777")) // 192.168.1.1
+        assertTrue(LocalNetworkAccess.isLocalNetworkHost("0xc0a80101")) // 192.168.1.1
+        assertTrue(LocalNetworkAccess.isLocalNetworkHost("0xc0.0xa8.0x01.0x32")) // 192.168.1.50
+        assertTrue(LocalNetworkAccess.isLocalNetworkHost("0300.0250.0.1")) // 192.168.0.1
+        assertTrue(LocalNetworkAccess.isLocalNetworkHost("012.0.0.1")) // octal 10.0.0.1 on Bionic/POSIX
+        assertFalse(LocalNetworkAccess.isLocalNetworkHost("127.1")) // 127.0.0.1 loopback
+        assertFalse(LocalNetworkAccess.isLocalNetworkHost("2130706433")) // 127.0.0.1 loopback
+        assertFalse(LocalNetworkAccess.isLocalNetworkHost("134744072")) // 8.8.8.8 public
+        assertFalse(LocalNetworkAccess.isLocalNetworkHost("192.168.08.1")) // invalid octal digit
+        assertFalse(LocalNetworkAccess.isLocalNetworkHost("999.999.999.999"))
     }
 
     @Test
