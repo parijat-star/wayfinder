@@ -1426,6 +1426,27 @@ private fun PickerBanner(vm: BrowserViewModel, s: AppState) {
     }
 }
 
+private val SYSTEM_DOCUMENTS_UI_PACKAGES = setOf(
+    "com.google.android.documentsui",
+    "com.android.documentsui",
+)
+
+private fun findSystemDocumentsUi(ctx: Context, intent: Intent): android.content.pm.ResolveInfo? {
+    val candidates = runCatching { ctx.packageManager.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
+    return candidates.firstOrNull { ri ->
+        val ai = ri.activityInfo ?: return@firstOrNull false
+        val pkg = ai.packageName.orEmpty()
+        val appFlags = ai.applicationInfo?.flags ?: 0
+        val isSystem = (
+            appFlags and (
+                android.content.pm.ApplicationInfo.FLAG_SYSTEM or
+                    android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+                )
+            ) != 0
+        pkg != ctx.packageName && pkg in SYSTEM_DOCUMENTS_UI_PACKAGES && isSystem && ai.name.isNotBlank()
+    }
+}
+
 /**
  * Builds an `ACTION_OPEN_DOCUMENT` picker intent routed explicitly to system `DocumentsUI`
  * (never re-entering Wayfinder itself) so 3P installs on `user` builds can select and import
@@ -1440,13 +1461,8 @@ internal fun buildSystemDocumentOpenFilePickerIntent(ctx: Context, initialUri: a
             putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, initialUri)
         }
     }
-    val candidates = runCatching { ctx.packageManager.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
-    val systemDocUi = candidates.firstOrNull { ri ->
-        val pkg = ri.activityInfo?.packageName.orEmpty()
-        pkg != ctx.packageName && (pkg.contains("documentsui", ignoreCase = true) || pkg.contains("ScopedStorage", ignoreCase = true))
-    } ?: candidates.firstOrNull { it.activityInfo != null && it.activityInfo.packageName != ctx.packageName }
-    val ai = systemDocUi?.activityInfo
-    if (ai != null && ai.packageName.isNotBlank() && ai.name.isNotBlank()) {
+    val ai = findSystemDocumentsUi(ctx, intent)?.activityInfo
+    if (ai != null) {
         intent.setClassName(ai.packageName, ai.name)
     }
     return intent
@@ -1466,13 +1482,7 @@ internal fun buildSystemPhoneFilesWindowIntent(ctx: Context): Intent? {
         setDataAndType(rootsUri, android.provider.DocumentsContract.Root.MIME_TYPE_ITEM)
         addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
     }
-    val candidates = runCatching { ctx.packageManager.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
-    val systemDocUi = candidates.firstOrNull { ri ->
-        val pkg = ri.activityInfo?.packageName.orEmpty()
-        pkg != ctx.packageName && (pkg.contains("documentsui", ignoreCase = true) || pkg.contains("ScopedStorage", ignoreCase = true))
-    } ?: candidates.firstOrNull { it.activityInfo != null && it.activityInfo.packageName != ctx.packageName }
-    val ai = systemDocUi?.activityInfo ?: return null
-    if (ai.packageName.isBlank() || ai.name.isBlank()) return null
+    val ai = findSystemDocumentsUi(ctx, intent)?.activityInfo ?: return null
     intent.setClassName(ai.packageName, ai.name)
     return intent
 }
@@ -1491,17 +1501,9 @@ internal fun buildSystemDocumentTreePickerIntent(ctx: Context, initialUri: andro
             putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, initialUri)
         }
     }
-    val candidates = runCatching { ctx.packageManager.queryIntentActivities(intent, 0) }.getOrDefault(emptyList())
-    val systemDocUi = candidates.firstOrNull { ri ->
-        val pkg = ri.activityInfo?.packageName.orEmpty()
-        pkg != ctx.packageName && (pkg.contains("documentsui", ignoreCase = true) || pkg.contains("ScopedStorage", ignoreCase = true))
-    } ?: candidates.firstOrNull { it.activityInfo != null && it.activityInfo.packageName != ctx.packageName }
-    val ai = systemDocUi?.activityInfo
-    if (ai != null && ai.packageName.isNotBlank() && ai.name.isNotBlank()) {
-        intent.setClassName(ai.packageName, ai.name)
-        return intent
-    }
-    return null
+    val ai = findSystemDocumentsUi(ctx, intent)?.activityInfo ?: return null
+    intent.setClassName(ai.packageName, ai.name)
+    return intent
 }
 
 private fun launchSystemDocumentTreePicker(

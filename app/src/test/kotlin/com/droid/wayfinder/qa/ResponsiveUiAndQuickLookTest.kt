@@ -57,6 +57,17 @@ class ResponsiveUiAndQuickLookTest {
             .create(auth)
             .get()
         provider.seed(File(harness.root, "saf_backing").apply { mkdirs() })
+        org.robolectric.Shadows.shadowOf(harness.app.packageManager).addOrUpdateProvider(
+            android.content.pm.ProviderInfo().apply {
+                authority = auth
+                packageName = auth
+                name = SafAndDocumentsProviderCoverageTest.InMemorySafProvider::class.java.name
+                applicationInfo = android.content.pm.ApplicationInfo().apply {
+                    packageName = auth
+                    flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM
+                }
+            },
+        )
 
         val docFilePath = "doc://$auth/primary:Work/hello.txt"
         val docParentPath = "doc://$auth/primary:Work"

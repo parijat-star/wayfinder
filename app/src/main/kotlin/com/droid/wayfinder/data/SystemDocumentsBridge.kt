@@ -6,6 +6,8 @@ package com.droid.wayfinder.data
 import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.ProviderInfo
 import android.database.ContentObserver
 import android.database.Cursor
 import android.net.Uri
@@ -13,7 +15,6 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
-import android.util.Log
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -32,12 +33,12 @@ data class DiscoveredRoot(
 
 object SystemDocumentsBridge {
     const val EXTERNAL_STORAGE_AUTHORITY = "com.android.externalstorage.documents"
-    private const val TAG = "SystemDocumentsBridge"
     const val QUICK_ACCESS_AUTHORITY = PhoneDetector.QUICK_ACCESS_AUTHORITY
     const val MTP_AUTHORITY = PhoneDetector.MTP_AUTHORITY
 
     private val displayNames = ConcurrentHashMap<String, String>()
     private val parents = ConcurrentHashMap<String, String>()
+    private val roots = ConcurrentHashMap.newKeySet<String>()
 
     fun isPhoneAuthority(authority: String?): Boolean = PhoneDetector.isPhoneAuthority(authority)
 
@@ -57,8 +58,12 @@ object SystemDocumentsBridge {
         if (parentPath != null) {
             val normParent = FsPath.normalize(parentPath)
             if (normParent != norm) {
+                roots.remove(norm)
                 parents[norm] = normParent
             }
+        } else {
+            parents.remove(norm)
+            roots.add(norm)
         }
     }
 
@@ -105,6 +110,7 @@ object SystemDocumentsBridge {
 
     fun parentOf(path: String): String? {
         val norm = FsPath.normalize(path)
+        if (norm in roots) return null
         parents[norm]?.takeIf { it != norm }?.let { return it }
         val trimmed = norm.removePrefix("doc://")
         val auth = trimmed.substringBefore('/')
@@ -289,53 +295,135 @@ object SystemDocumentsBridge {
         return null
     }
 
-    /**
-     * Converts an incoming [DocumentsContract] root, tree, or document [uri] (from `ACTION_BROWSE`
-     * or `ACTION_MANAGE_DOCUMENT`) into a navigable Wayfinder path.
-     */
-    fun toWayfinderPath(
+    internal fun extractDocumentId(uri: Uri): String? = runCatching {
+        val segs = uri.pathSegments.orEmpty()
+        val docIdx = segs.indexOf("document")
+        val treeIdx = segs.indexOf("tree")
+        val rootIdx = segs.indexOf("root")
+        when {
+            docIdx >= 0 && docIdx + 1 < segs.size -> segs[docIdx + 1]
+            treeIdx >= 0 && treeIdx + 1 < segs.size -> segs[treeIdx + 1]
+            rootIdx >= 0 && rootIdx + 1 < segs.size -> {
+                val rootId = segs[rootIdx + 1]
+                if (uri.authority == EXTERNAL_STORAGE_AUTHORITY && rootId == "primary") "primary:" else rootId
+            }
+            else -> null
+        }
+    }.getOrNull()
+
+    fun isTrustedSystemAuthority(context: Context, auth: String): Boolean {
+        if (auth.isBlank() || auth.contains('@') || auth.contains('\u0000')) return false
+        if (auth.substringAfterLast('@').equals("${context.packageName}.fileprovider", ignoreCase = true)) return false
+        val pi = runCatching { context.packageManager.resolveContentProvider(auth, 0) }.getOrNull()
+        return isSystemProviderInfo(pi)
+    }
+
+    internal fun isRestrictedExternalStorageDocId(docId: String): Boolean {
+        if (docId.contains('\u0000')) return true
+        val afterColon = docId.substringAfter(':', docId).trimStart('/')
+        if (afterColon.split('/').any { it == "." || it == ".." }) return true
+        val probe = "/storage/emulated/0/$afterColon"
+        return DirectoryIndex.hasRestrictedAndroidAppSegment(probe) ||
+            LocalUriResolver.isTrashPath(probe) ||
+            DirectoryIndex.hasRestrictedAndroidAppSegment("/$docId") ||
+            LocalUriResolver.isTrashPath("/$docId")
+    }
+
+    private fun validateRawLocalPath(context: Context?, raw: String): String? {
+        if (raw.isBlank() || raw.contains('\u0000')) return null
+        if (raw.split('/').any { it == "." || it == ".." }) return null
+        val norm = FsPath.normalize(raw)
+        if (!norm.startsWith("/")) return null
+        if (DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { FsPath.isWithin(it, norm) } ||
+            DirectoryIndex.hasRestrictedAndroidAppSegment(norm) ||
+            LocalUriResolver.isTrashPath(norm)
+        ) {
+            return null
+        }
+        if (context != null) {
+            val canon = FsPath.normalize(runCatching { java.io.File(norm).canonicalPath }.getOrDefault(norm))
+            if (LocalUriResolver.isExcludedFromExternalResolution(context, canon, norm) ||
+                DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { FsPath.isWithin(it, canon) } ||
+                LocalUriResolver.isTrashPath(canon)
+            ) {
+                return null
+            }
+        }
+        return norm
+    }
+
+    private fun toWayfinderPathInternal(
+        context: Context?,
         uri: Uri?,
-        primaryStorageRoot: String = runCatching { Environment.getExternalStorageDirectory().path }.getOrDefault("/storage/emulated/0"),
+        primaryStorageRoot: String,
     ): String? {
         if (uri == null || uri.scheme != ContentResolver.SCHEME_CONTENT) return null
         val auth = uri.authority?.takeIf { it.isNotBlank() } ?: return null
-        val docId = runCatching {
-            val segs = uri.pathSegments.orEmpty()
-            val docIdx = segs.indexOf("document")
-            val treeIdx = segs.indexOf("tree")
-            val rootIdx = segs.indexOf("root")
-            when {
-                docIdx >= 0 && docIdx + 1 < segs.size -> segs[docIdx + 1]
-                treeIdx >= 0 && treeIdx + 1 < segs.size -> segs[treeIdx + 1]
-                rootIdx >= 0 && rootIdx + 1 < segs.size -> {
-                    val rootId = segs[rootIdx + 1]
-                    if (auth == EXTERNAL_STORAGE_AUTHORITY && rootId == "primary") "primary:" else rootId
-                }
-                else -> null
-            }
-        }.getOrNull() ?: return null
+        if (auth.contains('@') || auth.contains('\u0000')) return null
+        if (context != null && LocalUriResolver.isOwnFileProvider(context, uri)) return null
+        val docId = extractDocumentId(uri) ?: return null
+        if (docId.contains('\u0000')) return null
 
         // DownloadsProvider (and some others) expose plain file paths as "raw:/storage/…" document IDs.
         if (docId.startsWith("raw:/")) {
-            val raw = docId.removePrefix("raw:")
-            if (!raw.contains('\u0000')) return FsPath.normalize(raw)
+            return validateRawLocalPath(context, docId.removePrefix("raw:"))
         }
 
         if (auth == EXTERNAL_STORAGE_AUTHORITY) {
+            if (isRestrictedExternalStorageDocId(docId)) return null
             if (docId.startsWith("primary:")) {
                 val rel = docId.removePrefix("primary:").trimStart('/')
-                return if (rel.isEmpty()) primaryStorageRoot else FsPath.child(primaryStorageRoot, rel)
+                val mapped = if (rel.isEmpty()) primaryStorageRoot else FsPath.child(primaryStorageRoot, rel)
+                if (DirectoryIndex.hasRestrictedAndroidAppSegment(mapped) || LocalUriResolver.isTrashPath(mapped)) {
+                    return null
+                }
+                return mapped
             }
             if (docId.contains(':')) {
                 val vol = docId.substringBefore(':')
                 val rel = docId.substringAfter(':').trimStart('/')
-                if (vol.isNotBlank() && !vol.contains('/')) {
-                    return if (rel.isEmpty()) "/storage/$vol" else "/storage/$vol/$rel"
+                if (vol.isNotBlank() &&
+                    vol != "." &&
+                    vol != ".." &&
+                    !vol.equals("emulated", ignoreCase = true) &&
+                    !vol.equals("self", ignoreCase = true) &&
+                    !vol.contains('/') &&
+                    !vol.contains('\u0000')
+                ) {
+                    val mapped = if (rel.isEmpty()) "/storage/$vol" else "/storage/$vol/$rel"
+                    if (DirectoryIndex.hasRestrictedAndroidAppSegment(mapped) || LocalUriResolver.isTrashPath(mapped)) {
+                        return null
+                    }
+                    return mapped
                 }
+                return null
             }
         }
+        if (context == null) {
+            return localPathForRelativeDocId(docId, primaryStorageRoot)
+        }
+        if (!isTrustedSystemAuthority(context, auth)) return null
         return "doc://$auth/$docId"
     }
+
+    /**
+     * Converts an incoming [DocumentsContract] root, tree, or document [uri] (from `ACTION_BROWSE`
+     * or `ACTION_MANAGE_DOCUMENT`) into a navigable Wayfinder path, verifying system provider trust.
+     */
+    fun toWayfinderPath(
+        context: Context,
+        uri: Uri?,
+        primaryStorageRoot: String = runCatching { Environment.getExternalStorageDirectory().path }.getOrDefault("/storage/emulated/0"),
+    ): String? = toWayfinderPathInternal(context, uri, primaryStorageRoot)
+
+    /**
+     * Context-free overload that resolves validated `raw:/`, `ExternalStorageProvider`, and
+     * relative shared-storage paths while failing closed on unverified `doc://` authorities.
+     */
+    fun toWayfinderPath(
+        uri: Uri?,
+        primaryStorageRoot: String = runCatching { Environment.getExternalStorageDirectory().path }.getOrDefault("/storage/emulated/0"),
+    ): String? = toWayfinderPathInternal(null, uri, primaryStorageRoot)
 
     /**
      * Some providers (e.g. the Antigravity documents provider) expose a folder of shared storage and use
@@ -349,18 +437,55 @@ object SystemDocumentsBridge {
         if (rel.isEmpty() || !rel.contains('/') || rel.contains(':') || rel.contains('\u0000')) return null
         val segs = rel.split('/')
         if (segs.any { it.isEmpty() || it == "." || it == ".." }) return null
+        if (DirectoryIndex.hasRestrictedAndroidAppSegment("/$rel") || LocalUriResolver.isTrashPath("/$rel")) return null
         val root = java.io.File(primaryStorageRoot)
-        fun hit(base: java.io.File): String? = java.io.File(base, rel).takeIf { it.exists() }?.path
+        val normRoot = FsPath.normalize(primaryStorageRoot)
+        if (FileInfo.isSymlink(normRoot)) return null
+        val canonRoot = FsPath.normalize(runCatching { root.canonicalPath }.getOrDefault(normRoot))
+        val stopRoots = setOf(normRoot, canonRoot)
+        fun isSafeWalkDir(dir: java.io.File): Boolean {
+            if (!dir.isDirectory) return false
+            val p = FsPath.normalize(dir.path)
+            if (FileInfo.isSymlink(p)) return false
+            if (LocalUriResolver.isTrashPath(p) || DirectoryIndex.hasRestrictedAndroidAppSegment(p)) return false
+            return true
+        }
+        fun hit(base: java.io.File): String? {
+            val candidate = java.io.File(base, rel)
+            if (!candidate.exists()) return null
+            val normCand = FsPath.normalize(candidate.path)
+            if (FileInfo.isSymlink(normCand) || LocalUriResolver.hasSymlinkAncestor(normCand, stopRoots)) return null
+            val canonCand = FsPath.normalize(runCatching { candidate.canonicalPath }.getOrNull() ?: return null)
+            if (!FsPath.isWithin(canonRoot, canonCand)) return null
+            if (LocalUriResolver.isTrashPath(normCand) || LocalUriResolver.isTrashPath(canonCand) ||
+                DirectoryIndex.hasRestrictedAndroidAppSegment(normCand) ||
+                DirectoryIndex.hasRestrictedAndroidAppSegment(canonCand)
+            ) {
+                return null
+            }
+            return candidate.path
+        }
         hit(root)?.let { return it }
-        val level1 = root.listFiles { f -> f.isDirectory }.orEmpty().sortedBy { it.name }
+        val level1 = root.listFiles { f -> isSafeWalkDir(f) }.orEmpty().sortedBy { it.name }
         for (d in level1) hit(d)?.let { return it }
         for (d in level1) {
-            for (dd in d.listFiles { f -> f.isDirectory }.orEmpty().sortedBy { it.name }) hit(dd)?.let { return it }
+            for (dd in d.listFiles { f -> isSafeWalkDir(f) }.orEmpty().sortedBy { it.name }) hit(dd)?.let { return it }
         }
         return null
     }
 
-    /** Discovers all accessible DocumentsProvider roots on the system. */
+    internal fun isSystemProviderInfo(info: ProviderInfo?): Boolean {
+        val flags = info?.applicationInfo?.flags ?: return false
+        return (flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+    }
+
+    internal fun isNonSystemInstalledProvider(context: Context, authority: String?): Boolean {
+        val clean = authority?.substringAfter('@')?.takeIf { it.isNotBlank() } ?: return false
+        val pi = runCatching { context.packageManager.resolveContentProvider(clean, 0) }.getOrNull() ?: return false
+        return !isSystemProviderInfo(pi)
+    }
+
+    /** Discovers all accessible system DocumentsProvider roots on the device. */
     fun discoverRoots(context: Context): List<DiscoveredRoot> {
         val roots = mutableListOf<DiscoveredRoot>()
         val pm = context.packageManager
@@ -368,7 +493,9 @@ object SystemDocumentsBridge {
         val providers = runCatching { pm.queryIntentContentProviders(intent, 0) }.getOrDefault(emptyList())
 
         for (ri in providers) {
-            val auth = ri.providerInfo?.authority ?: continue
+            val pi = ri.providerInfo ?: continue
+            if (!isSystemProviderInfo(pi)) continue
+            val auth = pi.authority ?: continue
             val rootsUri = runCatching { DocumentsContract.buildRootsUri(auth) }.getOrNull() ?: continue
             runCatching {
                 context.contentResolver.query(rootsUri, null, null, null, null)?.use { c ->
@@ -379,11 +506,11 @@ object SystemDocumentsBridge {
                     val summaryCol = c.getColumnIndex(DocumentsContract.Root.COLUMN_SUMMARY)
 
                     while (c.moveToNext()) {
-                        val rootId = if (rootIdCol >= 0) c.getString(rootIdCol) else ""
-                        val title = if (titleCol >= 0) c.getString(titleCol) else ""
-                        val docId = if (docIdCol >= 0) c.getString(docIdCol) else ""
-                        val flags = if (flagsCol >= 0) c.getInt(flagsCol) else 0
-                        val summary = if (summaryCol >= 0) c.getString(summaryCol) else null
+                        val rootId = if (rootIdCol >= 0 && !c.isNull(rootIdCol)) c.getString(rootIdCol).orEmpty() else ""
+                        val title = if (titleCol >= 0 && !c.isNull(titleCol)) c.getString(titleCol).orEmpty() else ""
+                        val docId = if (docIdCol >= 0 && !c.isNull(docIdCol)) c.getString(docIdCol).orEmpty() else ""
+                        val flags = if (flagsCol >= 0 && !c.isNull(flagsCol)) c.getInt(flagsCol) else 0
+                        val summary = if (summaryCol >= 0 && !c.isNull(summaryCol)) c.getString(summaryCol) else null
                         if (docId.isNotBlank()) {
                             val root = DiscoveredRoot(auth, rootId, title, docId, flags, summary)
                             val rootPath = "doc://$auth/$docId"
@@ -394,12 +521,9 @@ object SystemDocumentsBridge {
                             }
                             registerNode(rootPath, rootLabel, parentPath = null)
                             roots.add(root)
-                            Log.d(TAG, "Discovered root: auth=$auth, title=$title, rootId=$rootId, docId=$docId")
                         }
                     }
                 }
-            }.onFailure { e ->
-                Log.d(TAG, "Cannot query roots for $auth: ${e.message}")
             }
         }
         return roots
@@ -407,6 +531,8 @@ object SystemDocumentsBridge {
 
     /** Lists children of [documentId] under [authority] using direct DocumentsContract query. */
     fun listChildren(context: Context, authority: String, documentId: String): List<FileEntry>? {
+        if (!isTrustedSystemAuthority(context, authority)) return emptyList()
+        if (authority == EXTERNAL_STORAGE_AUTHORITY && isRestrictedExternalStorageDocId(documentId)) return emptyList()
         return runCatching {
             val resolvedDocId = normalizeDocId(authority, documentId)
             val parentPath = "doc://$authority/$resolvedDocId"
@@ -419,27 +545,30 @@ object SystemDocumentsBridge {
                 maxAttempts = if (isQuickAccess) 8 else 6,
                 waitMs = if (isQuickAccess) 2000L else 1500L,
             ) { c ->
-                val docIdCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val sizeCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)
-                val modCol = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                val docIdCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val modCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                 val summaryCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_SUMMARY)
+                if (docIdCol < 0 || nameCol < 0) return@queryWithLoadingWait emptyList()
 
                 val list = mutableListOf<FileEntry>()
                 while (c.moveToNext()) {
-                    val childDocId = c.getString(docIdCol) ?: continue
-                    val name = safeDisplayName(c.getString(nameCol)) ?: continue
-                    val mime = c.getString(mimeCol) ?: ""
+                    val childDocId = if (c.isNull(docIdCol)) null else c.getString(docIdCol)
+                    if (childDocId.isNullOrBlank()) continue
+                    val rawName = if (c.isNull(nameCol)) null else c.getString(nameCol)
+                    val name = rawName?.let { safeDisplayName(it) } ?: continue
+                    val mime = if (mimeCol >= 0 && !c.isNull(mimeCol)) c.getString(mimeCol).orEmpty() else ""
                     val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
-                    val size = if (isDir || c.isNull(sizeCol)) 0L else c.getLong(sizeCol).coerceAtLeast(0L)
-                    val mod = if (c.isNull(modCol)) 0L else c.getLong(modCol)
+                    val size = if (isDir || sizeCol < 0 || c.isNull(sizeCol)) 0L else c.getLong(sizeCol).coerceAtLeast(0L)
+                    val mod = if (modCol < 0 || c.isNull(modCol)) 0L else c.getLong(modCol)
                     val childPath = "doc://$authority/$childDocId"
                     registerNode(childPath, name, parentPath)
                     val docSummary = if (summaryCol >= 0 && !c.isNull(summaryCol)) c.getString(summaryCol)?.takeIf { it.isNotBlank() } else null
                     val defaultSubtitle = when {
                         authority == GoogleDriveManager.DOCS_AUTHORITY -> "Google Drive"
-                        authority.contains("mtp") || authority.contains("quickaccess") || authority.contains("phone") -> "Connected Phone"
+                        isPhoneAuthority(authority) -> "Connected Phone"
                         GooglebookEcosystem.isLinuxAuthority(authority) -> "Linux files"
                         else -> "Documents"
                     }
@@ -457,8 +586,6 @@ object SystemDocumentsBridge {
                 }
                 list.sortedWith(compareByDescending<FileEntry> { it.isDir }.thenBy { it.name.lowercase() })
             }
-        }.onFailure { e ->
-            Log.d(TAG, "Failed to list children for $authority / $documentId: ${e.message}")
         }.getOrNull()
     }
 }
@@ -470,9 +597,23 @@ class DocFileSystem(private val context: Context) : RemoteFileSystem {
     override fun disconnect(key: String) {}
 
     private fun parse(path: String): Pair<String, String> {
+        if (!path.startsWith("doc://")) throw IOException("Invalid doc path")
         val trimmed = path.removePrefix("doc://")
-        val auth = trimmed.substringBefore('/')
-        val docId = SystemDocumentsBridge.normalizeDocId(auth, trimmed.substringAfter('/'))
+        val slash = trimmed.indexOf('/')
+        if (slash <= 0) throw IOException("Invalid doc path")
+        val auth = trimmed.substring(0, slash)
+        val rawDocId = trimmed.substring(slash + 1)
+        val docId = SystemDocumentsBridge.normalizeDocId(auth, rawDocId)
+        if (auth.isBlank() || docId.isBlank() ||
+            !SystemDocumentsBridge.isTrustedSystemAuthority(context, auth)
+        ) {
+            throw IOException("Invalid doc path")
+        }
+        if (auth == SystemDocumentsBridge.EXTERNAL_STORAGE_AUTHORITY &&
+            SystemDocumentsBridge.isRestrictedExternalStorageDocId(docId)
+        ) {
+            throw IOException("Invalid doc path")
+        }
         return auth to docId
     }
 
@@ -488,11 +629,16 @@ class DocFileSystem(private val context: Context) : RemoteFileSystem {
             val docUri = DocumentsContract.buildDocumentUri(auth, docId)
             context.contentResolver.query(docUri, null, null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
-                    val name = safeDisplayName(c.getString(c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME))) ?: "Item"
-                    val mime = c.getString(c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)) ?: ""
+                    val nameCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val mimeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                    val sizeCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                    val modCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                    val rawName = if (nameCol >= 0 && !c.isNull(nameCol)) c.getString(nameCol) else null
+                    val name = rawName?.let { safeDisplayName(it) } ?: "Item"
+                    val mime = if (mimeCol >= 0 && !c.isNull(mimeCol)) c.getString(mimeCol).orEmpty() else ""
                     val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
-                    val size = if (isDir) 0L else c.getLong(c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_SIZE)).coerceAtLeast(0L)
-                    val mod = c.getLong(c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_LAST_MODIFIED))
+                    val size = if (isDir || sizeCol < 0 || c.isNull(sizeCol)) 0L else c.getLong(sizeCol).coerceAtLeast(0L)
+                    val mod = if (modCol < 0 || c.isNull(modCol)) 0L else c.getLong(modCol)
                     val summaryCol = c.getColumnIndex(DocumentsContract.Document.COLUMN_SUMMARY)
                     val summary = if (summaryCol >= 0 && !c.isNull(summaryCol)) c.getString(summaryCol)?.takeIf { it.isNotBlank() } else null
                     FileEntry("doc://$auth/$docId", name, isDir, size, if (mod > 0) mod else System.currentTimeMillis(), subtitle = summary)
@@ -534,6 +680,7 @@ class DocFileSystem(private val context: Context) : RemoteFileSystem {
     }
 
     override fun mkdir(path: String) {
+        parse(path)
         val (auth, parentDocId, name) = SystemDocumentsBridge.splitParentAndChild(path)
             ?: throw IOException("Invalid parent folder for $path")
         FsPath.nameError(name)?.let { throw IOException(it) }
@@ -631,6 +778,7 @@ class DocFileSystem(private val context: Context) : RemoteFileSystem {
     }
 
     fun createFileWithMime(path: String, explicitMime: String? = null): String {
+        parse(path)
         val (auth, parentDocId, name) = SystemDocumentsBridge.splitParentAndChild(path)
             ?: throw IOException("Invalid parent folder for $path")
         FsPath.nameError(name)?.let { throw IOException(it) }
@@ -648,7 +796,11 @@ class DocFileSystem(private val context: Context) : RemoteFileSystem {
     }
 
     override fun delete(path: String) {
-        val (auth, docId) = parse(path)
+        val norm = FsPath.normalize(path)
+        val (auth, docId) = parse(norm)
+        if (SystemDocumentsBridge.parentOf(norm) == null) {
+            throw IOException("Cannot delete DocumentsProvider root")
+        }
         val docUri = DocumentsContract.buildDocumentUri(auth, docId)
         if (!DocumentsContract.deleteDocument(context.contentResolver, docUri)) {
             throw IOException("Failed to delete $path")
@@ -657,11 +809,16 @@ class DocFileSystem(private val context: Context) : RemoteFileSystem {
 
     override fun rename(path: String, newName: String): String {
         FsPath.nameError(newName)?.let { throw IOException(it) }
-        val (auth, docId) = parse(path)
+        val norm = FsPath.normalize(path)
+        val (auth, docId) = parse(norm)
+        val parentPath = SystemDocumentsBridge.parentOf(norm)
+            ?: throw IOException("Cannot rename DocumentsProvider root")
         val docUri = DocumentsContract.buildDocumentUri(auth, docId)
         val resultUri = DocumentsContract.renameDocument(context.contentResolver, docUri, newName)
             ?: throw IOException("Failed to rename $path")
         val newDocId = DocumentsContract.getDocumentId(resultUri)
-        return "doc://$auth/$newDocId"
+        val renamedPath = "doc://$auth/$newDocId"
+        SystemDocumentsBridge.registerNode(renamedPath, newName, parentPath)
+        return renamedPath
     }
 }

@@ -156,6 +156,18 @@ class TarAndPhoneTest {
             pfs.rename("phone://Documents/Sub", "../escape")
             org.junit.Assert.fail("Expected IOException on traversal rename")
         } catch (_: java.io.IOException) {}
+
+        // Cannot rename over an existing file
+        pfs.createFile("phone://Documents/Sub/a.txt")
+        pfs.createFile("phone://Documents/Sub/b.txt")
+        pfs.openOutput("phone://Documents/Sub/b.txt").use { it.write("keep".toByteArray()) }
+        try {
+            pfs.rename("phone://Documents/Sub/a.txt", "b.txt")
+            org.junit.Assert.fail("Expected IOException when renaming over existing target")
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message!!.contains("already exists"))
+        }
+        assertEquals("keep", pfs.openInput("phone://Documents/Sub/b.txt").bufferedReader().readText())
     }
 
     @Test
