@@ -188,7 +188,38 @@ object GooglebookEcosystem {
     }
 
     private fun defaultReadTextSnippet(entry: FileEntry): String? = runCatching {
-        File(entry.path).inputStream().use { inp ->
+        val norm = FsPath.normalize(entry.path)
+        if (norm.contains('\u0000') || norm.split('/').any { it == "." || it == ".." }) {
+            return null
+        }
+        val stopRoots = buildSet {
+            runCatching { android.os.Environment.getExternalStorageDirectory().path }.getOrNull()?.let { root ->
+                add(FsPath.normalize(root))
+                runCatching { File(root).canonicalPath }.getOrNull()?.let { add(FsPath.normalize(it)) }
+            }
+            System.getProperty("java.io.tmpdir")?.takeIf { it.isNotBlank() }?.let { tmp ->
+                add(FsPath.normalize(tmp))
+                runCatching { File(tmp).canonicalPath }.getOrNull()?.let { add(FsPath.normalize(it)) }
+            }
+            add("/storage")
+            add("/storage/emulated")
+        }
+        if (LocalUriResolver.hasSymlinkAncestor(norm, stopRoots) || !FileInfo.isRegularFileNoFollow(norm)) {
+            return null
+        }
+        val canon = FsPath.normalize(File(norm).canonicalPath)
+        for (p in listOf(norm, canon)) {
+            if (DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { TrashManager.isWithinIgnoreCase(it, p) } ||
+                DirectoryIndex.hasRestrictedAndroidAppSegment(p) ||
+                TrashManager.isTrashSegmentPath(p)
+            ) {
+                return null
+            }
+        }
+        java.nio.file.Files.newInputStream(
+            java.nio.file.Paths.get(norm),
+            java.nio.file.LinkOption.NOFOLLOW_LINKS,
+        ).use { inp ->
             val buf = ByteArray(MAX_SNIPPET_READ_BYTES)
             val n = inp.read(buf).coerceAtLeast(0)
             if (n <= 0) null else String(buf, 0, n, Charsets.UTF_8)

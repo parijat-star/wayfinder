@@ -359,7 +359,7 @@ class ZipFileSystem : FileSystem {
             try {
                 var ze = tin.nextEntry
                 while (ze != null) {
-                    if (ze.name == name) {
+                    if (isSafeTarEntry(ze) && ze.name == name) {
                         val bounded = BoundedInputStream(
                             input = tin,
                             limit = limit,

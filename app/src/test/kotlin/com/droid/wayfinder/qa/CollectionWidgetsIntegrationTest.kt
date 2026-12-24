@@ -60,6 +60,7 @@ import com.droid.wayfinder.ui.theme.WayfinderTheme
 import com.droid.wayfinder.widget.CollectionWidgetConfigureActivity
 import com.droid.wayfinder.widget.CollectionWidgetConfigureScreen
 import com.droid.wayfinder.widget.CollectionWidgetFactory
+import com.droid.wayfinder.widget.CollectionWidgetItemViews
 import com.droid.wayfinder.widget.CollectionWidgetItemsLoader
 import com.droid.wayfinder.widget.CollectionWidgetOpenActivity
 import com.droid.wayfinder.widget.CollectionWidgetProvider
@@ -674,6 +675,46 @@ class CollectionWidgetsIntegrationTest {
         assertFalse(controller.get().isFinishing)
         assertEquals(Activity.RESULT_CANCELED, shadowOf(controller.get()).resultCode)
         controller.destroy()
+    }
+
+    @Test
+    fun remoteGdriveWidgetFillInOmitsPathAndResolvesViaMac() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val gdriveFile = "gdrive://alice@example.com/file_123"
+        val gdriveRoot = "gdrive://alice@example.com"
+        val gdriveMyDrive = "gdrive://alice@example.com/root"
+        val smbRoot = "smb://192.168.1.77"
+        val davsRoot = "davs://files.example.net:8443"
+        val ftpsRoot = "ftps://ftp.local:2121"
+        Settings(app).marks = Marks(starred = setOf(gdriveFile, gdriveRoot, gdriveMyDrive, smbRoot, davsRoot, ftpsRoot)).serialize()
+
+        val loaded = CollectionWidgetItemsLoader.loadItems(app, WidgetCollection.Starred)
+        val rootItem = loaded.single { it.path == gdriveRoot }
+        assertEquals("Google Drive", rootItem.name)
+        assertFalse("Cloud root widget label must not leak email", rootItem.name.contains("@"))
+        assertEquals("Google Drive", loaded.single { it.path == gdriveMyDrive }.name)
+        for (netPath in listOf(smbRoot, davsRoot, ftpsRoot)) {
+            val netItem = loaded.single { it.path == netPath }
+            assertEquals("Network share", netItem.name)
+        }
+
+        val fileItem = loaded.single { it.path == gdriveFile }
+        val fillIn = CollectionWidgetItemViews.buildItemFillInIntent(app, WidgetCollection.Starred, fileItem)
+        assertFalse(
+            "Remote widget fillIn intent must omit EXTRA_WIDGET_ITEM_PATH",
+            fillIn.hasExtra(CollectionWidgets.EXTRA_WIDGET_ITEM_PATH),
+        )
+        assertNotNull(fillIn.getStringExtra(CollectionWidgets.EXTRA_WIDGET_MAC))
+
+        val tapIntent = Intent(app, CollectionWidgetOpenActivity::class.java).apply {
+            action = CollectionWidgets.ACTION_OPEN_WIDGET_ITEM
+            putExtras(fillIn)
+        }
+        assertTrue(CollectionWidgetOpenActivity.handleIncomingIntent(app, tapIntent))
+        val launched = shadowOf(app).nextStartedActivity
+        assertNotNull(launched)
+        assertEquals(MainActivity::class.java.name, launched.component?.className)
+        assertEquals(gdriveFile, launched.getStringExtra(CollectionWidgets.EXTRA_WIDGET_ITEM_PATH))
     }
 
     @Test

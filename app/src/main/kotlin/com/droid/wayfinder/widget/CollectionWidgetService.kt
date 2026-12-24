@@ -16,6 +16,7 @@ import com.droid.wayfinder.IntentGuard
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.CollectionWidgets
 import com.droid.wayfinder.data.FileKind
+import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.WidgetCollection
 import com.droid.wayfinder.data.WidgetFileItem
 import com.droid.wayfinder.data.WidgetViewMode
@@ -89,13 +90,7 @@ internal object CollectionWidgetItemViews {
             )
         }
 
-        val mac = CollectionWidgets.computeItemMac(IntentGuard.token(context), collection.id, item.path)
-        val fillIn = Intent().apply {
-            putExtra(CollectionWidgets.EXTRA_WIDGET_COLLECTION, collection.id)
-            putExtra(CollectionWidgets.EXTRA_WIDGET_ITEM_PATH, item.path)
-            putExtra(CollectionWidgets.EXTRA_WIDGET_ITEM_IS_DIR, item.isDir)
-            putExtra(CollectionWidgets.EXTRA_WIDGET_MAC, mac)
-        }
+        val fillIn = buildItemFillInIntent(context, collection, item)
         rv.setOnClickFillInIntent(R.id.widget_item_root, fillIn)
         val detail = item.subtitle.takeIf { it.isNotBlank() }
             ?: CollectionWidgetItemsLoader.localizedLabel(context, item.kind)
@@ -106,6 +101,22 @@ internal object CollectionWidgetItemViews {
         }
         rv.setContentDescription(R.id.widget_item_root, a11yDescription)
         return rv
+    }
+
+    internal fun buildItemFillInIntent(
+        context: Context,
+        collection: WidgetCollection,
+        item: WidgetFileItem,
+    ): Intent {
+        val mac = CollectionWidgets.computeItemMac(IntentGuard.token(context), collection.id, item.path)
+        return Intent().apply {
+            putExtra(CollectionWidgets.EXTRA_WIDGET_COLLECTION, collection.id)
+            if (!FsPath.isRemote(item.path)) {
+                putExtra(CollectionWidgets.EXTRA_WIDGET_ITEM_PATH, item.path)
+            }
+            putExtra(CollectionWidgets.EXTRA_WIDGET_ITEM_IS_DIR, item.isDir)
+            putExtra(CollectionWidgets.EXTRA_WIDGET_MAC, mac)
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.S)

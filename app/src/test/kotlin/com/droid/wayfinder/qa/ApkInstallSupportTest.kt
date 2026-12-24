@@ -198,7 +198,7 @@ class ApkInstallSupportTest {
     }
 
     @Test
-    fun trashedApkBlocksDirectInstall_butAllowsOpenWithChooser() {
+    fun trashedApkBlocksDirectInstallAndOpenWithChooser() {
         val h = harness()
         val dir = File(h.root, "Download/trashed_pkg").apply { mkdirs() }
         val apk = File(dir, "old_build.apk").apply { writeText("PK\u0003\u0004old") }
@@ -224,12 +224,18 @@ class ApkInstallSupportTest {
             },
         )
 
-        // Explicit "Open with..." chooser remains available for inspecting trashed APKs.
+        // "Open with..." must also refuse to expose trashed items via WayfinderFileProvider.
         h.events.clear()
         h.vm.click(trashedApk.path, ctrl = false, shift = false)
         h.vm.openWith()
-        h.until(what = "trashed APK chooser OpenFile") { h.events.any { it is UiEvent.OpenFile } }
-        assertTrue(h.events.filterIsInstance<UiEvent.OpenFile>().single().chooser)
+        h.settle()
+        assertTrue("Open with... from Trash must not emit OpenFile", h.events.filterIsInstance<UiEvent.OpenFile>().isEmpty())
+        assertTrue(
+            "Expected cannot-be-opened toast for trashed file",
+            h.events.filterIsInstance<UiEvent.Toast>().any {
+                it.message == h.app.getString(R.string.toast_file_cannot_be_opened)
+            },
+        )
     }
 
     @Test

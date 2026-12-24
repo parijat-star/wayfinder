@@ -45,6 +45,68 @@ class ShortcutWidgetsTest {
     }
 
     @Test
+    fun cloudAccountRootPathsDefaultToNeutralProviderLabelsWithoutLeakingEmail() {
+        assertEquals("Google Drive", ShortcutWidgets.defaultLabelForPath("gdrive://alice.secret@gmail.com"))
+        assertEquals("Google Drive", ShortcutWidgets.defaultLabelForPath("gdrive://alice.secret@gmail.com/"))
+        assertEquals("Google Drive", ShortcutWidgets.defaultLabelForPath("gdrive://alice.secret@gmail.com/root"))
+        assertEquals("Google Drive", ShortcutWidgets.defaultLabelForPath("gdrive://alice.secret@gmail.com/root/"))
+        assertEquals("OneDrive", ShortcutWidgets.defaultLabelForPath("onedrive://alice.secret@contoso.com"))
+        assertEquals("OneDrive", ShortcutWidgets.defaultLabelForPath("onedrive://alice.secret@contoso.com/"))
+        assertEquals("Dropbox", ShortcutWidgets.defaultLabelForPath("dropbox://alice.secret@example.com"))
+        assertEquals("Dropbox", ShortcutWidgets.defaultLabelForPath("dropbox://dbx_acct_1"))
+        // Non-root cloud subfolders retain their basename.
+        assertEquals("Specs", ShortcutWidgets.defaultLabelForPath("onedrive://alice.secret@contoso.com/Specs"))
+        assertEquals("Projects", ShortcutWidgets.defaultLabelForPath("dropbox://alice.secret@example.com/Projects"))
+
+        // Blank labels on cloud roots resolve to neutral provider names.
+        val gdriveRoot = ShortcutWidgetConfig("gdrive://alice.secret@gmail.com/root", "", isDir = true)
+        assertEquals("Google Drive", gdriveRoot.resolvedLabel())
+        val onedriveBlank = ShortcutWidgetConfig("onedrive://alice.secret@contoso.com", "", isDir = true)
+        assertEquals("OneDrive", onedriveBlank.resolvedLabel())
+        val dropboxRoot = ShortcutWidgetConfig("dropbox://alice.secret@example.com", "", isDir = true)
+        assertEquals("Dropbox", dropboxRoot.resolvedLabel())
+
+        // Explicitly stored labels on cloud roots are preserved as-is.
+        val customCloud = ShortcutWidgetConfig("onedrive://alice.secret@contoso.com", "Work Drive", isDir = true)
+        assertEquals("Work Drive", customCloud.resolvedLabel())
+        val storedEmail = ShortcutWidgetConfig("dropbox://dbx_acct_1", "alice.secret@example.com", isDir = true)
+        assertEquals("alice.secret@example.com", storedEmail.resolvedLabel())
+
+        // Serialized cloud root configs with blank labels parse with neutral provider labels and no raw email.
+        val parsedGdrive = ShortcutWidgetConfig.parse("D|gdrive://alice.secret@gmail.com/root|")
+        assertEquals("Google Drive", parsedGdrive?.label)
+        val parsedOneDrive = ShortcutWidgetConfig.parse("D|onedrive://alice.secret@contoso.com|")
+        assertEquals("OneDrive", parsedOneDrive?.label)
+        val parsedDropbox = ShortcutWidgetConfig.parse("D|dropbox://alice.secret@example.com|")
+        assertEquals("Dropbox", parsedDropbox?.label)
+        for (lbl in listOf(parsedGdrive?.resolvedLabel(), parsedOneDrive?.resolvedLabel(), parsedDropbox?.resolvedLabel())) {
+            assertFalse("Cloud root widget label leaked email: $lbl", lbl.orEmpty().contains("@"))
+        }
+        // Serialized configs with an explicitly stored label preserve it verbatim.
+        assertEquals(
+            "alice.secret@contoso.com",
+            ShortcutWidgetConfig.parse("D|onedrive://alice.secret@contoso.com|alice.secret@contoso.com")?.label,
+        )
+
+        // Network server roots (SMB, WebDAV, FTP) default to neutral "Network share" without leaking IPs or hostnames.
+        for (netRoot in listOf(
+            "smb://192.168.1.50",
+            "smb://office-nas.local:1445",
+            "dav://intranet.local/ ",
+            "davs://files.example.net:8443",
+            "ftp://10.0.0.5",
+            "ftps://ftp.local:2121",
+        )) {
+            assertEquals("Network share", ShortcutWidgets.defaultLabelForPath(netRoot.trim()))
+        }
+        assertEquals("Public", ShortcutWidgets.defaultLabelForPath("smb://office-nas.local/Public"))
+        assertEquals("Docs", ShortcutWidgets.defaultLabelForPath("davs://files.example.net/Docs"))
+        assertEquals("Network share", ShortcutWidgetConfig("smb://192.168.1.50", "", isDir = true).resolvedLabel())
+        assertEquals("Office NAS", ShortcutWidgetConfig("smb://office-nas.local:1445", "Office NAS", isDir = true).resolvedLabel())
+        assertEquals("Network share", ShortcutWidgetConfig.parse("D|davs://files.example.net:8443|")?.label)
+    }
+
+    @Test
     fun macVerificationIsDomainSeparatedAndTargetResolutionHandlesFilesAndFolders() {
         val secret = "test-secret-key-0123456789abcdef"
         val docPath = "/storage/emulated/0/Documents/spec.pdf"

@@ -263,7 +263,9 @@ class OpenPrsFuzzTest {
                 // Trash traversal & breadcrumb fuzzing
                 val maybeTraversal = "${trashDir.path}/slot_${rng.nextInt(5)}/${if (rng.nextBoolean()) ".." else "sub"}/x.txt"
                 if (maybeTraversal.contains("/../")) {
-                    assertFalse(trash.isInTrash(maybeTraversal))
+                    // `slot_N/../x.txt` lexically resolves inside Trash, while `../outside.txt` resolves outside.
+                    assertTrue(trash.isInTrash(maybeTraversal))
+                    assertFalse(trash.isInTrash("${trashDir.path}/../outside.txt"))
                     assertNull(trash.breadcrumbsOf(maybeTraversal))
                 } else {
                     val crumbs = trash.breadcrumbsOf(maybeTraversal)

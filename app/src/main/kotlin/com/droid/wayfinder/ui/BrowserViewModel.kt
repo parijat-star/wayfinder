@@ -1733,7 +1733,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 val since = now - RECENT_DAYS * 24L * 3600 * 1000
                 val rootPaths = roots().map { it.path }.filter { FsPath.isLocalFile(it) }
                 val trashDir = File(primary, ".Wayfinder-Trash").path
-                val skipFn: (File) -> Boolean = { FsPath.isWithin(trashDir, it.path) }
+                val skipFn: (File) -> Boolean = { trash.isInTrash(it.path) || TrashManager.isWithinIgnoreCase(trashDir, it.path) }
 
                 val prevEntries = _state.value.tabById(id)?.entries.orEmpty()
                 val (mediaEntries, tier2Entries) = if (cached == null) {
@@ -1835,7 +1835,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 val since = now - RECENT_DAYS * 24L * 3600 * 1000
                 val rootPaths = roots().map { it.path }.filter { FsPath.isLocalFile(it) }
                 val trashDir = File(primary, ".Wayfinder-Trash").path
-                val skipFn: (File) -> Boolean = { FsPath.isWithin(trashDir, it.path) }
+                val skipFn: (File) -> Boolean = { trash.isInTrash(it.path) || TrashManager.isWithinIgnoreCase(trashDir, it.path) }
 
                 val merged = withContext(Dispatchers.IO) {
                     val ctx = kotlin.coroutines.coroutineContext
@@ -2007,7 +2007,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val since = now - RECENT_DAYS * 24L * 3600 * 1000
         val rootPaths = roots().map { it.path }.filter { FsPath.isLocalFile(it) }
         val privateDirs = RecentFiles.privateAppDirs(app)
-        val skipFn: (File) -> Boolean = { FsPath.isWithin(trashDir, it.path) }
+        val skipFn: (File) -> Boolean = { trash.isInTrash(it.path) || TrashManager.isWithinIgnoreCase(trashDir, it.path) }
         val media = queryMediaStoreCancellable(rootPaths, since, skipFn)
         val scanned = RecentFiles.scan(
             roots = rootPaths,
@@ -2687,6 +2687,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val sources = selectionPaths().filter { !FsPath.isVirtual(it) }
         if (sources.isEmpty()) { toast(str(if (move) com.droid.wayfinder.R.string.toast_select_items_move else com.droid.wayfinder.R.string.toast_select_items_copy)); return }
         if (FsPath.isReadOnly(dest) || trash.isInTrash(dest) || dest == tab.path) { toast(str(if (move) com.droid.wayfinder.R.string.toast_cannot_move_there else com.droid.wayfinder.R.string.toast_cannot_copy_there)); return }
+        if (FsPath.isLocal(dest) && isLexicalPrivateLocalPath(dest)) { toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here)); return }
         if (move && sources.any { trash.isInTrash(it) }) { toast(str(com.droid.wayfinder.R.string.toast_cannot_move_out_of_trash)); return }
         transferWithPrompt(sources, dest, move && sources.none { FsPath.isZip(it) })
     }
@@ -2992,7 +2993,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             return
         }
         if (FsPath.isLocalFile(path)) {
-            if (isUnsafeToExpose(path)) { toast(str(com.droid.wayfinder.R.string.toast_file_cannot_be_opened)); return }
+            if (isUnsafeToExpose(path) || trash.isInTrash(path)) {
+                toast(str(com.droid.wayfinder.R.string.toast_file_cannot_be_opened))
+                return
+            }
             // APKs always use a read-only WayfinderFileProvider URI rather than MediaStore or
             // persisted ExternalStorageProvider SAF trees so Android's PackageInstaller receives
             // an owned content:// grant with application/vnd.android.package-archive.
@@ -3060,6 +3064,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             title = str(if (zip) com.droid.wayfinder.R.string.op_extracting else if (FsPath.isLocalFile(path)) com.droid.wayfinder.R.string.op_preparing else com.droid.wayfinder.R.string.op_downloading),
             work = { report ->
                 if (zip) {
+                    val archiveOuter = FsPath.zipSplit(path)?.first?.let { FsPath.normalize(it) }
+                    if (archiveOuter == null ||
+                        (FileRepository.localTestOverride == null && !FileInfo.isRegularFileNoFollow(archiveOuter)) ||
+                        isUnsafeLocalLoadTarget(path, allKnownRootPaths())
+                    ) {
+                        throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_file_cannot_be_opened))
+                    }
                     isEncryptedZipEntry = repo.zip.hasEncryptedEntry(path)
                     if (repo.zip.needsPassword(path)) {
                         val split = FsPath.zipSplit(path)
@@ -3069,6 +3080,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                             targetInnerPath = repo.zip.firstLockedInnerPath(path) ?: split?.second?.ifEmpty { null },
                         )
                     }
+                } else if (FsPath.isLocalFile(path) && (isUnsafeToExpose(path) || trash.isInTrash(path))) {
+                    throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_file_cannot_be_opened))
                 }
                 val subdir = when {
                     zip && isEncryptedZipEntry -> "zip-open/enc/$vmSessionId"
@@ -4001,6 +4014,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     /** Listing of an ancestor column (current folder uses the tab's own entries). Errors yield an empty list. */
     suspend fun listForColumn(path: String): List<FileEntry> = withContext(Dispatchers.IO) {
+        if (FsPath.isLocal(path) && isUnsafeLocalLoadTarget(path, allKnownRootPaths())) return@withContext emptyList()
         try { listAny(path) } catch (e: CancellationException) { throw e } catch (_: Exception) { emptyList() }
     }
 
@@ -4092,16 +4106,39 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val now = System.currentTimeMillis()
         searchJob = viewModelScope.launch(Dispatchers.IO) {
             val found = ArrayList<FileEntry>()
-            val queue = ArrayDeque<String>().apply { addAll(starts) }
-            val seen = HashSet<String>().apply { addAll(starts) }
+            val knownRoots = allKnownRootPaths()
+            val safeStarts = starts.filter { startDir ->
+                if (!FsPath.isLocal(startDir)) return@filter true
+                if (isStagedViewArchiveZip(startDir)) return@filter true
+                !isUnsafeLocalLoadTarget(startDir, knownRoots) &&
+                    !DirectoryIndex.hasRestrictedAndroidAppSegment(startDir) &&
+                    !trash.isInTrash(startDir) &&
+                    !isLexicalPrivateLocalPath(startDir)
+            }
+            val queue = ArrayDeque<String>().apply { addAll(safeStarts) }
+            val seen = HashSet<String>().apply { addAll(safeStarts) }
             var dirs = 0
             var lastPush = 0L
             try {
                 while (queue.isNotEmpty() && found.size < 5000 && dirs < 200_000 && isActive) {
                     val dir = queue.removeFirst()
+                    if (FsPath.isLocal(dir) && !isStagedViewArchiveZip(dir) &&
+                        (DirectoryIndex.hasRestrictedAndroidAppSegment(dir) ||
+                            trash.isInTrash(dir) ||
+                            isLexicalPrivateLocalPath(dir))
+                    ) {
+                        continue
+                    }
                     dirs++
                     val list = try { repo.fs(dir).list(dir) } catch (_: Exception) { continue }
                     for (e in list) {
+                        if (FsPath.isLocal(e.path) && !isStagedViewArchiveZip(e.path) &&
+                            (DirectoryIndex.hasRestrictedAndroidAppSegment(e.path) ||
+                                trash.isInTrash(e.path) ||
+                                isLexicalPrivateLocalPath(e.path))
+                        ) {
+                            continue
+                        }
                         // Linked folders are not followed (symlink loops would make the walk endless).
                         if (e.isDir && !e.isLink && (hidden || !e.isHidden) && seen.add(e.path)) queue.add(e.path)
                         if (GooglebookEcosystem.matchesSearchQuery(e, needle) && filter.matches(e, now)) found += e
@@ -4452,6 +4489,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             quickShareDir().absolutePath
         } else tab.path
         if (FsPath.isReadOnly(dest) || trash.isInTrash(dest)) { toast(if (FsPath.isZip(dest)) str(com.droid.wayfinder.R.string.toast_archives_read_only) else str(com.droid.wayfinder.R.string.toast_cannot_paste_here)); return }
+        if (FsPath.isLocal(dest) && isLexicalPrivateLocalPath(dest)) { toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here)); return }
         transferWithPrompt(c.paths, dest, move = c.cut)
     }
 
@@ -4477,6 +4515,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val dest = if (targetDir == FsPath.PHONE_ROOT) {
             quickShareDir().absolutePath
         } else targetDir
+        if (FsPath.isLocal(dest) && isLexicalPrivateLocalPath(dest)) { toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here)); return }
         val real = paths.filter { p -> FsPath.parent(p) != dest && !FsPath.isWithin(p, dest) }
         if (FsPath.isZip(dest)) { toast(str(com.droid.wayfinder.R.string.toast_archives_read_only)); return }
         if (real.isEmpty() || FsPath.isVirtual(dest) || trash.isInTrash(dest)) return
@@ -4486,6 +4525,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     private fun transferWithPrompt(sources: List<String>, dest: String, move: Boolean) {
         viewModelScope.launch {
+            val unsafeDest = withContext(Dispatchers.IO) {
+                FsPath.isLocal(dest) && isUnsafeLocalMutationTarget(dest, allKnownRootPaths())
+            }
+            if (unsafeDest) {
+                toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
+                return@launch
+            }
             val names = withContext(Dispatchers.IO) {
                 try { ops.conflicts(sources.filter { FsPath.parent(it) != dest }, dest) } catch (_: Exception) { emptyList() }
             }
@@ -4503,7 +4549,16 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         launchOp(
             title = if (move) str(com.droid.wayfinder.R.string.op_moving) else str(com.droid.wayfinder.R.string.op_copying),
             work = { report ->
+                val knownRoots = allKnownRootPaths()
+                if (FsPath.isLocal(dest) && isUnsafeLocalMutationTarget(dest, knownRoots)) {
+                    throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
+                }
                 for (src in sources) {
+                    if (FsPath.isLocal(src) &&
+                        (isUnsafeLocalLoadTarget(src, knownRoots) || (move && isUnsafeLocalMutationTarget(src, knownRoots)))
+                    ) {
+                        throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
+                    }
                     if (FsPath.isZip(src) && repo.zip.needsPassword(src)) {
                         val split = FsPath.zipSplit(src)
                         throw ZipPasswordRequiredException(
@@ -4575,7 +4630,18 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
 
     private fun moveToTrash(paths: List<String>) {
-        launchOp(str(com.droid.wayfinder.R.string.op_moving_to_trash), { _ -> trash.moveToTrash(paths) }) { res ->
+        launchOp(str(com.droid.wayfinder.R.string.op_moving_to_trash), { _ ->
+            val knownRoots = allKnownRootPaths()
+            for (p in paths) {
+                if (isUnsafeLocalDeleteOrTrashTarget(p, knownRoots) ||
+                    trash.isInTrash(p) ||
+                    isUnsafeLocalMutationTarget(p, knownRoots)
+                ) {
+                    throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
+                }
+            }
+            trash.moveToTrash(paths)
+        }) { res ->
             record(Undo.TrashOp(res))
             _state.update { s ->
                 s.copy(directoryIndex = paths.fold(s.directoryIndex) { idx, p -> idx.removedWithin(p) })
@@ -4597,7 +4663,17 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         dismissDialog()
         val originals = paths.mapNotNull { trash.originalOf(it) }
         launchOp(str(com.droid.wayfinder.R.string.op_deleting), { report ->
-            paths.forEach { p -> if (trash.isInTrash(p)) trash.deletePermanently(p) else ops.deletePermanently(listOf(p), report) }
+            val knownRoots = allKnownRootPaths()
+            paths.forEach { p ->
+                if (trash.isInTrash(p)) {
+                    trash.deletePermanently(p)
+                } else {
+                    if (isUnsafeLocalDeleteOrTrashTarget(p, knownRoots)) {
+                        throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
+                    }
+                    ops.deletePermanently(listOf(p), report)
+                }
+            }
         }) {
             pruneDeletedPins(paths + originals)
             _state.update { s ->
@@ -4635,11 +4711,26 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     fun rename(path: String, newName: String) {
         dismissDialog()
-        if (trash.isInTrash(path) || FsPath.isReadOnly(path)) return
+        val parent = FsPath.parent(path)
+        if (trash.isInTrash(path) || FsPath.isReadOnly(path) ||
+            isLexicalUnsafeLocalMutationTarget(path) ||
+            (parent != null && isLexicalUnsafeLocalMutationTarget(parent))
+        ) return
         val name = newName.trim()
         if (name.isEmpty() || name == FsPath.name(path)) return
         FsPath.nameError(name)?.let { toast(localizedNameError(app.resources, it)); return }
-        launchOp(str(com.droid.wayfinder.R.string.op_renaming), { _ -> repo.fs(path).rename(path, name) }) { to ->
+        val target = parent?.let { FsPath.child(it, name) }
+        if (target != null && (trash.isInTrash(target) || isLexicalUnsafeLocalMutationTarget(target))) return
+        launchOp(str(com.droid.wayfinder.R.string.op_renaming), { _ ->
+            val knownRoots = allKnownRootPaths()
+            if (isUnsafeLocalMutationTarget(path, knownRoots) ||
+                (parent != null && isUnsafeLocalMutationTarget(parent, knownRoots)) ||
+                (target != null && (trash.isInTrash(target) || isUnsafeLocalMutationTarget(target, knownRoots)))
+            ) {
+                throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
+            }
+            repo.fs(path).rename(path, name)
+        }) { to ->
             record(Undo.Renames(listOf(path to to)))
             remapMarks(listOf(path to to))
             updateTab(tab.id) { it.copy(selection = setOf(to), focused = to, anchor = to) }
@@ -4658,13 +4749,33 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     /** Applies a batch rename plan (old name → new name within [dir]) as one undoable step. */
     fun batchRename(dir: String, plan: List<RenamePlan>) {
         dismissDialog()
-        if (FsPath.isReadOnly(dir) || trash.isInTrash(dir)) return
+        if (FsPath.isReadOnly(dir) || trash.isInTrash(dir) || isLexicalUnsafeLocalMutationTarget(dir)) return
         if (plan.any { it.changed && (it.conflict != null || FsPath.nameError(it.new) != null || !FsPath.isSafeName(it.old)) }) {
             toast(str(com.droid.wayfinder.R.string.toast_invalid_batch_names)); return
         }
         val pairs = plan.filter { it.changed }.map { FsPath.child(dir, it.old) to FsPath.child(dir, it.new) }
         if (pairs.isEmpty()) return
-        launchOp(str(com.droid.wayfinder.R.string.op_renaming), { _ -> applyRenames(pairs) }) { done ->
+        if (pairs.any { (p, dst) ->
+                val parent = FsPath.parent(p)
+                trash.isInTrash(p) || trash.isInTrash(dst) ||
+                    isLexicalUnsafeLocalMutationTarget(p) ||
+                    isLexicalUnsafeLocalMutationTarget(dst) ||
+                    (parent != null && isLexicalUnsafeLocalMutationTarget(parent))
+            }
+        ) return
+        launchOp(str(com.droid.wayfinder.R.string.op_renaming), { _ ->
+            val knownRoots = allKnownRootPaths()
+            if (isUnsafeLocalMutationTarget(dir, knownRoots) || pairs.any { (p, dst) ->
+                    val parent = FsPath.parent(p)
+                    isUnsafeLocalMutationTarget(p, knownRoots) ||
+                        isUnsafeLocalMutationTarget(dst, knownRoots) ||
+                        (parent != null && isUnsafeLocalMutationTarget(parent, knownRoots))
+                }
+            ) {
+                throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
+            }
+            applyRenames(pairs)
+        }) { done ->
             record(Undo.Renames(done))
             val targets = done.map { it.second }.toSet()
             updateTab(tab.id) { it.copy(selection = targets) }
@@ -4704,8 +4815,25 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun duplicate() {
         val paths = selectionPaths().filter { !FsPath.isReadOnly(it) && !trash.isInTrash(it) }
         val t = tab
-        if (paths.isEmpty() || FsPath.isReadOnly(t.path) || trash.isInTrash(t.path)) return
-        launchOp(str(com.droid.wayfinder.R.string.op_duplicating), { report -> ops.duplicate(paths, report) }) { out ->
+        if (paths.isEmpty() || FsPath.isReadOnly(t.path) || trash.isInTrash(t.path) ||
+            isLexicalUnsafeLocalMutationTarget(t.path) ||
+            paths.any { p ->
+                val parent = FsPath.parent(p)
+                isLexicalUnsafeLocalMutationTarget(p) || (parent != null && isLexicalUnsafeLocalMutationTarget(parent))
+            }
+        ) return
+        launchOp(str(com.droid.wayfinder.R.string.op_duplicating), { report ->
+            val knownRoots = allKnownRootPaths()
+            if (isUnsafeLocalMutationTarget(t.path, knownRoots) ||
+                paths.any { p ->
+                    val parent = FsPath.parent(p)
+                    isUnsafeLocalMutationTarget(p, knownRoots) || (parent != null && isUnsafeLocalMutationTarget(parent, knownRoots))
+                }
+            ) {
+                throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
+            }
+            ops.duplicate(paths, report)
+        }) { out ->
             record(Undo.Created(out))
             updateTab(t.id) { it.copy(selection = out.toSet(), focused = out.lastOrNull(), anchor = out.firstOrNull()) }
         }
@@ -4723,9 +4851,19 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         // Typed names must stay inside the current folder ("../x", "a/b", NUL, ...).
         FsPath.nameError(n)?.let { toast(localizedNameError(app.resources, it)); return }
         val dir = tab.path
-        if (FsPath.isReadOnly(dir) || trash.isInTrash(dir)) return
+        val candidateTarget = FsPath.child(dir, n)
+        if (FsPath.isReadOnly(dir) || trash.isInTrash(dir) || trash.isInTrash(candidateTarget) ||
+            isLexicalUnsafeLocalMutationTarget(dir) || isLexicalUnsafeLocalMutationTarget(candidateTarget)
+        ) return
         launchOp(str(com.droid.wayfinder.R.string.op_creating), { _ ->
+            val knownRoots = allKnownRootPaths()
             val target = FsPath.child(dir, n)
+            if (isUnsafeLocalMutationTarget(dir, knownRoots) ||
+                trash.isInTrash(target) ||
+                isUnsafeLocalMutationTarget(target, knownRoots)
+            ) {
+                throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_create_file))
+            }
             if (repo.fs(dir).exists(target)) throw java.io.IOException("\"$n\" already exists")
             if (folder) repo.fs(dir).mkdir(target) else repo.fs(dir).createFile(target)
             scanLocalMediaPaths(listOf(target))
@@ -4759,10 +4897,21 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun compress(sources: List<String>, name: String, options: ZipCompressOptions = ZipCompressOptions()) {
         dismissDialog()
         val dir = tab.path
-        if (FsPath.isReadOnly(dir) || trash.isInTrash(dir) || sources.any { trash.isInTrash(it) }) return
+        if (FsPath.isReadOnly(dir) || trash.isInTrash(dir) || sources.any { trash.isInTrash(it) } ||
+            isLexicalUnsafeLocalMutationTarget(dir) || sources.any { isLexicalUnsafeLocalMutationTarget(it) }
+        ) return
         val wanted = name.trim().removeSuffix(".zip") + ".zip"
         FsPath.nameError(wanted)?.let { toast(localizedNameError(app.resources, it)); return }
+        val candidateZip = FsPath.child(dir, wanted)
+        if (trash.isInTrash(candidateZip) || isLexicalUnsafeLocalMutationTarget(candidateZip)) return
         launchOp(str(com.droid.wayfinder.R.string.op_compressing), { report ->
+            val knownRoots = allKnownRootPaths()
+            if (isUnsafeLocalMutationTarget(dir, knownRoots) ||
+                isUnsafeLocalMutationTarget(candidateZip, knownRoots) ||
+                sources.any { isUnsafeLocalMutationTarget(it, knownRoots) }
+            ) {
+                throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
+            }
             val fileName = ops.uniqueName(dir, wanted)
             ops.compress(sources, FsPath.child(dir, fileName), options, report)
         }) { zip ->
@@ -4771,10 +4920,31 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
     }
 
+    private fun extractOutDir(dir: String, archivePath: String): String {
+        val archiveName = FsPath.name(archivePath)
+        val base = when {
+            archiveName.endsWith(".tar.gz", ignoreCase = true) -> archiveName.dropLast(7)
+            archiveName.endsWith(".tgz", ignoreCase = true) -> archiveName.dropLast(4)
+            archiveName.endsWith(".tar", ignoreCase = true) -> archiveName.dropLast(4)
+            archiveName.endsWith(".zip", ignoreCase = true) -> archiveName.dropLast(4)
+            else -> archiveName.substringBeforeLast('.', archiveName)
+        }
+        return if (base.isNotEmpty() && FsPath.isSafeName(base)) FsPath.child(dir, base) else dir
+    }
+
     fun extractSelection() {
         val z = tab.selectedEntries(hidden).filter { isBrowsableArchive(it) }
-        if (z.isEmpty() || FsPath.isReadOnly(tab.path) || trash.isInTrash(tab.path) || z.any { trash.isInTrash(it.path) }) return
-        extractArchives(z, tab.path, emptyList())
+        val dir = tab.path
+        if (z.isEmpty() || FsPath.isReadOnly(dir) || trash.isInTrash(dir) ||
+            isLexicalUnsafeLocalMutationTarget(dir) ||
+            z.any { item ->
+                val outDir = extractOutDir(dir, item.path)
+                trash.isInTrash(item.path) || trash.isInTrash(outDir) ||
+                    isLexicalUnsafeLocalMutationTarget(item.path) ||
+                    isLexicalUnsafeLocalMutationTarget(outDir)
+            }
+        ) return
+        extractArchives(z, dir, emptyList())
     }
 
     private fun extractArchives(
@@ -4791,13 +4961,32 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             }
             return
         }
+        if (FsPath.isReadOnly(dir) || trash.isInTrash(dir) || isLexicalUnsafeLocalMutationTarget(dir) ||
+            remaining.any { item ->
+                val outDir = extractOutDir(dir, item.path)
+                trash.isInTrash(item.path) || trash.isInTrash(outDir) ||
+                    isLexicalUnsafeLocalMutationTarget(item.path) ||
+                    isLexicalUnsafeLocalMutationTarget(outDir)
+            }
+        ) return
         var idx = 0
         val newlyDone = ArrayList<String>()
         launchOp(
             title = str(com.droid.wayfinder.R.string.op_extracting),
             work = { report ->
+                val knownRoots = allKnownRootPaths()
+                if (isUnsafeLocalMutationTarget(dir, knownRoots)) {
+                    throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
+                }
                 while (idx < remaining.size) {
                     val item = remaining[idx]
+                    val outDir = extractOutDir(dir, item.path)
+                    if (isUnsafeLocalMutationTarget(item.path, knownRoots) ||
+                        trash.isInTrash(outDir) ||
+                        isUnsafeLocalMutationTarget(outDir, knownRoots)
+                    ) {
+                        throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
+                    }
                     val staged = preStagedRemote?.takeIf { it.first == item.path }?.second
                     val remoteStamp = if (FsPath.isLocal(item.path)) null else (item.modified * 31 + item.size)
                     if (staged == null && FsPath.isLocal(item.path) && repo.zip.needsPassword(item.path)) {
@@ -4864,7 +5053,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun share() {
         val files = tab.selectedEntries(hidden).filter { !it.isDir && FsPath.isLocalFile(it.path) }.map { it.path }
         if (files.isEmpty()) { toast(str(com.droid.wayfinder.R.string.toast_select_local_files_share)); return }
-        if (files.any { isUnsafeToExpose(it) }) { toast(str(com.droid.wayfinder.R.string.toast_file_cannot_be_shared)); return }
+        if (files.any { isUnsafeToExpose(it) || trash.isInTrash(it) }) {
+            toast(str(com.droid.wayfinder.R.string.toast_file_cannot_be_shared))
+            return
+        }
         if (!com.droid.wayfinder.data.LocalUriResolver.anyMayResolveExternalLocalUri(app, files)) {
             val (direct, needsStaging) = files.partition { isDirectlyServableByFileProvider(it) }
             if (needsStaging.isEmpty()) {
@@ -4907,6 +5099,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val now = System.currentTimeMillis()
         val dir = File(base, "share-$now").apply { mkdirs() }
         launchOp(str(com.droid.wayfinder.R.string.op_preparing_share), { report ->
+            val knownRoots = allKnownRootPaths()
+            if (needsStaging.any {
+                FsPath.isLocal(it) && (isUnsafeToExpose(it) || trash.isInTrash(it) || isUnsafeLocalAddressTarget(it, knownRoots))
+            }
+            ) {
+                throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_file_cannot_be_shared))
+            }
             ops.transfer(needsStaging, dir.path, move = false, conflict = Conflict.KeepBoth, onProgress = report).map { it.target }
         }) { staged -> emit(UiEvent.Share(direct + staged, preferredUris)) }
     }
@@ -5238,7 +5437,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         onDone: () -> Unit = {},
     ) {
         if (uris.isEmpty()) { onDone(); return }
-        if (!InboundDropResolver.isAcceptableExternalDropTarget(dest)) {
+        if (!InboundDropResolver.isAcceptableExternalDropTarget(dest) ||
+            (FsPath.isLocal(dest) && isLexicalPrivateLocalPath(dest))
+        ) {
             toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
             onDone()
             return
@@ -5256,6 +5457,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                         primaryStorageRoot = primaryRoot,
                     )
                 }
+            } catch (e: CancellationException) {
+                onDone()
+                throw e
             } catch (t: Throwable) {
                 onDone()
                 toast(t.message ?: str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
@@ -5283,7 +5487,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val destDir = if (dest == FsPath.PHONE_ROOT) {
             quickShareDir().absolutePath
         } else dest
-        if (FsPath.isReadOnly(destDir) || trash.isInTrash(destDir)) { toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here)); onDone(); return }
+        if (FsPath.isReadOnly(destDir) || trash.isInTrash(destDir) ||
+            (FsPath.isLocal(destDir) && isLexicalPrivateLocalPath(destDir))
+        ) { toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here)); onDone(); return }
         val primaryRoot = _state.value.primaryRootPath ?: LocalUriResolver.defaultPrimaryRoot()
         launchOp(str(com.droid.wayfinder.R.string.op_importing), { report ->
             try {
@@ -5320,7 +5526,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val destDir = if (dest == FsPath.PHONE_ROOT) {
             quickShareDir().absolutePath
         } else dest
-        if (FsPath.isReadOnly(destDir) || trash.isInTrash(destDir)) { toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here)); onDone(); return }
+        if (FsPath.isReadOnly(destDir) || trash.isInTrash(destDir) ||
+            (FsPath.isLocal(destDir) && isLexicalPrivateLocalPath(destDir))
+        ) { toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here)); onDone(); return }
         launchOp(str(com.droid.wayfinder.R.string.op_importing), { report ->
             try {
                 executeContentImport(items, destDir, report)
@@ -5353,6 +5561,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         destDir: String,
         report: (Progress) -> Unit,
     ): List<String> {
+        if (FsPath.isLocal(destDir) && isUnsafeLocalAddressTarget(destDir, allKnownRootPaths())) {
+            throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
+        }
         val progressTitle = str(com.droid.wayfinder.R.string.op_importing)
         val out = ArrayList<String>()
         items.forEachIndexed { i, item ->
@@ -5764,7 +5975,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             val rest = t.removePrefix("saf://").trim('/')
             val segs = rest.split('/').filter { it.isNotEmpty() }
             if (segs.isEmpty() || segs.size > FsPath.MAX_DEPTH ||
-                segs.any { !FsPath.isSafeName(it) || it.contains('\\') || it == ".Wayfinder-Trash" }
+                segs.any { !FsPath.isSafeName(it) || it.contains('\\') || it.equals(".Wayfinder-Trash", ignoreCase = true) }
             ) {
                 return false
             }
@@ -6104,7 +6315,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (trimmed.startsWith("/") || trimmed.startsWith("~") || trimmed.startsWith("\\")) return true
         val slashNorm = trimmed.replace('\\', '/')
         val rawSegs = slashNorm.split('/').filter { it.isNotEmpty() }
-        if (rawSegs.any { it == "." || it == ".." || it == ".Wayfinder-Trash" }) return true
+        if (rawSegs.any { it == "." || it == ".." || it.equals(".Wayfinder-Trash", ignoreCase = true) }) return true
         if (DirectoryIndex.hasRestrictedAndroidAppSegment("/" + rawSegs.joinToString("/"))) return true
         if (slashNorm.equals("phone", ignoreCase = true) || slashNorm.startsWith("phone/", ignoreCase = true)) return true
         return s.rootLabels.values.any { label ->
@@ -6925,26 +7136,39 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
      * directory, or `<primaryStorage>/Download` when viewing a virtual/read-only root.
      */
     fun importExternalUrisToDownloads(uris: List<Uri>) {
-        if (uris.isEmpty()) return
-        uris.forEach { uri ->
+        val allowedUris = uris.filter { isImportable(it) && !InboundDropResolver.isOwnFileProvider(app, it) }
+        if (allowedUris.isEmpty()) return
+        allowedUris.forEach { uri ->
             PhoneDetector.extractQuickAccessRootId(uri)?.let { settings.lastQuickAccessRootId = it }
         }
         val currentPath = tab.path
+        val stopRoots = allKnownRootPaths().toSet()
+        val fallbackDownloads = File(primary, Environment.DIRECTORY_DOWNLOADS).path
         val destDir = if (
             FsPath.isLocalFile(currentPath) &&
             !FsPath.isReadOnly(currentPath) &&
             !trash.isInTrash(currentPath) &&
+            !isPrivatePath(currentPath) &&
+            !FileInfo.isSymlink(currentPath) &&
+            !LocalUriResolver.hasSymlinkAncestor(currentPath, stopRoots) &&
             File(currentPath).isDirectory
         ) {
             currentPath
         } else {
-            File(primary, Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }.path
+            if (isPrivatePath(fallbackDownloads) ||
+                FileInfo.isSymlink(fallbackDownloads) ||
+                LocalUriResolver.hasSymlinkAncestor(fallbackDownloads, stopRoots)
+            ) {
+                return
+            }
+            File(fallbackDownloads).apply { mkdirs() }.path
         }
+        val maxImportBytes = 4L shl 30
         launchOp(
             title = str(com.droid.wayfinder.R.string.op_importing),
             work = { report ->
                 val created = mutableListOf<String>()
-                for ((idx, uri) in uris.withIndex()) {
+                for ((idx, uri) in allowedUris.withIndex()) {
                     currentCoroutineContext().ensureActive()
                     var displayName: String? = null
                     var declaredSize = 0L
@@ -6970,7 +7194,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     val finalName = ops.uniqueName(destDir, baseName)
                     val targetFile = File(destDir, finalName)
                     val importingTitle = str(com.droid.wayfinder.R.string.op_importing)
-                    report(Progress(importingTitle, 0L, declaredSize, idx, uris.size, finalName))
+                    report(Progress(importingTitle, 0L, declaredSize, idx, allowedUris.size, finalName))
                     try {
                         val inp = app.contentResolver.openInputStream(uri)
                             ?: throw java.io.IOException("Couldn't read \"$finalName\"")
@@ -6982,9 +7206,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                                     currentCoroutineContext().ensureActive()
                                     val n = src.read(buf)
                                     if (n < 0) break
-                                    dst.write(buf, 0, n)
                                     copied += n
-                                    report(Progress(importingTitle, copied, declaredSize, idx, uris.size, finalName))
+                                    if (copied > maxImportBytes) {
+                                        throw java.io.IOException("File is too large to import")
+                                    }
+                                    dst.write(buf, 0, n)
+                                    report(Progress(importingTitle, copied, declaredSize, idx, allowedUris.size, finalName))
                                 }
                             }
                         }
@@ -7234,7 +7461,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     /** True when the active folder (or single selected subfolder) can be granted via ACTION_OPEN_DOCUMENT_TREE. */
     fun canPickFolder(folderPath: String = targetTreeFolder()): Boolean {
         if (FsPath.isVirtual(folderPath) || FsPath.isZip(folderPath) || trash.isInTrash(folderPath)) return false
-        if (FsPath.isLocalFile(folderPath) && (FileInfo.isSymlink(folderPath) || isPrivatePath(folderPath))) return false
+        if (FsPath.isLocalFile(folderPath) && (
+                FileInfo.isSymlink(folderPath) ||
+                    isPrivatePath(folderPath) ||
+                    isUnsafeLocalMutationTarget(folderPath, allKnownRootPaths())
+                )
+        ) return false
         return FsPath.isLocalFile(folderPath) || folderPath.startsWith("doc://") || folderPath.startsWith("saf://")
     }
 
@@ -7263,12 +7495,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val p = picker ?: return
         if (p.mode != com.droid.wayfinder.data.PickerMode.CreateDocument) return
         val dir = tab.path
-        if (FsPath.isReadOnly(dir) || trash.isInTrash(dir)) {
+        if (FsPath.isReadOnly(dir) || trash.isInTrash(dir) || isLexicalUnsafeLocalMutationTarget(dir)) {
             toast(str(com.droid.wayfinder.R.string.toast_cannot_save_here)); return
         }
         if (FsPath.isLocalFile(dir) && (
                 FileInfo.isSymlink(dir) ||
                     isPrivatePath(dir) ||
+                    isUnsafeLocalMutationTarget(dir, allKnownRootPaths()) ||
                     (!isDirectlyServableByFileProvider(dir) &&
                         com.droid.wayfinder.data.LocalUriResolver.findPersistedTreeDocumentUri(
                             ctx = app,
@@ -7289,9 +7522,19 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             ?: mimeOf(name)
             ?: "application/octet-stream"
         val candidatePath = FsPath.child(dir, name)
+        if (trash.isInTrash(candidatePath) || isLexicalUnsafeLocalMutationTarget(candidatePath)) {
+            toast(str(com.droid.wayfinder.R.string.toast_cannot_save_here)); return
+        }
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
+                    val knownRoots = allKnownRootPaths()
+                    if (isUnsafeLocalMutationTarget(dir, knownRoots) ||
+                        trash.isInTrash(candidatePath) ||
+                        isUnsafeLocalMutationTarget(candidatePath, knownRoots)
+                    ) {
+                        throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_save_here))
+                    }
                     val createdPath = if (dir.startsWith("doc://")) {
                         docFs.createFileWithMime(candidatePath, requestedMime)
                     } else {
@@ -7338,8 +7581,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (files.isEmpty()) { toast(str(com.droid.wayfinder.R.string.toast_select_a_file)); return }
         if (!p.allowMultiple && files.size > 1) { toast(str(com.droid.wayfinder.R.string.toast_picker_single_file_only)); return }
         if (files.any { !acceptsForPick(it) }) { toast(str(com.droid.wayfinder.R.string.toast_picker_expects_kind, p.localizedDescription(app.resources) ?: str(com.droid.wayfinder.R.string.picker_different_file_kind))); return }
-        // Never hand out symbolic links or the app's private files (settings, saved servers) to external apps.
-        if (files.any { FsPath.isLocalFile(it.path) && isUnsafeToExpose(it.path) }) { toast(str(com.droid.wayfinder.R.string.toast_file_cannot_be_shared)); return }
+        // Never hand out symbolic links, trashed items, or the app's private files (settings, saved servers) to external apps.
+        if (files.any { FsPath.isLocalFile(it.path) && (isUnsafeToExpose(it.path) || trash.isInTrash(it.path)) }) {
+            toast(str(com.droid.wayfinder.R.string.toast_file_cannot_be_shared))
+            return
+        }
         val cachedPerms = runCatching { app.contentResolver.persistedUriPermissions }.getOrDefault(emptyList())
         fun isServableForPick(path: String): Boolean =
             FsPath.isLocalFile(path) && (
@@ -7360,6 +7606,22 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         launchOp(
             title = str(com.droid.wayfinder.R.string.op_downloading),
             work = { report ->
+                val knownRoots = allKnownRootPaths()
+                for (src in toStage) {
+                    if (FsPath.isZip(src)) {
+                        val archiveOuter = FsPath.zipSplit(src)?.first?.let { FsPath.normalize(it) }
+                        if (archiveOuter == null ||
+                            (FileRepository.localTestOverride == null && !FileInfo.isRegularFileNoFollow(archiveOuter)) ||
+                            isUnsafeLocalAddressTarget(archiveOuter, knownRoots) ||
+                            isUnsafeToExpose(archiveOuter) ||
+                            trash.isInTrash(archiveOuter)
+                        ) {
+                            throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_file_cannot_be_shared))
+                        }
+                    } else if (FsPath.isLocalFile(src) && (isUnsafeToExpose(src) || trash.isInTrash(src))) {
+                        throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_file_cannot_be_shared))
+                    }
+                }
                 if (hasZip) {
                     for (src in toStage) {
                         if (FsPath.isZip(src)) {
@@ -7402,7 +7664,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     /** True when [path] is a safe local path covered by `res/xml/file_paths.xml` so [androidx.core.content.FileProvider] can serve it directly. */
     internal fun isDirectlyServableByFileProvider(path: String): Boolean {
-        if (!FsPath.isLocalFile(path) || isUnsafeToExpose(path)) return false
+        if (!FsPath.isLocalFile(path) ||
+            isUnsafeToExpose(path) ||
+            trash.isInTrash(path) ||
+            TrashManager.isTrashSegmentPath(path)
+        ) {
+            return false
+        }
         val target = runCatching { File(path).canonicalPath }.getOrDefault(FsPath.normalize(path))
         val configuredRoots = listOfNotNull(
             runCatching { Environment.getExternalStorageDirectory().canonicalPath }.getOrNull() ?: primary,
@@ -7463,24 +7731,43 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         return !isUnsafeToExpose(entry.path)
     }
 
-    /** True for symbolic links or files resolving inside the app's private storage, which must never leave the app. */
+    /** True for symbolic links, symlink-ancestor paths, or files resolving inside private/restricted storage, which must never leave the app. */
     internal fun isUnsafeToExpose(path: String): Boolean {
         if (FileInfo.isSymlink(path)) return true
-        return isPrivatePath(path)
+        if (isPrivatePath(path)) return true
+        return FsPath.isLocal(path) && isUnsafeLocalAddressTargetImpl(path, allKnownRootPaths(), checkOverrideFs = false)
     }
 
-    private fun isStagedViewArchiveZip(path: String): Boolean {
+    internal fun isStagedViewArchiveZip(path: String): Boolean {
         val zipParts = FsPath.zipSplit(path) ?: return false
+        val rawArchive = zipParts.first
+        if (rawArchive.split('/').any { it == "." || it == ".." }) return false
         val stagedArchiveDir = FsPath.normalize(File(app.cacheDir, "view-archive").path)
-        val archiveFile = FsPath.normalize(zipParts.first)
-        return archiveFile != stagedArchiveDir && FsPath.isWithin(stagedArchiveDir, archiveFile)
+        val archiveFile = FsPath.normalize(rawArchive)
+        if (archiveFile == stagedArchiveDir || !FsPath.isWithin(stagedArchiveDir, archiveFile)) return false
+        if (FileInfo.isSymlink(stagedArchiveDir) ||
+            LocalUriResolver.hasSymlinkAncestor(archiveFile, setOf(stagedArchiveDir))
+        ) {
+            return false
+        }
+        return try {
+            val canonStaged = FsPath.normalize(File(stagedArchiveDir).canonicalPath)
+            val canonArchive = FsPath.normalize(File(archiveFile).canonicalPath)
+            canonArchive != canonStaged && canonArchive.startsWith("$canonStaged/")
+        } catch (_: java.io.IOException) {
+            false
+        }
     }
 
     /** Pure lexical check (no disk I/O) for app-private or protected system directories. */
     private fun isLexicalPrivateLocalPath(path: String): Boolean {
         val norm = FsPath.normalize(path)
-        return privateLocalDataDirs.any { FsPath.isWithin(it, norm) } ||
-            DirectoryIndex.hasRestrictedAndroidAppSegment(norm)
+        val resolved = TrashManager.resolveLexicalDotSegments(norm)
+        return privateLocalDataDirs.any {
+            TrashManager.isWithinIgnoreCase(it, norm) || TrashManager.isWithinIgnoreCase(it, resolved)
+        } ||
+            DirectoryIndex.hasRestrictedAndroidAppSegment(norm) ||
+            DirectoryIndex.hasRestrictedAndroidAppSegment(resolved)
     }
 
     /** True for files in the app's internal/device-protected storage (resolving links) or system private roots. */
@@ -7495,11 +7782,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
 
     private fun isUnsafeLocalLoadTarget(path: String, stopRoots: Collection<String>): Boolean {
-        if (isStagedViewArchiveZip(path)) {
-            val stagedArchiveDir = FsPath.normalize(File(app.cacheDir, "view-archive").path)
-            val archiveFile = FsPath.normalize(FsPath.zipSplit(path)!!.first)
-            return FileInfo.isSymlink(stagedArchiveDir) || FileInfo.isSymlink(archiveFile)
-        }
+        if (isStagedViewArchiveZip(path)) return false
         return isUnsafeLocalAddressTarget(path, stopRoots)
     }
 
@@ -7508,26 +7791,60 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
      * system paths (both lexical and canonical) and any path whose leaf or intermediate segment inside storage
      * roots is a symbolic link.
      */
-    private fun isUnsafeLocalAddressTarget(path: String, stopRoots: Collection<String>): Boolean {
+    private fun isUnsafeLocalAddressTarget(path: String, stopRoots: Collection<String>): Boolean =
+        isUnsafeLocalAddressTargetImpl(path, stopRoots, checkOverrideFs = true)
+
+    private fun isUnsafeLocalAddressTargetImpl(
+        path: String,
+        stopRoots: Collection<String>,
+        checkOverrideFs: Boolean,
+    ): Boolean {
         val localPart = FsPath.normalize(FsPath.zipSplit(path)?.first ?: path)
         if (!FsPath.isLocal(localPart)) return false
         if (isPrivatePath(localPart)) return true
-        val overrideFs = FileRepository.localTestOverride
+        val overrideFs = if (checkOverrideFs) FileRepository.localTestOverride else null
         val stopSet = buildSet {
             stopRoots.forEach { add(FsPath.normalize(it)) }
             System.getProperty("java.io.tmpdir")?.takeIf { it.isNotBlank() }?.let { add(FsPath.normalize(it)) }
         }
         var cur: File? = File(localPart)
         var steps = 0
-        while (cur != null && steps++ <= FsPath.MAX_DEPTH) {
+        while (cur != null) {
+            if (++steps > FsPath.MAX_DEPTH + 1) return true
             val curNorm = FsPath.normalize(cur.path)
             if (FileInfo.isSymlink(curNorm)) return true
             if (overrideFs != null && runCatching { overrideFs.stat(curNorm)?.isLink == true }.getOrDefault(false)) {
                 return true
             }
-            if (curNorm in stopSet) break
+            if (curNorm in stopSet || curNorm == "/") return false
             cur = cur.parentFile
         }
+        return false
+    }
+
+    private fun isLexicalUnsafeLocalMutationTarget(path: String): Boolean {
+        val localPart = FsPath.zipSplit(path)?.first ?: path
+        return FsPath.isLocal(localPart) && isLexicalPrivateLocalPath(localPart)
+    }
+
+    private fun isUnsafeLocalMutationTarget(path: String, knownRoots: Collection<String>): Boolean {
+        val localPart = FsPath.zipSplit(path)?.first ?: path
+        if (!FsPath.isLocal(localPart)) return false
+        if (isUnsafeLocalAddressTarget(localPart, knownRoots)) return true
+        val canonical = runCatching { File(localPart).canonicalPath }.getOrNull()
+        return canonical != null && trash.isInTrash(canonical)
+    }
+
+    private fun isUnsafeLocalDeleteOrTrashTarget(path: String, knownRoots: Collection<String>): Boolean {
+        if (!FsPath.isLocal(path)) return false
+        if (path.contains('\u0000') || path.split('/').any { it == "." || it == ".." }) return true
+        val norm = FsPath.normalize(path)
+        if (norm == "/" || isLexicalPrivateLocalPath(norm) || DirectoryIndex.hasRestrictedAndroidAppSegment(norm)) {
+            return true
+        }
+        val parent = FsPath.parent(norm)
+        if (parent != null && isUnsafeLocalAddressTarget(parent, knownRoots)) return true
+        if (!FileInfo.isSymlink(norm) && isPrivatePath(norm)) return true
         return false
     }
 }

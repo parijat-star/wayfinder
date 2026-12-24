@@ -1477,12 +1477,51 @@ internal fun buildSystemPhoneFilesWindowIntent(ctx: Context): Intent? {
     return intent
 }
 
-/** Resolves [path] to a canonical file and rejects symbolic links so FileProvider cannot be bypassed via links. */
-private fun safeFileProviderTarget(path: String): File {
-    if (com.droid.wayfinder.data.FileInfo.isSymlink(path)) {
+private val ALLOWED_STAGED_FILE_PROVIDER_SUBDIRS = setOf("zip-open", "remote-open", "picker")
+
+/**
+ * Resolves [path] to a canonical file and rejects symbolic links (leaf or ancestor), traversal
+ * segments, `/Android/{data,obb}`, and private app storage outside Wayfinder's read-only staged
+ * cache subdirectories (`zip-open/`, `remote-open/`, `picker/`).
+ */
+private fun safeFileProviderTarget(ctx: Context, path: String): File {
+    val norm = FsPath.normalize(path)
+    if (norm.contains('\u0000') || path.split('/').any { it == "." || it == ".." }) {
+        throw IllegalArgumentException("Invalid path cannot be shared with external apps")
+    }
+    val stopRoots = buildSet {
+        runCatching { android.os.Environment.getExternalStorageDirectory().path }.getOrNull()?.let { add(FsPath.normalize(it)) }
+        add(FsPath.normalize(ctx.cacheDir.path))
+        System.getProperty("java.io.tmpdir")?.takeIf { it.isNotBlank() }?.let { add(FsPath.normalize(it)) }
+    }
+    if (com.droid.wayfinder.data.FileInfo.isSymlink(norm) ||
+        com.droid.wayfinder.data.LocalUriResolver.hasSymlinkAncestor(norm, stopRoots)
+    ) {
         throw IllegalArgumentException("Symbolic links cannot be shared with external apps")
     }
-    return File(path).canonicalFile
+    val canonical = File(norm).canonicalFile
+    val canonPath = FsPath.normalize(canonical.path)
+    if (com.droid.wayfinder.data.DirectoryIndex.hasRestrictedAndroidAppSegment(norm) ||
+        com.droid.wayfinder.data.DirectoryIndex.hasRestrictedAndroidAppSegment(canonPath)
+    ) {
+        throw IllegalArgumentException("Restricted app directories cannot be shared with external apps")
+    }
+    if (com.droid.wayfinder.data.TrashManager.isTrashSegmentPath(norm) ||
+        com.droid.wayfinder.data.TrashManager.isTrashSegmentPath(canonPath)
+    ) {
+        throw IllegalArgumentException("Trashed files cannot be shared with external apps")
+    }
+    if (MainActivity.isPrivateAppPath(ctx, norm) || MainActivity.isPrivateAppPath(ctx, canonPath)) {
+        val allowedStaged = ALLOWED_STAGED_FILE_PROVIDER_SUBDIRS.any { subdir ->
+            val subFile = File(ctx.cacheDir, subdir)
+            val canonSub = FsPath.normalize(runCatching { subFile.canonicalPath }.getOrDefault(subFile.path))
+            canonPath != canonSub && FsPath.isWithin(canonSub, canonPath)
+        }
+        if (!allowedStaged) {
+            throw IllegalArgumentException("Private app files cannot be shared with external apps")
+        }
+    }
+    return canonical
 }
 
 internal fun buildSystemDocumentTreePickerIntent(ctx: Context, initialUri: android.net.Uri?): Intent? {
@@ -1589,7 +1628,9 @@ internal fun resolveReturnUri(
     preferredUri: android.net.Uri? = null,
     requireWrite: Boolean = false,
 ): Pair<android.net.Uri, Boolean> {
-    if (!path.startsWith("doc://") && !path.startsWith("saf://") && com.droid.wayfinder.data.FileInfo.isSymlink(path)) {
+    if (FsPath.isLocalFile(path)) {
+        safeFileProviderTarget(ctx, path)
+    } else if (!path.startsWith("doc://") && !path.startsWith("saf://") && com.droid.wayfinder.data.FileInfo.isSymlink(path)) {
         throw IllegalArgumentException("Symbolic links cannot be shared with external apps")
     }
     fun hasRequiredGrant(uri: android.net.Uri): Boolean =
@@ -1612,7 +1653,7 @@ internal fun resolveReturnUri(
     if (docUri != null && hasRequiredGrant(docUri)) {
         return docUri to true
     }
-    return FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", safeFileProviderTarget(path)) to false
+    return FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", safeFileProviderTarget(ctx, path)) to false
 }
 
 private fun finishPickerSafely(ctx: Context, activity: Activity, errorPrefix: String) {
@@ -1674,7 +1715,7 @@ internal fun returnPickedTree(ctx: Context, path: String, preferredUri: android.
         val treeUri = if (candidateDocUri != null && hasDocGrant) {
             candidateDocUri
         } else {
-            FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", safeFileProviderTarget(path))
+            FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", safeFileProviderTarget(ctx, path))
         }
         val writable = if (hasDocGrant) {
             hasSelfWriteUriGrant(ctx, treeUri)
@@ -1740,7 +1781,7 @@ internal fun buildOpenWithSystemIntent(
 ): Intent? {
     val localTarget: File? = if (FsPath.isLocalFile(path)) {
         try {
-            safeFileProviderTarget(path)
+            safeFileProviderTarget(ctx, path)
         } catch (_: Exception) {
             return null
         }
@@ -1953,7 +1994,7 @@ internal fun buildShareFilesIntent(
     val uris = ArrayList<android.net.Uri>(paths.size)
     for (p in paths) {
         val target = try {
-            safeFileProviderTarget(p)
+            safeFileProviderTarget(ctx, p)
         } catch (_: Exception) {
             return null
         }
