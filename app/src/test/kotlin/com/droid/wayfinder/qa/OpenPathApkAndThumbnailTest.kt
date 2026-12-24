@@ -29,6 +29,7 @@ import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -242,7 +243,7 @@ class OpenPathApkAndThumbnailTest {
         val stagedDir = File(h.app.cacheDir, "view-archive")
         stagedDir.deleteRecursively()
 
-        // 1. Opaque URI with MIME application/x-gtar-compressed + DISPLAY_NAME = "release.tgz" stages as release.tgz!
+        // 1. Opaque URI with MIME application/x-gtar-compressed + DISPLAY_NAME = "release.tgz" stages into a unique subdir as release.tgz!
         provider.put("1", "release.tgz", tgzBytes)
         val stagedNamedTgz = MainActivity.resolveViewTargetPath(
             h.app,
@@ -250,8 +251,21 @@ class OpenPathApkAndThumbnailTest {
             "application/x-gtar-compressed",
             h.root.path,
         )
-        assertEquals(FsPath.zipRoot(File(stagedDir, "release.tgz").path), stagedNamedTgz)
-        assertEquals(listOf("README.txt"), ZipFileSystem().list(stagedNamedTgz!!).map { it.name })
+        assertNotNull(stagedNamedTgz)
+        assertTrue(stagedNamedTgz!!.startsWith("${stagedDir.path}/"))
+        assertTrue(stagedNamedTgz.endsWith("/release.tgz!"))
+        assertEquals(stagedDir.path, File(FsPath.zipSplit(stagedNamedTgz)!!.first).parentFile?.parent)
+        assertEquals(listOf("README.txt"), ZipFileSystem().list(stagedNamedTgz).map { it.name })
+
+        // Staging the same display name twice uses distinct per-request subdirectories instead of overwriting.
+        val stagedNamedTgz2 = MainActivity.resolveViewTargetPath(
+            h.app,
+            Uri.parse("content://$auth/blob/1"),
+            "application/x-gtar-compressed",
+            h.root.path,
+        )
+        assertNotNull(stagedNamedTgz2)
+        assertNotEquals(stagedNamedTgz, stagedNamedTgz2)
 
         // 2. Opaque URI with MIME application/x-gtar-compressed and no DISPLAY_NAME falls back to archive.tgz!
         provider.put("2", null, tgzBytes)
@@ -261,8 +275,10 @@ class OpenPathApkAndThumbnailTest {
             "application/x-gtar-compressed",
             h.root.path,
         )
-        assertEquals(FsPath.zipRoot(File(stagedDir, "archive.tgz").path), stagedAnonTgz)
-        assertEquals(listOf("README.txt"), ZipFileSystem().list(stagedAnonTgz!!).map { it.name })
+        assertNotNull(stagedAnonTgz)
+        assertTrue(stagedAnonTgz!!.startsWith("${stagedDir.path}/"))
+        assertTrue(stagedAnonTgz.endsWith("/archive.tgz!"))
+        assertEquals(listOf("README.txt"), ZipFileSystem().list(stagedAnonTgz).map { it.name })
 
         // 3. Opaque URI with MIME application/gzip + DISPLAY_NAME = "source.tar.gz" stages as source.tar.gz!
         provider.put("3", "source.tar.gz", tgzBytes)
@@ -272,7 +288,9 @@ class OpenPathApkAndThumbnailTest {
             "application/gzip",
             h.root.path,
         )
-        assertEquals(FsPath.zipRoot(File(stagedDir, "source.tar.gz").path), stagedTarGz)
+        assertNotNull(stagedTarGz)
+        assertTrue(stagedTarGz!!.startsWith("${stagedDir.path}/"))
+        assertTrue(stagedTarGz.endsWith("/source.tar.gz!"))
 
         // 4. Plain non-tar .gz files (e.g. server.log.gz) must return null rather than fabricating archive.tar.gz
         provider.put("4", "server.log.gz", plainGzBytes)
@@ -284,7 +302,7 @@ class OpenPathApkAndThumbnailTest {
                 h.root.path,
             ),
         )
-        assertFalse(File(stagedDir, "archive.tar.gz").exists())
+        assertTrue(stagedDir.walkTopDown().none { it.isFile && it.name == "archive.tar.gz" })
 
         provider.put("5", "ACCESS.LOG.GZ", plainGzBytes)
         assertNull(
@@ -296,15 +314,12 @@ class OpenPathApkAndThumbnailTest {
             ),
         )
 
-        // 5. Cold launch on opaque plain .gz shows a clear toast and finishes without opening a stray window
+        // 5. Cold launch on opaque plain .gz shows a clear toast and finishes asynchronously off the main thread
         ShadowToast.reset()
         val coldPlainGzIntent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(Uri.parse("content://$auth/blob/4"), "application/gzip")
         Robolectric.buildActivity(MainActivity::class.java, coldPlainGzIntent).create().use { controller ->
-            assertTrue(
-                "MainActivity should finish immediately when launched solely for an unsupported plain .gz stream",
-                controller.get().isFinishing,
-            )
+            h.until(what = "plain .gz cold launch finishes") { controller.get().isFinishing }
             assertEquals(
                 h.app.getString(R.string.toast_plain_gzip_unsupported),
                 ShadowToast.getTextOfLatestToast(),

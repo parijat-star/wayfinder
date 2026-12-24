@@ -4,6 +4,7 @@
 package com.droid.wayfinder.widget
 
 import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Intent
 import android.os.Bundle
 import android.view.WindowInsetsController
@@ -134,7 +135,11 @@ class CollectionWidgetConfigureActivity : ComponentActivity() {
             intent?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
                 ?: AppWidgetManager.INVALID_APPWIDGET_ID
         }.getOrDefault(AppWidgetManager.INVALID_APPWIDGET_ID)
-        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+        val expectedProvider = ComponentName(this, CollectionWidgetProvider::class.java)
+        val actualProvider = runCatching {
+            AppWidgetManager.getInstance(this)?.getAppWidgetInfo(appWidgetId)?.provider
+        }.getOrNull()
+        if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID || actualProvider != expectedProvider) {
             finish()
             return
         }

@@ -24,17 +24,64 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.DEFAULT_ARGS_KEY
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.SAVED_STATE_REGISTRY_OWNER_KEY
+import androidx.lifecycle.VIEW_MODEL_STORE_OWNER_KEY
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewmodel.CreationExtras
+import androidx.lifecycle.viewmodel.MutableCreationExtras
 import com.droid.wayfinder.ui.AppRoot
 import com.droid.wayfinder.data.ThemeMode
 import com.droid.wayfinder.ui.BrowserViewModel
 import com.droid.wayfinder.ui.SharedUi
 import com.droid.wayfinder.ui.activeLocale
 import com.droid.wayfinder.ui.theme.WayfinderTheme
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
     private var vmOrNull: BrowserViewModel? = null
+    private var intentExtrasPrepared = false
+    private var pendingExternalViewIntent: Intent? = null
+    private var pendingExternalTargetPath: String? = null
+    private var externalViewJob: Job? = null
+
+    // Forward only the explicit set of extras read by BrowserViewModel after
+    // prepareIntentExtras() runs IntentGuard.sanitize(), and return null until then so
+    // unsanitized intent extras cannot populate SavedStateHandle.
+    internal val sanitizedViewModelArgs: Bundle?
+        get() {
+            if (!intentExtrasPrepared) return null
+            val src = runCatching { intent?.extras }.getOrNull() ?: return null
+            return runCatching {
+                Bundle().apply {
+                    for (key in VM_BOOLEAN_EXTRAS) {
+                        if (src.containsKey(key)) putBoolean(key, src.getBoolean(key, false))
+                    }
+                    for (key in VM_STRING_EXTRAS) {
+                        src.getString(key)?.let { putString(key, it) }
+                    }
+                    src.getStringArray(BrowserViewModel.EXTRA_PICKER_MIME)?.let {
+                        putStringArray(BrowserViewModel.EXTRA_PICKER_MIME, it)
+                    }
+                }.takeUnless { it.isEmpty }
+            }.getOrNull()
+        }
+
+    override val defaultViewModelCreationExtras: CreationExtras
+        get() = MutableCreationExtras().apply {
+            application?.let { set(ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY, it) }
+            set(SAVED_STATE_REGISTRY_OWNER_KEY, this@MainActivity)
+            set(VIEW_MODEL_STORE_OWNER_KEY, this@MainActivity)
+            sanitizedViewModelArgs?.let { set(DEFAULT_ARGS_KEY, it) }
+        }
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         com.droid.wayfinder.ui.PointerSource.update(ev)
@@ -51,10 +98,17 @@ class MainActivity : ComponentActivity() {
             return
         }
         PrivilegedDocumentsAlias.sync(this)
-        persistIncomingTreeGrant(intent)
         if (!prepareIntentExtras(isInitialLaunch = savedInstanceState == null)) {
             finish()
             return
+        }
+        if (pendingExternalViewIntent != null) {
+            intent?.putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
+        }
+        intentExtrasPrepared = true
+        pendingExternalViewIntent?.let { deferred ->
+            pendingExternalViewIntent = null
+            launchAsyncExternalView(deferred, finishIfUnsupportedPlainGzip = true)
         }
         if (maybeRelaunchMaximizedForOnboarding(savedInstanceState)) {
             return
@@ -163,6 +217,12 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     androidx.compose.runtime.LaunchedEffect(vm) {
+                        pendingExternalTargetPath?.let { target ->
+                            pendingExternalTargetPath = null
+                            if (vm.state.value.picker == null) {
+                                vm.openExternalPath(target)
+                            }
+                        }
                         if (intent?.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT ||
                             intent?.action == com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_COLLECTION ||
                             intent?.action == com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_ITEM ||
@@ -205,6 +265,7 @@ class MainActivity : ComponentActivity() {
      * (GET_CONTENT / OPEN_DOCUMENT / PICK), VIEW_DOWNLOADS, and ACTION_VIEW are translated into those extras here.
      */
     private fun prepareIntentExtras(isInitialLaunch: Boolean = true): Boolean {
+        pendingExternalViewIntent = null
         // Exported activity: other apps may send anything. Internal extras need our token (see IntentGuard).
         val i = IntentGuard.sanitize(this, intent ?: return true).also { if (it !== intent) intent = it }
         try {
@@ -231,17 +292,37 @@ class MainActivity : ComponentActivity() {
                     i.putExtra(BrowserViewModel.EXTRA_PICKER_TITLE, title)
                     i.putExtra(BrowserViewModel.EXTRA_PICKER_MIME, mimes.toTypedArray())
                 }
-                "android.provider.action.BROWSE", "android.provider.action.MANAGE_DOCUMENT",
+                "android.provider.action.BROWSE", "android.provider.action.MANAGE_DOCUMENT" -> {
+                    if (PrivilegedDocumentsAlias.hasManageDocuments(this)) {
+                        if (requiresAsyncExternalResolution(i)) {
+                            if (isInitialLaunch) {
+                                pendingExternalViewIntent = Intent(i)
+                            }
+                        } else {
+                            val targetPath = externalTargetPath(i)
+                            if (targetPath != null) {
+                                i.putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
+                                i.putExtra(BrowserViewModel.EXTRA_PATH, targetPath)
+                            }
+                        }
+                    }
+                }
                 Intent.ACTION_VIEW, android.app.DownloadManager.ACTION_VIEW_DOWNLOADS -> {
-                    // Opened like an extra window so the main window's saved tabs stay untouched.
-                    // File targets (e.g. an .apk) open their enclosing folder with the file selected (see BrowserViewModel).
-                    val targetPath = externalTargetPath(i)
-                    if (targetPath != null) {
-                        i.putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
-                        i.putExtra(BrowserViewModel.EXTRA_PATH, targetPath)
-                    } else if (isInitialLaunch && isUnsupportedPlainGzipViewIntent(this, i)) {
-                        showUnsupportedPlainGzipToast(this)
-                        return false
+                    if (requiresAsyncExternalResolution(i)) {
+                        if (isInitialLaunch) {
+                            pendingExternalViewIntent = Intent(i)
+                        }
+                    } else {
+                        // Opened like an extra window so the main window's saved tabs stay untouched.
+                        // File targets (e.g. an .apk) open their enclosing folder with the file selected (see BrowserViewModel).
+                        val targetPath = externalTargetPath(i)
+                        if (targetPath != null) {
+                            i.putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
+                            i.putExtra(BrowserViewModel.EXTRA_PATH, targetPath)
+                        } else if (isInitialLaunch && isUnsupportedPlainGzipViewIntent(this, i)) {
+                            showUnsupportedPlainGzipToast(this)
+                            return false
+                        }
                     }
                 }
                 com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT -> {
@@ -453,6 +534,56 @@ class MainActivity : ComponentActivity() {
     /** Location requested by an external "show/open this" intent, or null if [i] isn't one. */
     private fun externalTargetPath(i: Intent): String? = externalTargetPath(this, i)
 
+    private fun requiresAsyncExternalResolution(i: Intent): Boolean {
+        val action = i.action
+        if (action == "android.provider.action.BROWSE" || action == "android.provider.action.MANAGE_DOCUMENT") {
+            if (!PrivilegedDocumentsAlias.hasManageDocuments(this)) return false
+        } else if (action != Intent.ACTION_VIEW) {
+            return false
+        }
+        return runCatching { i.data?.scheme.equals("content", ignoreCase = true) }.getOrDefault(false)
+    }
+
+    private fun launchAsyncExternalView(
+        incoming: Intent,
+        finishIfUnsupportedPlainGzip: Boolean,
+    ) {
+        externalViewJob?.cancel()
+        pendingExternalTargetPath = null
+        val snapshot = Intent(incoming)
+        externalViewJob = lifecycleScope.launch {
+            val target = withTimeoutOrNull(EXTERNAL_VIEW_TIMEOUT_MS) {
+                runInterruptible(Dispatchers.IO) {
+                    runCatching { externalTargetPath(this@MainActivity, snapshot) }.getOrNull()
+                }
+            }
+            if (target != null) {
+                val vm = vmOrNull
+                if (vm != null) {
+                    if (vm.state.value.picker == null) {
+                        vm.openExternalPath(target)
+                    }
+                } else {
+                    pendingExternalTargetPath = target
+                }
+                return@launch
+            }
+            val unsupportedGz = withTimeoutOrNull(EXTERNAL_VIEW_TIMEOUT_MS) {
+                runInterruptible(Dispatchers.IO) {
+                    runCatching { isUnsupportedPlainGzipViewIntent(this@MainActivity, snapshot) }.getOrDefault(false)
+                }
+            } == true
+            if (unsupportedGz) {
+                showUnsupportedPlainGzipToast(this@MainActivity)
+                if (finishIfUnsupportedPlainGzip) {
+                    finish()
+                }
+            } else if (!finishIfUnsupportedPlainGzip) {
+                vmOrNull?.refreshAll()
+            }
+        }
+    }
+
     internal data class DesktopWindowSnapshot(
         val isInMultiWindowMode: Boolean,
         val supportsDesktopFreeform: Boolean,
@@ -468,6 +599,11 @@ class MainActivity : ComponentActivity() {
         internal var hasAccessOverride: (() -> Boolean)? = null
         internal var onboardingAutoStartOverride: Boolean? = null
         internal var firstRunDesktopSnapshotOverride: (() -> DesktopWindowSnapshot)? = null
+
+        internal const val MAX_VIEW_ARCHIVE_TOTAL_BYTES = 512L * 1024 * 1024
+        private const val EXTERNAL_VIEW_TIMEOUT_MS = 30_000L
+        private val viewArchiveLock = Any()
+        private val activeStagingDirs = HashSet<String>()
 
         private val ARCHIVE_MIMES = setOf(
             "application/zip",
@@ -511,8 +647,34 @@ class MainActivity : ComponentActivity() {
             if (uri == null) return null
             val rawTarget = when (uri.scheme?.lowercase()) {
                 "file" -> uri.path?.takeIf { it.isNotBlank() && !it.contains('\u0000') }
-                "content" -> com.droid.wayfinder.data.SystemDocumentsBridge.toWayfinderPath(uri, primaryStorageRoot)
-                    ?: localPathForContentUri(context, uri, primaryStorageRoot)
+                "content" -> {
+                    val auth = uri.authority
+                    if (auth.isNullOrBlank() || auth.contains('@') || auth.contains('\u0000') ||
+                        isOwnFileProvider(context, uri)
+                    ) {
+                        return null
+                    }
+                    val bridged = com.droid.wayfinder.data.SystemDocumentsBridge.toWayfinderPath(uri, primaryStorageRoot)
+                    val trustedBridged = when {
+                        bridged != null && com.droid.wayfinder.data.FsPath.isDoc(bridged) ->
+                            bridged.takeIf { isTrustedDocPath(context, it) }
+                        bridged != null -> bridged
+                        else -> extractDocumentId(uri)?.let { docId ->
+                            com.droid.wayfinder.data.SystemDocumentsBridge.localPathForRelativeDocId(docId, primaryStorageRoot)
+                                ?: "doc://$auth/$docId".takeIf {
+                                    auth != com.droid.wayfinder.data.SystemDocumentsBridge.EXTERNAL_STORAGE_AUTHORITY &&
+                                        !docId.startsWith("raw:/") &&
+                                        !docId.contains('\u0000') &&
+                                        isTrustedDocPath(context, it)
+                                }
+                        }
+                    }
+                    trustedBridged
+                        ?: extractDocumentId(uri)?.let { docId ->
+                            com.droid.wayfinder.data.SystemDocumentsBridge.localPathForRelativeDocId(docId, primaryStorageRoot)
+                        }
+                        ?: localPathForContentUri(context, uri, primaryStorageRoot)
+                }
                 else -> null
             }
             // Providers that mirror shared storage with relative-path document IDs (e.g. Antigravity's
@@ -522,7 +684,7 @@ class MainActivity : ComponentActivity() {
                 val docId = doc.removePrefix("doc://").substringAfter('/', "")
                 com.droid.wayfinder.data.SystemDocumentsBridge.localPathForRelativeDocId(docId, primaryStorageRoot)
             } ?: rawTarget
-            return resolveTarget(context, mappedTarget, uri, mimeType)?.takeIf { !it.contains('\u0000') }
+            return resolveTarget(context, mappedTarget, uri, mimeType, primaryStorageRoot)?.takeIf { !it.contains('\u0000') }
         }
 
         /**
@@ -530,12 +692,34 @@ class MainActivity : ComponentActivity() {
          * Returns true when [vm] was navigated.
          */
         internal fun externalTargetPath(context: android.content.Context, i: Intent): String? = when (i.action) {
-            "android.provider.action.BROWSE", "android.provider.action.MANAGE_DOCUMENT", Intent.ACTION_VIEW ->
+            "android.provider.action.BROWSE", "android.provider.action.MANAGE_DOCUMENT" ->
+                if (PrivilegedDocumentsAlias.hasManageDocuments(context)) {
+                    resolveViewTargetPath(context, i.data, i.type)
+                } else {
+                    null
+                }
+            Intent.ACTION_VIEW ->
                 resolveViewTargetPath(context, i.data, i.type)
             android.app.DownloadManager.ACTION_VIEW_DOWNLOADS ->
                 java.io.File(Environment.getExternalStorageDirectory(), Environment.DIRECTORY_DOWNLOADS).path
             else -> null
         }
+
+        private val VM_BOOLEAN_EXTRAS = arrayOf(
+            BrowserViewModel.EXTRA_NEW_WINDOW,
+            BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB,
+            BrowserViewModel.EXTRA_WIDGET_OPEN_FILE,
+            BrowserViewModel.EXTRA_PICKER,
+            BrowserViewModel.EXTRA_PICKER_MULTIPLE,
+        )
+
+        private val VM_STRING_EXTRAS = arrayOf(
+            BrowserViewModel.EXTRA_PATH,
+            BrowserViewModel.EXTRA_PICKER_MODE,
+            BrowserViewModel.EXTRA_PICKER_TITLE,
+            com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID,
+            com.droid.wayfinder.data.EXTRA_TEAR_LAUNCH_SECRET,
+        )
 
         private val PICKER_ACTIONS = setOf(
             Intent.ACTION_GET_CONTENT,
@@ -733,7 +917,7 @@ class MainActivity : ComponentActivity() {
         internal fun isUnsupportedPlainGzipViewIntent(context: android.content.Context, intent: Intent): Boolean {
             if (intent.action != Intent.ACTION_VIEW) return false
             val uri = intent.data ?: return false
-            if (!uri.scheme.equals("content", ignoreCase = true) || uri.authority == "${context.packageName}.fileprovider") {
+            if (!uri.scheme.equals("content", ignoreCase = true) || isOwnFileProvider(context, uri)) {
                 return false
             }
             val segName = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
@@ -750,23 +934,167 @@ class MainActivity : ComponentActivity() {
             ).show()
         }
 
-        private fun resolveTarget(context: android.content.Context, rawTarget: String?, uri: Uri, mimeType: String?): String? {
+        internal fun isOwnFileProvider(context: android.content.Context, uri: Uri?): Boolean {
+            if (uri == null || !uri.scheme.equals("content", ignoreCase = true)) return false
+            val authority = uri.authority?.substringAfterLast('@') ?: return false
+            return authority.equals("${context.packageName}.fileprovider", ignoreCase = true)
+        }
+
+        private fun isWithinIgnoreCase(root: String, path: String): Boolean {
+            if (root.isBlank() || path.isBlank()) return false
+            if (root.equals(path, ignoreCase = true)) return true
+            val a = com.droid.wayfinder.data.FsPath.normalize(root)
+            val n = com.droid.wayfinder.data.FsPath.normalize(path)
+            if (a.equals(n, ignoreCase = true)) return true
+            if (a.endsWith("://")) return n.startsWith(a, ignoreCase = true)
+            val aTrim = a.trimEnd('/')
+            return aTrim.isEmpty() || n.startsWith("$aTrim/", ignoreCase = true)
+        }
+
+        private fun isTrashPathIgnoreCase(path: String): Boolean =
+            com.droid.wayfinder.data.FsPath.normalize(path).split('/').any {
+                it.equals(".Wayfinder-Trash", ignoreCase = true)
+            }
+
+        private fun extractDocumentId(uri: Uri): String? = runCatching {
+            val segs = uri.pathSegments.orEmpty()
+            val docIdx = segs.indexOf("document")
+            val treeIdx = segs.indexOf("tree")
+            val rootIdx = segs.indexOf("root")
+            when {
+                docIdx >= 0 && docIdx + 1 < segs.size -> segs[docIdx + 1]
+                treeIdx >= 0 && treeIdx + 1 < segs.size -> segs[treeIdx + 1]
+                rootIdx >= 0 && rootIdx + 1 < segs.size -> {
+                    val rootId = segs[rootIdx + 1]
+                    if (uri.authority == com.droid.wayfinder.data.SystemDocumentsBridge.EXTERNAL_STORAGE_AUTHORITY &&
+                        rootId == "primary"
+                    ) {
+                        "primary:"
+                    } else {
+                        rootId
+                    }
+                }
+                else -> null
+            }
+        }.getOrNull()
+
+        private fun isTrustedSystemAuthority(context: android.content.Context, auth: String): Boolean {
+            if (auth.isBlank() || auth.contains('@') || auth.contains('\u0000')) return false
+            if (auth.equals("${context.packageName}.fileprovider", ignoreCase = true)) return false
+            val pi = runCatching { context.packageManager.resolveContentProvider(auth, 0) }.getOrNull()
+            val flags = pi?.applicationInfo?.flags ?: return false
+            return (flags and (android.content.pm.ApplicationInfo.FLAG_SYSTEM or
+                android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+        }
+
+        private fun isRestrictedExternalStorageDocId(docId: String): Boolean {
+            val afterColon = docId.substringAfter(':', docId).trimStart('/')
+            if (afterColon.split('/').any { it == "." || it == ".." }) return true
+            val probe = "/storage/emulated/0/$afterColon"
+            return com.droid.wayfinder.data.DirectoryIndex.hasRestrictedAndroidAppSegment(probe) ||
+                isTrashPathIgnoreCase(probe) ||
+                com.droid.wayfinder.data.DirectoryIndex.hasRestrictedAndroidAppSegment("/$docId") ||
+                isTrashPathIgnoreCase("/$docId")
+        }
+
+        private fun isTrustedDocPath(context: android.content.Context, rawTarget: String): Boolean {
+            val trimmed = rawTarget.removePrefix("doc://")
+            val slash = trimmed.indexOf('/')
+            if (slash <= 0) return false
+            val auth = trimmed.substring(0, slash)
+            val docId = trimmed.substring(slash + 1)
+            if (docId.isBlank() || !isTrustedSystemAuthority(context, auth)) return false
+            if (auth == com.droid.wayfinder.data.SystemDocumentsBridge.EXTERNAL_STORAGE_AUTHORITY &&
+                isRestrictedExternalStorageDocId(docId)
+            ) {
+                return false
+            }
+            return true
+        }
+
+        private fun allowedMountedLocalRoots(
+            context: android.content.Context,
+            primaryStorageRoot: String,
+        ): List<String> = buildList {
+            fun addRoot(raw: String?) {
+                val norm = raw?.takeIf { it.isNotBlank() && it.startsWith("/") }
+                    ?.let { com.droid.wayfinder.data.FsPath.normalize(it) } ?: return
+                add(norm)
+                runCatching { java.io.File(norm).canonicalPath }
+                    .getOrNull()
+                    ?.takeIf { it.startsWith("/") }
+                    ?.let { add(com.droid.wayfinder.data.FsPath.normalize(it)) }
+            }
+            addRoot(primaryStorageRoot)
+            val sm = runCatching { context.getSystemService(android.os.storage.StorageManager::class.java) }.getOrNull()
+            val volumes = runCatching { sm?.storageVolumes }.getOrNull().orEmpty()
+            for (v in volumes) {
+                val state = runCatching { v.state }.getOrNull()
+                if (state == Environment.MEDIA_MOUNTED || state == Environment.MEDIA_MOUNTED_READ_ONLY) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        addRoot(runCatching { v.directory?.path }.getOrNull())
+                    }
+                }
+            }
+        }.distinct()
+
+        private fun resolveTarget(
+            context: android.content.Context,
+            rawTarget: String?,
+            uri: Uri,
+            mimeType: String?,
+            primaryStorageRoot: String,
+        ): String? {
             if (rawTarget != null) {
-                if (com.droid.wayfinder.data.FsPath.isLocalFile(rawTarget)) {
-                    if (com.droid.wayfinder.data.FileInfo.isSymlink(rawTarget) || isPrivateAppPath(context, rawTarget)) {
+                if (com.droid.wayfinder.data.FsPath.isLocal(rawTarget)) {
+                    if (com.droid.wayfinder.data.FsPath.isZip(rawTarget)) {
                         return null
                     }
-                    val f = java.io.File(rawTarget)
+                    val localPart = com.droid.wayfinder.data.FsPath.zipSplit(rawTarget)?.first ?: rawTarget
+                    if (localPart.split('/').any { it == "." || it == ".." }) {
+                        return null
+                    }
+                    val mountedRoots = allowedMountedLocalRoots(context, primaryStorageRoot)
+                    val stopRoots = buildSet {
+                        addAll(mountedRoots)
+                        System.getProperty("java.io.tmpdir")?.let { add(it) }
+                        add("/storage")
+                        add("/storage/emulated")
+                    }
+                    val normLocal = com.droid.wayfinder.data.FsPath.normalize(localPart)
+                    val canonLocal = com.droid.wayfinder.data.FsPath.normalize(
+                        runCatching { java.io.File(localPart).canonicalPath }.getOrDefault(normLocal),
+                    )
+                    val withinMountedRoot = mountedRoots.any { isWithinIgnoreCase(it, normLocal) } &&
+                        mountedRoots.any { isWithinIgnoreCase(it, canonLocal) }
+                    if (!withinMountedRoot ||
+                        com.droid.wayfinder.data.FileInfo.isSymlink(localPart) ||
+                        com.droid.wayfinder.data.LocalUriResolver.hasSymlinkAncestor(localPart, stopRoots) ||
+                        isPrivateAppPath(context, localPart) ||
+                        com.droid.wayfinder.data.DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any {
+                            isWithinIgnoreCase(it, normLocal) || isWithinIgnoreCase(it, canonLocal)
+                        } ||
+                        com.droid.wayfinder.data.DirectoryIndex.hasRestrictedAndroidAppSegment(normLocal) ||
+                        com.droid.wayfinder.data.DirectoryIndex.hasRestrictedAndroidAppSegment(canonLocal) ||
+                        isTrashPathIgnoreCase(normLocal) ||
+                        isTrashPathIgnoreCase(canonLocal)
+                    ) {
+                        return null
+                    }
+                    val f = java.io.File(localPart)
                     val apk = isApkName(f.name) || mimeType.equals(APK_MIME, ignoreCase = true)
                     return when {
                         !apk && isSupportedArchiveName(f.name) && !f.isDirectory -> com.droid.wayfinder.data.FsPath.zipRoot(f.path)
                         else -> f.path
                     }
                 }
+                if (com.droid.wayfinder.data.FsPath.isDoc(rawTarget)) {
+                    return if (isTrustedDocPath(context, rawTarget)) rawTarget else null
+                }
                 return rawTarget
             }
             // Fallback for non-DocumentsContract content:// URIs pointing to an archive (e.g. browser downloads / FileProvider).
-            if (uri.scheme.equals("content", ignoreCase = true) && uri.authority != "${context.packageName}.fileprovider") {
+            if (uri.scheme.equals("content", ignoreCase = true) && !isOwnFileProvider(context, uri)) {
                 val segName = uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
                 val isArchive = isSupportedArchiveName(segName) || mimeType?.lowercase() in ARCHIVE_MIMES
                 if (isArchive) {
@@ -782,7 +1110,7 @@ class MainActivity : ComponentActivity() {
          * of files that actually exist on shared storage.
          */
         internal fun localPathForContentUri(context: android.content.Context, uri: Uri, primaryStorageRoot: String): String? {
-            if (uri.authority == "${context.packageName}.fileprovider") return null
+            if (isOwnFileProvider(context, uri)) return null
             if (com.droid.wayfinder.data.InboundDropResolver.isMediaAuthority(uri)) {
                 return com.droid.wayfinder.data.InboundDropResolver
                     .resolveMediaStoreLocalPath(context, uri, primaryStorageRoot)
@@ -819,7 +1147,7 @@ class MainActivity : ComponentActivity() {
                 runCatching { context.createDeviceProtectedStorageContext()?.dataDir?.path }
                     .getOrNull()?.takeIf { it.isNotBlank() }?.let { add(it) }
             }.distinct()
-            if (privateDirs.isEmpty()) return false
+            if (privateDirs.isEmpty()) return true
             val canonical = runCatching { java.io.File(path).canonicalPath }.getOrDefault(path)
             return privateDirs.any { rawDir ->
                 val canonDir = runCatching { java.io.File(rawDir).canonicalPath }.getOrDefault(rawDir)
@@ -878,28 +1206,95 @@ class MainActivity : ComponentActivity() {
             val safeName = com.droid.wayfinder.data.FileInfo.sanitizeFileName(rawName, fallbackArchiveName)
                 .let { if (isSupportedArchiveName(it)) it else fallbackArchiveName }
             val dir = java.io.File(context.cacheDir, "view-archive").apply { mkdirs() }
-            val dstFile = java.io.File(dir, safeName)
-            val maxBytes = 512L * 1024 * 1024 // 512 MB cap for synchronous staging
+            val reqId = UUID.randomUUID().toString()
+            val reqDir = java.io.File(dir, reqId).apply { mkdirs() }
+            val dstFile = java.io.File(reqDir, safeName)
+            val maxBytes = MAX_VIEW_ARCHIVE_TOTAL_BYTES
+            synchronized(viewArchiveLock) {
+                activeStagingDirs += reqId
+            }
             try {
+                synchronized(viewArchiveLock) {
+                    pruneViewArchiveDirLocked(dir, maxBytes, keep = reqDir)
+                }
                 context.contentResolver.openInputStream(uri)?.use { inp ->
                     dstFile.outputStream().use { out ->
                         val buf = ByteArray(128 * 1024)
                         var total = 0L
+                        var nextQuotaCheck = 16L * 1024 * 1024
                         while (true) {
+                            if (Thread.currentThread().isInterrupted) {
+                                throw java.io.InterruptedIOException("Archive staging interrupted")
+                            }
                             val n = inp.read(buf)
                             if (n < 0) break
                             total += n
                             if (total > maxBytes) throw java.io.IOException("Archive too large to stage")
                             out.write(buf, 0, n)
+                            if (total >= nextQuotaCheck) {
+                                out.flush()
+                                synchronized(viewArchiveLock) {
+                                    pruneViewArchiveDirLocked(dir, maxBytes, keep = reqDir)
+                                }
+                                nextQuotaCheck += 16L * 1024 * 1024
+                            }
                         }
                     }
-                } ?: return null
+                } ?: run {
+                    runCatching { com.droid.wayfinder.data.FileInfo.deleteTree(reqDir) }
+                    return null
+                }
+                synchronized(viewArchiveLock) {
+                    pruneViewArchiveDirLocked(dir, maxBytes, keep = reqDir)
+                }
             } catch (t: Throwable) {
-                runCatching { dstFile.delete() }
+                runCatching { com.droid.wayfinder.data.FileInfo.deleteTree(reqDir) }
                 throw t
+            } finally {
+                synchronized(viewArchiveLock) {
+                    activeStagingDirs -= reqId
+                }
             }
             com.droid.wayfinder.data.FsPath.zipRoot(dstFile.path)
         }.getOrNull()
+
+        private fun dirSizeBytes(file: java.io.File): Long {
+            if (com.droid.wayfinder.data.FileInfo.isSymlink(file.path)) return 0L
+            if (file.isFile) return file.length().coerceAtLeast(0L)
+            val children = file.listFiles() ?: return 0L
+            var sum = 0L
+            for (child in children) sum += dirSizeBytes(child)
+            return sum
+        }
+
+        internal fun pruneViewArchiveDir(
+            dir: java.io.File,
+            maxBytes: Long = MAX_VIEW_ARCHIVE_TOTAL_BYTES,
+            keep: java.io.File,
+        ) {
+            synchronized(viewArchiveLock) {
+                pruneViewArchiveDirLocked(dir, maxBytes, keep)
+            }
+        }
+
+        private fun pruneViewArchiveDirLocked(dir: java.io.File, maxBytes: Long, keep: java.io.File) {
+            val entries = dir.listFiles()?.toList().orEmpty()
+            var total = entries.sumOf { dirSizeBytes(it) }
+            if (total <= maxBytes) return
+            val evictable = entries
+                .filter { it.name != keep.name && it.name !in activeStagingDirs }
+                .sortedBy { it.lastModified() }
+            for (candidate in evictable) {
+                if (total <= maxBytes) break
+                val size = dirSizeBytes(candidate)
+                if (com.droid.wayfinder.data.FileInfo.deleteTree(candidate) || !candidate.exists()) {
+                    total = (total - size).coerceAtLeast(0L)
+                }
+            }
+            if (total > maxBytes) {
+                throw java.io.IOException("Archive cache quota exceeded")
+            }
+        }
     }
 
     private fun requestAccess() {
@@ -954,57 +1349,32 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
-        setIntent(intent)
-        val treeUri = persistIncomingTreeGrant(intent)
-        if (treeUri != null) {
-            vm?.mountSaf(treeUri)
-            return
+        intentExtrasPrepared = false
+        val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrElse {
+            Intent(intent.action).apply {
+                runCatching { setDataAndType(intent.data, intent.type) }
+            }
         }
+        setIntent(clean)
         if (vm == null) {
             prepareIntentExtras(isInitialLaunch = true)
+            if (pendingExternalViewIntent != null) {
+                clean.putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
+            }
+            intentExtrasPrepared = true
+            pendingExternalViewIntent?.let { deferred ->
+                pendingExternalViewIntent = null
+                launchAsyncExternalView(deferred, finishIfUnsupportedPlainGzip = false)
+            }
             return
         }
+        intentExtrasPrepared = true
         // Already running: app shortcuts open in a new tab; other "show/open this location" requests navigate this window.
-        if (!routeNewIntent(this, intent, vm)) vm.refreshAll()
-    }
-
-    private fun persistIncomingTreeGrant(incoming: Intent?): Uri? {
-        if (incoming == null) return null
-        val uris = buildList {
-            incoming.data?.let { add(it) }
-            incoming.clipData?.let { clip ->
-                for (i in 0 until clip.itemCount) {
-                    clip.getItemAt(i)?.uri?.let { add(it) }
-                }
-            }
+        if (requiresAsyncExternalResolution(clean)) {
+            launchAsyncExternalView(clean, finishIfUnsupportedPlainGzip = false)
+            return
         }
-        if (uris.isEmpty()) return null
-        val rw = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        var mountedTreeUri: Uri? = null
-        for (rawUri in uris) {
-            val auth = rawUri.authority.orEmpty()
-            val cleanUri = if (auth.contains('@')) {
-                rawUri.buildUpon().authority(auth.substringAfter('@')).build()
-            } else {
-                rawUri
-            }
-            val persisted = listOf(cleanUri, rawUri).distinct().any { candidate ->
-                runCatching {
-                    contentResolver.takePersistableUriPermission(candidate, rw)
-                    true
-                }.getOrElse {
-                    runCatching {
-                        contentResolver.takePersistableUriPermission(candidate, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        true
-                    }.getOrDefault(false)
-                }
-            }
-            val isTree = runCatching { android.provider.DocumentsContract.isTreeUri(cleanUri) }.getOrDefault(false)
-            if (persisted && isTree && !com.droid.wayfinder.data.PhoneDetector.isPhoneAuthority(cleanUri.authority)) {
-                mountedTreeUri = com.droid.wayfinder.data.SafMount.canonicalTreeUri(cleanUri)
-            }
-        }
-        return mountedTreeUri
+        if (!routeNewIntent(this, clean, vm)) vm.refreshAll()
     }
 
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
