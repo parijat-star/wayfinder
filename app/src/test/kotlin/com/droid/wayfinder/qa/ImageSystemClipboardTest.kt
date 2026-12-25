@@ -91,9 +91,14 @@ class ImageSystemClipboardTest {
 
     @After
     fun tearDown() {
-        harnesses.forEach { it.close() }
-        clipboard.clearPrimaryClip()
-        MainActivity.hasAccessOverride = null
+        try {
+            harnesses.forEach { it.close() }
+        } finally {
+            com.droid.wayfinder.ui.BrowserViewModel.clipboardSetterOverride = null
+            com.droid.wayfinder.ui.BrowserViewModel.clipboardStagingMaxBytesOverride = null
+            clipboard.clearPrimaryClip()
+            MainActivity.hasAccessOverride = null
+        }
     }
 
     private fun createPngBytes(color: Int): ByteArray {
@@ -305,5 +310,243 @@ class ImageSystemClipboardTest {
         assertNotNull(qlClip)
         val qlUri = qlClip!!.getItemAt(0).uri
         assertArrayEquals(qlImgBytes, app.contentResolver.openInputStream(qlUri)?.use { it.readBytes() })
+    }
+
+    @Test
+    fun batchPruningProtectsActiveBatchAndDeleteOrEmptyTrashPurgesStagedFiles() {
+        val h = harness()
+
+        // 1. Direct batch-protection check: even when all timestamps tie, no protected file is evicted.
+        val pruneDir = File(app.cacheDir, "test-clip-prune").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        try {
+            val fixedTime = 1_700_000_000_000L
+            val oldFile = File(pruneDir, "old.png").apply {
+                writeBytes(ByteArray(50) { 1 })
+                setLastModified(fixedTime)
+            }
+            val b1 = File(pruneDir, "batch1.png").apply {
+                writeBytes(ByteArray(40) { 2 })
+                setLastModified(fixedTime)
+            }
+            val b2 = File(pruneDir, "batch2.png").apply {
+                writeBytes(ByteArray(40) { 3 })
+                setLastModified(fixedTime)
+            }
+            val b3 = File(pruneDir, "batch3.png").apply {
+                writeBytes(ByteArray(40) { 4 })
+                setLastModified(fixedTime)
+            }
+            val surviving = com.droid.wayfinder.ui.BrowserViewModel.pruneClipboardStagingDir(
+                dir = pruneDir,
+                protectedNames = setOf(b1.name, b2.name, b3.name),
+                maxFiles = 64,
+                maxBytes = 100L,
+            )
+            assertNotNull(surviving)
+            assertFalse("Unprotected older file exceeding budget should be evicted", oldFile.exists())
+            assertTrue("Protected batch item 1 must survive pruning", b1.exists())
+            assertTrue("Protected batch item 2 must survive pruning", b2.exists())
+            assertTrue("Protected batch item 3 must survive pruning", b3.exists())
+        } finally {
+            pruneDir.deleteRecursively()
+        }
+
+        // 2. End-to-end multi-image staging caps batch budget without evicting earlier URIs in the same ClipData
+        val clipStageDir = File(app.cacheDir, "remote-open/clipboard").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val p1 = createPngBytes(Color.RED)
+        val p2 = createPngBytes(Color.GREEN)
+        val p3 = createPngBytes(Color.BLUE)
+        val archive = File(h.root, "batch-pack/gallery.zip").apply { parentFile?.mkdirs() }
+        ZipOutputStream(archive.outputStream()).use { zos ->
+            zos.putNextEntry(ZipEntry("01.png")); zos.write(p1); zos.closeEntry()
+            zos.putNextEntry(ZipEntry("02.png")); zos.write(p2); zos.closeEntry()
+            zos.putNextEntry(ZipEntry("03.png")); zos.write(p3); zos.closeEntry()
+        }
+        // Budget accommodates two images, not three — item 3 must be skipped instead of evicting item 1.
+        com.droid.wayfinder.ui.BrowserViewModel.clipboardStagingMaxBytesOverride =
+            (p1.size + p2.size + 16).toLong()
+        try {
+            val zipRoot = FsPath.zipRoot(archive.path)
+            h.navigate(zipRoot)
+            h.vm.setSelection(
+                setOf(
+                    FsPath.child(zipRoot, "01.png"),
+                    FsPath.child(zipRoot, "02.png"),
+                    FsPath.child(zipRoot, "03.png"),
+                ),
+            )
+            h.vm.copy()
+            h.settle()
+        } finally {
+            com.droid.wayfinder.ui.BrowserViewModel.clipboardStagingMaxBytesOverride = null
+        }
+        val batchClip = clipboard.primaryClip
+        assertNotNull(batchClip)
+        assertEquals("Batch budget should publish the 2 images that fit without evicting item 1", 2, batchClip!!.itemCount)
+        for (i in 0 until batchClip.itemCount) {
+            val uri = batchClip.getItemAt(i).uri
+            assertNotNull(uri)
+            val bytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            assertNotNull("Every URI in ClipData must remain readable on disk", bytes)
+            assertTrue(bytes!!.isNotEmpty())
+        }
+        assertTrue(
+            "Expected staged files in remote-open/clipboard before deletion",
+            clipStageDir.listFiles().orEmpty().any { it.isFile && it.name.endsWith(".png") },
+        )
+
+        // 3. Permanently deleting the source archive prunes its staged clipboard copies immediately
+        h.navigate(archive.parent!!)
+        h.vm.confirmDelete(listOf(archive.path))
+        h.until(what = "delete gallery.zip") { !archive.exists() }
+        h.settle()
+        assertTrue(
+            "Deleting archive must purge staged clipboard copies derived from it",
+            clipStageDir.listFiles().orEmpty().none { it.isFile && (it.name.endsWith("01.png") || it.name.endsWith("02.png") || it.name.endsWith("03.png")) },
+        )
+
+        // 4. Copying a trashed image stages a trash-* copy, and emptyTrash() purges it immediately
+        val trashedSrc = File(h.root, "Pictures/disposable.png").apply {
+            parentFile?.mkdirs()
+            writeBytes(createPngBytes(Color.MAGENTA))
+        }
+        h.navigate(trashedSrc.parent!!)
+        h.select("Pictures/disposable.png")
+        h.vm.requestDelete(permanent = false)
+        h.until(what = "move disposable.png to trash") { !trashedSrc.exists() }
+        h.settle()
+
+        h.navigate(FsPath.TRASH_ROOT)
+        h.until(what = "trash listing shows disposable.png") { h.s.active.entries.any { it.name == "disposable.png" } }
+        val trashedEntry = h.s.active.entries.first { it.name == "disposable.png" }
+        h.vm.setSelection(setOf(trashedEntry.path))
+        h.vm.copy()
+        h.settle()
+        assertTrue(
+            "Copying a trashed image should stage a trash-* copy in remote-open/clipboard",
+            clipStageDir.listFiles().orEmpty().any { it.isFile && it.name.startsWith("trash-") && it.name.endsWith("disposable.png") },
+        )
+
+        h.vm.emptyTrash()
+        h.until(what = "empty trash") { h.s.active.entries.isEmpty() }
+        h.settle()
+        assertTrue(
+            "emptyTrash() must purge staged trash-* clipboard copies",
+            clipStageDir.listFiles().orEmpty().none { it.isFile && it.name.startsWith("trash-") },
+        )
+    }
+
+    @Test
+    fun externalClipboardRaceNonSecurityErrorAndFallbackAreHandledSafely() {
+        val h = harness()
+
+        // 1. Unit-level check of external clipboard change detection (including Android 10+ unfocused null behavior)
+        val descA = android.content.ClipDescription("a", arrayOf("text/plain"))
+        val snapA = com.droid.wayfinder.ui.BrowserViewModel.snapshotClipboard(descA)!!
+        val snapOlderTs = snapA.copy(timestamp = 1_000L)
+        assertFalse(
+            com.droid.wayfinder.ui.BrowserViewModel.hasExternalClipboardChanged(
+                initial = null,
+                currentDesc = null,
+            ),
+        )
+        assertTrue(
+            "A new clip appearing when clipboard started empty must trigger bailout",
+            com.droid.wayfinder.ui.BrowserViewModel.hasExternalClipboardChanged(
+                initial = null,
+                currentDesc = descA,
+            ),
+        )
+        assertFalse(
+            "Unfocused null primaryClipDescription after IO must not crash or falsely treat as changed",
+            com.droid.wayfinder.ui.BrowserViewModel.hasExternalClipboardChanged(
+                initial = snapOlderTs,
+                currentDesc = null,
+            ),
+        )
+        assertTrue(
+            "Different non-null timestamp must trigger bailout so newer external clip is preserved",
+            com.droid.wayfinder.ui.BrowserViewModel.hasExternalClipboardChanged(
+                initial = snapOlderTs,
+                currentDesc = descA, // timestamp 0L != 1_000L
+            ),
+        )
+        assertFalse(
+            "Identical snapshot must allow clipboard sync to proceed",
+            com.droid.wayfinder.ui.BrowserViewModel.hasExternalClipboardChanged(
+                initial = snapA,
+                currentDesc = descA,
+            ),
+        )
+
+        val pngBytes = createPngBytes(Color.CYAN)
+        val img = File(h.root, "Pictures/safe.png").apply {
+            parentFile?.mkdirs()
+            writeBytes(pngBytes)
+        }
+        h.navigate(img.parent!!)
+        h.select("Pictures/safe.png")
+
+        // 2. Non-SecurityException failure from ClipboardManager.setPrimaryClip fails softly without crashing
+        com.droid.wayfinder.ui.BrowserViewModel.clipboardSetterOverride = { _, _ ->
+            throw IllegalStateException("simulated clipboard IPC error")
+        }
+        try {
+            h.vm.copy()
+            h.settle()
+        } finally {
+            com.droid.wayfinder.ui.BrowserViewModel.clipboardSetterOverride = null
+        }
+        assertEquals(listOf(img.path), h.s.clipboard?.paths)
+
+        // 3a. SecurityException on primary clip falls back cleanly and publishes FileProvider ClipData with filename label
+        clipboard.clearPrimaryClip()
+        var fallbackCalls = 0
+        com.droid.wayfinder.ui.BrowserViewModel.clipboardSetterOverride = { cm, clip ->
+            fallbackCalls++
+            if (fallbackCalls == 1) throw SecurityException("simulated URI grant refusal")
+            cm.setPrimaryClip(clip)
+        }
+        try {
+            h.vm.copy()
+            h.settle()
+        } finally {
+            com.droid.wayfinder.ui.BrowserViewModel.clipboardSetterOverride = null
+        }
+        assertEquals(2, fallbackCalls)
+        assertEquals("safe.png", clipboard.primaryClip?.description?.label?.toString())
+        val fallbackUri = clipboard.primaryClip?.getItemAt(0)?.uri
+        assertNotNull(fallbackUri)
+        assertArrayEquals(pngBytes, app.contentResolver.openInputStream(fallbackUri!!)?.use { it.readBytes() })
+
+        // 3b. If another app writes to clipboard before fallback finishes, Wayfinder bails out instead of overwriting it.
+        clipboard.clearPrimaryClip()
+        var raceCalls = 0
+        com.droid.wayfinder.ui.BrowserViewModel.clipboardSetterOverride = { cm, clip ->
+            raceCalls++
+            if (raceCalls == 1) {
+                cm.setPrimaryClip(ClipData.newPlainText("other-app", "external-copy-wins"))
+                throw SecurityException("simulated URI grant refusal")
+            }
+            cm.setPrimaryClip(clip)
+        }
+        try {
+            h.vm.copy()
+            h.settle()
+        } finally {
+            com.droid.wayfinder.ui.BrowserViewModel.clipboardSetterOverride = null
+        }
+        assertEquals(1, raceCalls)
+        assertEquals(
+            "Newer external clipboard written during sync must not be overwritten by fallback clip",
+            "external-copy-wins",
+            clipboard.primaryClip?.getItemAt(0)?.text?.toString(),
+        )
     }
 }
