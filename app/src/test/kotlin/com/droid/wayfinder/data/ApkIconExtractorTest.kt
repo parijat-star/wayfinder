@@ -10,6 +10,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -279,6 +280,24 @@ class ApkIconExtractorTest {
         val cands = ApkIconExtractor.resolveResourceTableIconCandidates(sparseArsc, 0x7f020007)
         assertEquals(listOf("r/a.png"), cands.map { it.path })
 
+        // Verify binary search over multi-entry sorted sparse ResTable_type hits first, middle, last, and misses.
+        val multiSparseArsc = ApkBinaryFixtures.buildMultiEntrySparseResourcesArsc(
+            packageId = 0x7f,
+            typeId = 0x02,
+            density = 480,
+            entries = listOf(
+                2 to "r/first.png",
+                19 to "r/mid.png",
+                512 to "r/last.png",
+            ),
+        )
+        assertEquals(listOf("r/first.png"), ApkIconExtractor.resolveResourceTableIconCandidates(multiSparseArsc, 0x7f020002).map { it.path })
+        assertEquals(listOf("r/mid.png"), ApkIconExtractor.resolveResourceTableIconCandidates(multiSparseArsc, 0x7f020013).map { it.path })
+        assertEquals(listOf("r/last.png"), ApkIconExtractor.resolveResourceTableIconCandidates(multiSparseArsc, 0x7f020200).map { it.path })
+        assertTrue(ApkIconExtractor.resolveResourceTableIconCandidates(multiSparseArsc, 0x7f020000).isEmpty())
+        assertTrue(ApkIconExtractor.resolveResourceTableIconCandidates(multiSparseArsc, 0x7f020010).isEmpty())
+        assertTrue(ApkIconExtractor.resolveResourceTableIconCandidates(multiSparseArsc, 0x7f020201).isEmpty())
+
         val apk = tmp.newFile("sparse-shortened.apk")
         writeTestApk(
             target = apk,
@@ -291,6 +310,145 @@ class ApkIconExtractorTest {
         val center = bmp!!.getPixel(48, 48)
         assertTrue(Color.green(center) > 180)
         bmp.recycle()
+    }
+
+    @Test
+    fun tier1XmlGuardFailsClosedOnWrapperBombsNestedUndefinedHostIdsAndTypeNullAliases() = runBlocking {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+
+        // 1. TYPE_NULL (0x00) and TYPE_ATTRIBUTE (0x02) config overrides must NOT short-circuit TYPE_REFERENCE aliases
+        val aliasWithNullArsc = ApkBinaryFixtures.buildResourcesArsc(
+            packageId = 0x7f,
+            typeId = 0x02,
+            configs = listOf(
+                160 to listOf(0 to (0x00 toRef 0)), // @null override in mdpi
+                240 to listOf(0 to (0x02 toRef 0x01010002)), // ?attr override in hdpi
+                480 to listOf(
+                    0 to (0x01 toRef 0x7f020001), // alias to entry 1
+                    1 to (0x03 to "res/mipmap-xxhdpi/real_icon.png"),
+                ),
+            ),
+        )
+        val resolved = ApkIconExtractor.resolveResourceTableIconCandidates(aliasWithNullArsc, 0x7f020000)
+        assertEquals(listOf("res/mipmap-xxhdpi/real_icon.png"), resolved.map { it.path })
+
+        // 2. Removable-volume APKs bypass ResourcesProvider and still extract deterministically via Tier 2 ZipFile
+        val removableApk = tmp.newFile("removable-usb.apk")
+        writeTestApk(
+            target = removableApk,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml("com.example.usb", 0x7f020000),
+            arscBytes = aliasWithNullArsc,
+            extraEntries = mapOf("res/mipmap-xxhdpi/real_icon.png" to createSolidPngBytes(48, 48, Color.rgb(220, 40, 160))),
+        )
+        ApkIconExtractor.isRemovableVolumeOverride = { true }
+        try {
+            val usbBmp = ApkIconExtractor.extractIconBitmap(ctx, removableApk, targetSizePx = 96)
+            assertNotNull("Removable-volume APK should extract via Tier 2 without platform ApkAssets", usbBmp)
+            assertTrue(Color.red(usbBmp!!.getPixel(48, 48)) > 180)
+            usbBmp.recycle()
+        } finally {
+            ApkIconExtractor.isRemovableVolumeOverride = null
+        }
+
+        // 3. Tier-1 XML validator fails closed on <bitmap> / <layer-list> / nested XML pointing to a 16384x16384 bomb
+        val bombPng = createSolidPngBytes(16, 16, Color.RED).copyOf().also { bytes ->
+            val dim = 16384
+            bytes[16] = (dim ushr 24).toByte(); bytes[17] = (dim ushr 16).toByte()
+            bytes[18] = (dim ushr 8).toByte(); bytes[19] = dim.toByte()
+            bytes[20] = (dim ushr 24).toByte(); bytes[21] = (dim ushr 16).toByte()
+            bytes[22] = (dim ushr 8).toByte(); bytes[23] = dim.toByte()
+            val crc = java.util.zip.CRC32().apply { update(bytes, 12, 17) }.value.toInt()
+            bytes[29] = (crc ushr 24).toByte(); bytes[30] = (crc ushr 16).toByte()
+            bytes[31] = (crc ushr 8).toByte(); bytes[32] = crc.toByte()
+        }
+        val bitmapWrapperAxml = ApkBinaryFixtures.buildSingleTagRefAxml("bitmap", 0x01010119, "src", 0x7f020001)
+        val insetToBitmapAxml = ApkBinaryFixtures.buildSingleTagRefAxml("inset", 0x01010199, "drawable", 0x7f020002)
+        val nestedBombArsc = ApkBinaryFixtures.buildResourcesArsc(
+            packageId = 0x7f,
+            typeId = 0x02,
+            configs = listOf(
+                0xFFFE to listOf(
+                    0 to (0x03 to "res/drawable/outer_inset.xml"),
+                    1 to (0x03 to "res/drawable/bomb.png"),
+                    2 to (0x03 to "res/drawable/inner_bitmap.xml"),
+                ),
+            ),
+        )
+        val nestedBombApk = tmp.newFile("nested-wrapper-bomb.apk")
+        writeTestApk(
+            target = nestedBombApk,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml("com.example.wrapperbomb", 0x7f020000),
+            arscBytes = nestedBombArsc,
+            extraEntries = mapOf(
+                "res/drawable/outer_inset.xml" to insetToBitmapAxml,
+                "res/drawable/inner_bitmap.xml" to bitmapWrapperAxml,
+                "res/drawable/bomb.png" to bombPng,
+            ),
+        )
+        assertFalse(
+            "Nested <inset> -> <bitmap> pointing to oversized 16384x16384 PNG must fail closed",
+            ApkIconExtractor.isSafeTier1XmlAsset(nestedBombApk, "res/drawable/outer_inset.xml"),
+        )
+        assertFalse(
+            "Direct <bitmap> pointing to oversized 16384x16384 PNG must fail closed",
+            ApkIconExtractor.isSafeTier1XmlAsset(nestedBombApk, "res/drawable/inner_bitmap.xml"),
+        )
+
+        // 4. Undefined nested 0x7f... resource ID inside XML fails closed (prevents host resource bleed-through)
+        val danglingHostRefAxml = ApkBinaryFixtures.buildSingleTagRefAxml("inset", 0x01010199, "drawable", 0x7f020099)
+        val danglingApk = tmp.newFile("dangling-host-ref.apk")
+        writeTestApk(
+            target = danglingApk,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml("com.example.dangling", 0x7f020000),
+            arscBytes = ApkBinaryFixtures.buildResourcesArsc(
+                packageId = 0x7f,
+                typeId = 0x02,
+                configs = listOf(0xFFFE to listOf(0 to (0x03 to "res/drawable/dangling.xml"))),
+            ),
+            extraEntries = mapOf("res/drawable/dangling.xml" to danglingHostRefAxml),
+        )
+        assertFalse(
+            "XML referencing undefined 0x7f... resource ID must fail closed",
+            ApkIconExtractor.isSafeTier1XmlAsset(danglingApk, "res/drawable/dangling.xml"),
+        )
+
+        // 5. Unknown root tag or malformed XML fails closed; valid <vector> referencing defined <gradient> passes
+        val unknownTagAxml = ApkBinaryFixtures.buildSingleTagRefAxml("custom-evil-tag", 0x01010199, "drawable", 0x0106000b)
+        val validGradientAxml = ApkBinaryFixtures.buildSingleTagRefAxml("gradient", 0x0101019d, "startColor", 0x0106000b)
+        val validVectorAxml = ApkBinaryFixtures.buildSingleTagRefAxml("vector", 0x01010404, "fillColor", 0x7f020001)
+        val mixedXmlApk = tmp.newFile("mixed-xml.apk")
+        writeTestApk(
+            target = mixedXmlApk,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml("com.example.vec", 0x7f020000),
+            arscBytes = ApkBinaryFixtures.buildResourcesArsc(
+                packageId = 0x7f,
+                typeId = 0x02,
+                configs = listOf(
+                    0xFFFE to listOf(
+                        0 to (0x03 to "res/drawable/ic_vec.xml"),
+                        1 to (0x03 to "res/color/ic_grad.xml"),
+                    ),
+                ),
+            ),
+            extraEntries = mapOf(
+                "res/drawable/ic_vec.xml" to validVectorAxml,
+                "res/color/ic_grad.xml" to validGradientAxml,
+                "res/drawable/unknown.xml" to unknownTagAxml,
+                "res/drawable/malformed.xml" to byteArrayOf(1, 2, 3, 4),
+            ),
+        )
+        assertTrue(
+            "Valid <vector> referencing defined <gradient> XML must pass Tier-1 validation",
+            ApkIconExtractor.isSafeTier1XmlAsset(mixedXmlApk, "res/drawable/ic_vec.xml"),
+        )
+        assertFalse(
+            "Unrecognized drawable root tag must fail closed",
+            ApkIconExtractor.isSafeTier1XmlAsset(mixedXmlApk, "res/drawable/unknown.xml"),
+        )
+        assertFalse(
+            "Malformed non-AXML entry must fail closed",
+            ApkIconExtractor.isSafeTier1XmlAsset(mixedXmlApk, "res/drawable/malformed.xml"),
+        )
     }
 
     @Test
@@ -436,6 +594,34 @@ internal object ApkBinaryFixtures {
             put(resMapChunk)
             put(manifestElem)
             put(appElem)
+        }.array()
+    }
+
+    fun buildSingleTagRefAxml(
+        rootTag: String,
+        attrResId: Int,
+        attrName: String,
+        refResId: Int,
+    ): ByteArray {
+        val strings = listOf(
+            attrName,
+            "http://schemas.android.com/apk/res/android",
+            rootTag,
+        )
+        val poolChunk = buildUtf16StringPool(strings)
+        val resMapChunk = buildResourceMapChunk(intArrayOf(attrResId))
+        val rootElem = buildStartElementChunk(
+            nameIdx = 2,
+            attrs = listOf(XmlAttr(ns = 1, name = 0, rawValue = -1, dataType = 0x01, data = refResId)),
+        )
+        val totalSize = 8 + poolChunk.size + resMapChunk.size + rootElem.size
+        return ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(RES_XML_TYPE.toShort())
+            putShort(8)
+            putInt(totalSize)
+            put(poolChunk)
+            put(resMapChunk)
+            put(rootElem)
         }.array()
     }
 
@@ -674,26 +860,47 @@ internal object ApkBinaryFixtures {
         entryIdx: Int,
         density: Int,
         entryPath: String,
+    ): ByteArray = buildMultiEntrySparseResourcesArsc(
+        packageId = packageId,
+        typeId = typeId,
+        density = density,
+        entries = listOf(entryIdx to entryPath),
+    )
+
+    fun buildMultiEntrySparseResourcesArsc(
+        packageId: Int,
+        typeId: Int,
+        density: Int,
+        entries: List<Pair<Int, String>>,
     ): ByteArray {
-        val globalPool = buildUtf8StringPool(listOf(entryPath))
+        val sorted = entries.sortedBy { it.first }
+        val globalPool = buildUtf8StringPool(sorted.map { it.second })
         val typePool = buildUtf8StringPool(listOf("drawable", "mipmap"))
         val keyPool = buildUtf8StringPool(listOf("ic_launcher"))
-        val typeSpec = buildTypeSpecChunk(typeId, entryCount = entryIdx + 1)
+        val maxIdx = sorted.maxOfOrNull { it.first } ?: 0
+        val typeSpec = buildTypeSpecChunk(typeId, entryCount = maxIdx + 1)
 
         val configSize = 36
         val headerSize = 20 + configSize
-        // FLAG_SPARSE (0x01): 1 ResTable_sparseTypeEntry (uint16 idx, uint16 offset/4) = 4 bytes
-        val entriesStart = headerSize + 4
-        val entryBytes = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
-            putShort(8) // ResTable_entry.size
-            putShort(0) // flags
-            putInt(0) // key
-            putShort(8) // Res_value.size
-            put(0) // res0
-            put(0x03) // DATA_TYPE_STRING
-            putInt(0) // globalPool[0]
-        }.array()
-        val typeChunkSize = entriesStart + entryBytes.size
+        // FLAG_SPARSE (0x01): N ResTable_sparseTypeEntry pairs (uint16 idx, uint16 offset/4) = N * 4 bytes
+        val entriesStart = headerSize + sorted.size * 4
+        val entriesBuf = ByteArrayOutputStream()
+        val offsetsDiv4 = IntArray(sorted.size)
+        for (i in sorted.indices) {
+            offsetsDiv4[i] = entriesBuf.size() / 4
+            val entryBytes = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putShort(8) // ResTable_entry.size
+                putShort(0) // flags
+                putInt(0) // key
+                putShort(8) // Res_value.size
+                put(0) // res0
+                put(0x03) // DATA_TYPE_STRING
+                putInt(i) // globalPool[i]
+            }.array()
+            entriesBuf.write(entryBytes)
+        }
+        val allEntryBytes = entriesBuf.toByteArray()
+        val typeChunkSize = entriesStart + allEntryBytes.size
         val typeChunk = ByteBuffer.allocate(typeChunkSize).order(ByteOrder.LITTLE_ENDIAN).apply {
             putShort(RES_TABLE_TYPE_TYPE.toShort())
             putShort(headerSize.toShort())
@@ -701,16 +908,18 @@ internal object ApkBinaryFixtures {
             put(typeId.toByte())
             put(0x01) // TYPE_FLAG_SPARSE only (no FLAG_OFFSET16), matching AAPT2 --enable-sparse-encoding
             putShort(0)
-            putInt(1) // sparse entry count
+            putInt(sorted.size) // sparse entry count
             putInt(entriesStart)
             val cfgStart = position()
             putInt(configSize)
             position(cfgStart + 14)
             putShort(density.toShort())
             position(cfgStart + configSize)
-            putShort(entryIdx.toShort()) // sparse idx
-            putShort(0) // offset / 4 = 0
-            put(entryBytes)
+            for (i in sorted.indices) {
+                putShort(sorted[i].first.toShort()) // sparse idx
+                putShort(offsetsDiv4[i].toShort()) // offset / 4
+            }
+            put(allEntryBytes)
         }.array()
 
         val pkgHeaderSize = 288

@@ -18,34 +18,39 @@ import android.graphics.RectF
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.os.storage.StorageManager
 import android.util.DisplayMetrics
 import android.util.TypedValue
 import androidx.core.graphics.createBitmap
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withTimeout
-import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.zip.ZipFile
 import kotlin.coroutines.coroutineContext
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
  * Extracts and renders the embedded application icon (when present) from an Android `.apk` archive
- * without calling `ApplicationInfo.loadIcon(PackageManager)` (which caches open `ApkAssets` FDs in
- * `ResourcesManager` until GC, risking pinned temp files or `vold` `SIGKILL` on USB unmount).
+ * without calling `ApplicationInfo.loadIcon(PackageManager)` (which permanently populates
+ * `ResourcesManager`'s strong cache with open `ApkAssets` FDs).
  *
  * Uses a two-tier strategy:
- * 1. Platform [PackageManager.getPackageArchiveInfo] + FD-scoped [ResourcesProvider.loadFromApk]
- *    (supports vector drawables, adaptive icons, layer lists, nine-patches, WebP, and PNGs).
+ * 1. Platform [PackageManager.getPackageArchiveInfo] + detached [ResourcesProvider.loadFromApk]
+ *    and `createConfigurationContext` for XML drawables (adaptive icons, vector drawables,
+ *    layer lists, nine-patches) on non-removable storage. Because Android's native `ApkAssets`
+ *    finalizer can still retain the dup'd FD/`mmap` until GC, removable-storage APKs bypass
+ *    [ResourcesProvider] completely (preventing `vold` `SIGKILL` on USB/SD unmount), and
+ *    pure-raster icons without XML drawables also decode directly via Tier 2 with zero `ApkAssets`
+ *    FDs.
  * 2. Pure-Kotlin bounded binary `AndroidManifest.xml` + `resources.arsc` + [ZipFile] raster/adaptive
- *    decoder fallback when [ResourcesProvider] cannot load the archive (e.g. legacy unaligned APKs
- *    or headless JVM/Robolectric sandboxes).
+ *    decoder used deterministically for removable volumes, pure-raster APKs, legacy unaligned APKs,
+ *    and headless JVM/Robolectric sandboxes.
  *
  * Returns `null` when the APK does not embed an application icon so callers fall back to Wayfinder's
  * standard APK file-type icon rather than showing a generic system placeholder.
@@ -63,6 +68,14 @@ object ApkIconExtractor {
     private const val MAX_ARSC_CHUNKS = 65_536
     private const val MAX_XML_CHUNKS = 32_768
     private const val MAX_ADAPTIVE_XML_CANDIDATES = 8
+    private const val MAX_SPARSE_TYPE_ENTRIES = 65_536L
+    private const val MAX_TIER1_XML_FILES = 64
+    private const val MAX_TIER1_XML_REFS = 64
+    private const val MAX_TIER1_RASTER_CHECKS = 16
+
+    /** Test hook overriding removable-volume detection. */
+    @Volatile
+    internal var isRemovableVolumeOverride: ((File) -> Boolean)? = null
 
     // Little-endian Android resource chunk types
     private const val RES_STRING_POOL_TYPE = 0x0001
@@ -80,28 +93,75 @@ object ApkIconExtractor {
     private const val ENTRY_FLAG_COMPACT = 0x0008
 
     // Res_value dataType constants
+    private const val DATA_TYPE_NULL = 0x00
     private const val DATA_TYPE_REFERENCE = 0x01
+    private const val DATA_TYPE_ATTRIBUTE = 0x02
     private const val DATA_TYPE_STRING = 0x03
+    private const val DATA_TYPE_DYNAMIC_REFERENCE = 0x07
     private const val DATA_TYPE_FIRST_COLOR_INT = 0x1c
     private const val DATA_TYPE_LAST_COLOR_INT = 0x1f
+    private const val DATA_TYPE_COMPLEX_MARKER = -1
 
     // Framework attribute resource IDs
     private const val ATTR_ANDROID_ICON = 0x01010002
+    private const val ATTR_ANDROID_NAME = 0x01010003
     private const val ATTR_ANDROID_ROUND_ICON = 0x0101052c
     private const val ATTR_ANDROID_DRAWABLE = 0x01010199
+    private const val ATTR_ANDROID_PATH_DATA = 0x01010405
 
     private val RASTER_ICON_EXTENSIONS = setOf("png", "webp", "jpg", "jpeg", "gif", "bmp")
+
+    private val ALLOWED_DRAWABLE_ROOT_TAGS = setOf(
+        "vector",
+        "gradient",
+        "adaptive-icon",
+        "bitmap",
+        "layer-list",
+        "inset",
+        "scale",
+        "clip",
+        "rotate",
+        "selector",
+        "level-list",
+        "shape",
+        "nine-patch",
+        "ripple",
+        "transition",
+        "animated-vector",
+        "animated-selector",
+        "color",
+        "animation-list",
+        "animated-rotate",
+    )
 
     /** Extracts the embedded app icon from a local `.apk` [file] as a square [Bitmap], or `null` if none is embedded. */
     suspend fun extractIconBitmap(
         context: Context,
         file: File,
         targetSizePx: Int = DEFAULT_ICON_SIZE_PX,
-    ): Bitmap? = withTimeout(INSPECT_TIMEOUT_MS) {
+    ): Bitmap? = withTimeoutOrNull(INSPECT_TIMEOUT_MS) {
         val appCtx = context.applicationContext ?: context
-        if (!ApkInspector.isRegularFileNoFollow(file) || !file.canRead()) return@withTimeout null
-        if (ApkInspector.isAppPrivateFile(appCtx, file) || isRestrictedAndroidAppPath(file)) return@withTimeout null
+        if (!ApkInspector.isRegularFileNoFollow(file) || !file.canRead()) return@withTimeoutOrNull null
+        if (ApkInspector.isAppPrivateFile(appCtx, file) || isRestrictedAndroidAppPath(file)) return@withTimeoutOrNull null
         extractValidatedFileIconBitmap(appCtx, file, targetSizePx.coerceIn(32, 1024))
+    }
+
+    internal fun isRemovableVolume(context: Context, file: File): Boolean {
+        isRemovableVolumeOverride?.let { return it(file) }
+        if (Build.FINGERPRINT == "robolectric") return false
+        val vol = runCatching {
+            context.getSystemService(StorageManager::class.java)?.getStorageVolume(file)
+        }.getOrNull()
+        if (vol != null) return vol.isRemovable
+        val norm = FsPath.normalize(runCatching { file.canonicalPath }.getOrDefault(file.absolutePath))
+        val primary = FsPath.normalize(
+            runCatching { Environment.getExternalStorageDirectory().canonicalPath }.getOrDefault("/storage/emulated/0"),
+        )
+        val cache = FsPath.normalize(
+            runCatching { context.cacheDir.canonicalPath }.getOrDefault(context.cacheDir.absolutePath),
+        )
+        if (FsPath.isWithin(primary, norm) || FsPath.isWithin(cache, norm)) return false
+        return norm.startsWith("/storage/") && !norm.startsWith("/storage/emulated/")
     }
 
     private fun isRestrictedAndroidAppPath(file: File): Boolean {
@@ -116,12 +176,12 @@ object ApkIconExtractor {
         openInput: () -> InputStream,
         targetSizePx: Int = DEFAULT_ICON_SIZE_PX,
         maxBytes: Long = ApkInspector.LOCAL_DOC_STAGE_MAX_BYTES,
-    ): Bitmap? = withTimeout(INSPECT_TIMEOUT_MS) {
+    ): Bitmap? = withTimeoutOrNull(INSPECT_TIMEOUT_MS) {
         val appCtx = context.applicationContext ?: context
         val dir = File(appCtx.cacheDir, "apk-inspect").apply { mkdirs() }
         val tmp = File.createTempFile("icon-", ".apk", dir)
         try {
-            if (!ApkInspector.isRegularFileNoFollow(tmp)) return@withTimeout null
+            if (!ApkInspector.isRegularFileNoFollow(tmp)) return@withTimeoutOrNull null
             val copied = openInput().use { input ->
                 tmp.outputStream().use { out ->
                     val buf = ByteArray(64 * 1024)
@@ -137,7 +197,7 @@ object ApkIconExtractor {
                     total > 0L
                 }
             }
-            if (!copied || !ApkInspector.isRegularFileNoFollow(tmp)) return@withTimeout null
+            if (!copied || !ApkInspector.isRegularFileNoFollow(tmp)) return@withTimeoutOrNull null
             extractValidatedFileIconBitmap(appCtx, tmp, targetSizePx.coerceIn(32, 1024))
         } finally {
             tmp.delete()
@@ -153,7 +213,8 @@ object ApkIconExtractor {
         if (!zipCheck.zipValid || zipCheck.truncated) return null
         coroutineContext.ensureActive()
 
-        val pkgInfo = queryPackageArchiveInfo(appCtx.packageManager, file.path)
+        val removable = isRemovableVolume(appCtx, file)
+        val pkgInfo = if (removable) null else queryPackageArchiveInfo(appCtx.packageManager, file.path)
         val pmIconRes = pkgInfo?.applicationInfo?.icon ?: 0
         if (pkgInfo != null && (pmIconRes ushr 24) == 0x01) {
             return null
@@ -165,7 +226,14 @@ object ApkIconExtractor {
             (peekManifestIconRef(file) as? ManifestIconRef.ResourceId)?.resId ?: 0
         }
 
-        if (tier1IconRes != 0 && (tier1IconRes ushr 24) != 0x01) {
+        // Skip platform ResourcesProvider/ApkAssets completely on removable storage (deterministic
+        // ZipFile close avoids vold SIGKILL on USB unmount) and for pure-raster icons without XML
+        // drawables (avoiding GC-retained ApkAssets FDs/mmaps on primary storage too).
+        if (!removable &&
+            tier1IconRes != 0 &&
+            (tier1IconRes ushr 24) != 0x01 &&
+            !isPureRasterIconResource(file, tier1IconRes)
+        ) {
             loadIconViaResourcesProvider(appCtx, file, pkgInfo?.packageName, tier1IconRes, targetSizePx)?.let {
                 return it
             }
@@ -179,6 +247,15 @@ object ApkIconExtractor {
         ) ?: return null
         return decodeResolvedZipIcon(resolved, targetSizePx)
     }
+
+    /** True when [resId] resolves in `resources.arsc` exclusively to raster icon paths (no XML drawables). */
+    private fun isPureRasterIconResource(file: File, resId: Int): Boolean = runCatching {
+        ZipFile(file, StandardCharsets.ISO_8859_1).use { zip ->
+            val arscBytes = readBoundedZipEntry(zip, "resources.arsc", MAX_ARSC_BYTES) ?: return@use false
+            val candidates = resolveResourceTableIconCandidates(arscBytes, resId)
+            candidates.isNotEmpty() && candidates.all { isSafeRasterEntryPath(it.path) }
+        }
+    }.getOrDefault(false)
 
     private fun peekManifestIconRef(file: File): ManifestIconRef? = runCatching {
         ZipFile(file, StandardCharsets.ISO_8859_1).use { zip ->
@@ -227,11 +304,11 @@ object ApkIconExtractor {
                                 targetSizePx,
                             )
                         }
-                        if (assetPath.endsWith(".xml", ignoreCase = true) &&
-                            !isSafeTier1XmlAsset(file, assetPath)
-                        ) {
+                        if (!isSafeTier1XmlAsset(file, assetPath)) {
                             return@use null
                         }
+                    } else if (!resolvedVal) {
+                        return@use null
                     }
                     val drawable = runCatching {
                         isolatedRes.getDrawableForDensity(iconRes, DisplayMetrics.DENSITY_XXXHIGH, null)
@@ -261,30 +338,240 @@ object ApkIconExtractor {
         }
     }.getOrDefault(false)
 
-    private fun isSafeTier1XmlAsset(file: File, xmlPath: String): Boolean = runCatching {
+    /**
+     * Fail-closed validator for any binary XML drawable passed to Tier-1 [ResourcesProvider]:
+     * verifies the XML root tag is a recognized drawable type, recursively walks nested XML
+     * drawables and referenced app `0x7f...` resource IDs with depth/cycle caps, ensures every
+     * referenced app `0x7f...` ID is actually defined in the APK's own `resources.arsc` (preventing
+     * nested host-package resource bleed-through), and checks every reachable raster asset against
+     * [MAX_ICON_ENTRY_BYTES] and [MAX_ICON_DECODE_DIM].
+     */
+    internal fun isSafeTier1XmlAsset(file: File, xmlPath: String): Boolean = runCatching {
         if (!isSafeXmlEntryPath(xmlPath)) return@runCatching false
         ZipFile(file, StandardCharsets.ISO_8859_1).use { zip ->
-            val xmlBytes = readBoundedZipEntry(zip, xmlPath, MAX_AXML_BYTES) ?: return@use false
-            val adaptive = parseAdaptiveIconAxml(xmlBytes) ?: return@use true
             val arscBytes = readBoundedZipEntry(zip, "resources.arsc", MAX_ARSC_BYTES)
-            for (layer in listOf(adaptive.background, adaptive.foreground)) {
-                val paths = when (layer) {
-                    is AdaptiveLayerValue.DirectPath -> listOf(layer.path)
-                    is AdaptiveLayerValue.Reference -> if (arscBytes != null) {
-                        resolveResourceTableIconCandidates(arscBytes, layer.resId).map { it.path }
-                    } else {
-                        emptyList()
-                    }
-                    else -> emptyList()
-                }
-                for (layerPath in paths.filter(::isSafeRasterEntryPath).distinct().take(MAX_ADAPTIVE_XML_CANDIDATES)) {
-                    val layerBytes = readBoundedZipEntry(zip, layerPath, MAX_ICON_ENTRY_BYTES) ?: return@use false
-                    if (!hasSafeImageDimensions(layerBytes)) return@use false
-                }
-            }
-            true
+            val visitedXml = HashSet<String>()
+            val visitedRes = HashSet<Int>()
+            val validatedRaster = HashSet<String>()
+            val chunkBudget = IntArray(1) { MAX_ARSC_CHUNKS }
+            validateTier1DrawableXml(
+                zip = zip,
+                arscBytes = arscBytes,
+                xmlPath = xmlPath,
+                remainingDepth = 4,
+                visitedXml = visitedXml,
+                visitedRes = visitedRes,
+                validatedRaster = validatedRaster,
+                chunkBudget = chunkBudget,
+            )
         }
     }.getOrDefault(false)
+
+    private fun validateTier1DrawableXml(
+        zip: ZipFile,
+        arscBytes: ByteArray?,
+        xmlPath: String,
+        remainingDepth: Int,
+        visitedXml: MutableSet<String>,
+        visitedRes: MutableSet<Int>,
+        validatedRaster: MutableSet<String>,
+        chunkBudget: IntArray,
+    ): Boolean {
+        if (remainingDepth < 0 || !isSafeXmlEntryPath(xmlPath)) return false
+        if (!visitedXml.add(xmlPath)) return true
+        if (visitedXml.size > MAX_TIER1_XML_FILES) return false
+        val xmlBytes = readBoundedZipEntry(zip, xmlPath, MAX_AXML_BYTES) ?: return false
+        val inspection = parseDrawableAxmlInspection(xmlBytes) ?: return false
+        if (inspection.rootTag !in ALLOWED_DRAWABLE_ROOT_TAGS) return false
+
+        for (rawStr in inspection.stringValues) {
+            if (looksLikeAssetPath(rawStr) &&
+                !validateTier1AssetPath(
+                    zip = zip,
+                    arscBytes = arscBytes,
+                    path = rawStr,
+                    remainingDepth = remainingDepth - 1,
+                    visitedXml = visitedXml,
+                    visitedRes = visitedRes,
+                    validatedRaster = validatedRaster,
+                    chunkBudget = chunkBudget,
+                )
+            ) {
+                return false
+            }
+        }
+
+        for (refId in inspection.referenceIds) {
+            if (refId == 0) return false
+            if ((refId ushr 24) == 0x01) continue // Android framework resource
+            if (refId in visitedRes) continue
+            if (visitedRes.size >= MAX_TIER1_XML_REFS) return false
+            visitedRes += refId
+            if (arscBytes == null) return false
+            val matches = resolveArscValues(
+                arsc = arscBytes,
+                resId = refId,
+                remainingDepth = 4,
+                visited = HashSet(),
+                chunkBudget = chunkBudget,
+            )
+            // Fail closed if the APK does not define the nested app resource ID in its own resources.arsc
+            // (which would otherwise fall through to Wayfinder's host resources via isolatedRes).
+            if (matches.isEmpty()) return false
+            for (match in matches) {
+                if (match.dataType != DATA_TYPE_STRING) continue
+                val targetPath = match.globalPool.get(match.second) ?: continue
+                if (looksLikeAssetPath(targetPath) &&
+                    !validateTier1AssetPath(
+                        zip = zip,
+                        arscBytes = arscBytes,
+                        path = targetPath,
+                        remainingDepth = remainingDepth - 1,
+                        visitedXml = visitedXml,
+                        visitedRes = visitedRes,
+                        validatedRaster = validatedRaster,
+                        chunkBudget = chunkBudget,
+                    )
+                ) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun validateTier1AssetPath(
+        zip: ZipFile,
+        arscBytes: ByteArray?,
+        path: String,
+        remainingDepth: Int,
+        visitedXml: MutableSet<String>,
+        visitedRes: MutableSet<Int>,
+        validatedRaster: MutableSet<String>,
+        chunkBudget: IntArray,
+    ): Boolean {
+        if (isSafeRasterEntryPath(path)) {
+            if (!validatedRaster.add(path)) return true
+            if (validatedRaster.size > MAX_TIER1_RASTER_CHECKS) return false
+            val bytes = readBoundedZipEntry(zip, path, MAX_ICON_ENTRY_BYTES) ?: return false
+            return hasSafeImageDimensions(bytes)
+        }
+        if (isSafeXmlEntryPath(path)) {
+            return validateTier1DrawableXml(
+                zip = zip,
+                arscBytes = arscBytes,
+                xmlPath = path,
+                remainingDepth = remainingDepth,
+                visitedXml = visitedXml,
+                visitedRes = visitedRes,
+                validatedRaster = validatedRaster,
+                chunkBudget = chunkBudget,
+            )
+        }
+        return false
+    }
+
+    private fun looksLikeAssetPath(value: String): Boolean {
+        val trimmed = value.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.startsWith("res/") ||
+            trimmed.startsWith("r/") ||
+            trimmed.startsWith("assets/") ||
+            trimmed.startsWith("/") ||
+            trimmed.contains("../") ||
+            trimmed.contains('\\')
+        ) {
+            return true
+        }
+        val ext = trimmed.substringAfterLast('.', "").lowercase(Locale.US)
+        return ext in RASTER_ICON_EXTENSIONS || ext == "xml"
+    }
+
+    private data class DrawableAxmlInspection(
+        val rootTag: String,
+        val referenceIds: List<Int>,
+        val stringValues: List<String>,
+    )
+
+    private fun parseDrawableAxmlInspection(axml: ByteArray): DrawableAxmlInspection? = runCatching {
+        if (axml.size < 8 || u16(axml, 0) != RES_XML_TYPE) return null
+        val fileHeaderSize = u16(axml, 2)
+        val totalSize = u32(axml, 4).toLong() and 0xFFFFFFFFL
+        if (fileHeaderSize < 8 || totalSize < fileHeaderSize || totalSize > axml.size) return null
+        val limit = totalSize.toInt()
+
+        var pool: BinaryStringPool? = null
+        var resIds = IntArray(0)
+        var rootTag: String? = null
+        val refs = LinkedHashSet<Int>()
+        val strings = LinkedHashSet<String>()
+
+        var pos = fileHeaderSize
+        var chunks = 0
+        while (limit - pos >= 8 && chunks++ < MAX_XML_CHUNKS) {
+            val type = u16(axml, pos)
+            val headerSize = u16(axml, pos + 2)
+            val chunkSize = u32(axml, pos + 4).toLong() and 0xFFFFFFFFL
+            if (headerSize < 8 || chunkSize < headerSize || chunkSize > (limit - pos).toLong()) return null
+            val chunkEnd = pos + chunkSize.toInt()
+
+            when (type) {
+                RES_STRING_POOL_TYPE -> if (pool == null) pool = BinaryStringPool.parse(axml, pos, chunkEnd)
+                RES_XML_RESOURCE_MAP_TYPE -> {
+                    val count = ((chunkEnd - (pos + headerSize)) / 4).coerceIn(0, 4096)
+                    resIds = IntArray(count) { idx -> u32(axml, pos + headerSize + idx * 4) }
+                }
+                RES_XML_START_ELEMENT_TYPE -> {
+                    val sp = pool ?: return null
+                    if (chunkEnd - (pos + headerSize) < 20) return null
+                    val extBase = pos + headerSize
+                    val tag = sp.get(u32(axml, extBase + 4)) ?: return null
+                    if (rootTag == null) rootTag = tag
+                    val attrStart = u16(axml, extBase + 8)
+                    val attrSize = u16(axml, extBase + 10)
+                    val attrCount = u16(axml, extBase + 12)
+                    if (attrCount > 256 || (attrCount > 0 && (attrSize < 20 || extBase + attrStart > chunkEnd))) {
+                        return null
+                    }
+                    for (i in 0 until attrCount) {
+                        val aPos = extBase + attrStart + i * attrSize
+                        if (aPos + 20 > chunkEnd) return null
+                        val attrNameIdx = u32(axml, aPos + 4)
+                        val attrResId = if (attrNameIdx in resIds.indices) resIds[attrNameIdx] else 0
+                        val dt = u8(axml, aPos + 15)
+                        val data = u32(axml, aPos + 16)
+                        when (dt) {
+                            DATA_TYPE_REFERENCE, DATA_TYPE_DYNAMIC_REFERENCE -> {
+                                if (data != 0) {
+                                    refs += data
+                                    if (refs.size > MAX_TIER1_XML_REFS) return null
+                                }
+                            }
+                            DATA_TYPE_ATTRIBUTE -> {
+                                if (data != 0 && (data ushr 24) != 0x01) {
+                                    refs += data
+                                    if (refs.size > MAX_TIER1_XML_REFS) return null
+                                }
+                            }
+                            DATA_TYPE_STRING -> {
+                                if (attrResId != ATTR_ANDROID_NAME && attrResId != ATTR_ANDROID_PATH_DATA) {
+                                    sp.get(data)?.takeIf { it.isNotBlank() }?.let { s ->
+                                        if (looksLikeAssetPath(s)) {
+                                            strings += s
+                                            if (strings.size > MAX_TIER1_XML_REFS) return null
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            pos = chunkEnd
+        }
+        val tag = rootTag ?: return null
+        DrawableAxmlInspection(tag, refs.toList(), strings.toList())
+    }.getOrNull()
 
     private fun hasSafeImageDimensions(bytes: ByteArray): Boolean {
         if (bytes.isEmpty()) return false
@@ -537,35 +824,30 @@ object ApkIconExtractor {
     private fun readBoundedZipEntry(zip: ZipFile, entryName: String, maxBytes: Int): ByteArray? {
         val entry = zip.getEntry(entryName) ?: return null
         if (entry.isDirectory) return null
-        if (entry.size > maxBytes.toLong()) return null
+        val declared = entry.size
+        if (declared > maxBytes.toLong()) return null
+        val effectiveLimit = if (declared > 0L) min(maxBytes.toLong(), declared).toInt() else maxBytes
         return zip.getInputStream(entry).use { inp ->
-            val declared = entry.size
-            if (declared in 1L..maxBytes.toLong()) {
-                val expected = declared.toInt()
-                val exact = ByteArray(expected)
-                var offset = 0
-                while (offset < expected) {
-                    val n = inp.read(exact, offset, expected - offset)
-                    if (n < 0) break
-                    offset += n
-                }
-                if (offset == expected) {
-                    // Reject crafted entries whose deflated stream exceeds their declared CEN size.
-                    return@use if (inp.read() < 0) exact else null
-                }
-                return@use exact.copyOf(offset).takeIf { it.isNotEmpty() }
-            }
-            val out = ByteArrayOutputStream(4096)
-            val buf = ByteArray(16 * 1024)
+            val chunks = ArrayList<ByteArray>()
+            val scratch = ByteArray(min(64 * 1024, maxBytes).coerceAtLeast(1024))
             var total = 0
             while (true) {
-                val n = inp.read(buf)
+                val n = inp.read(scratch)
                 if (n < 0) break
+                if (n == 0) continue
+                if (total + n > effectiveLimit) return@use null
+                chunks += scratch.copyOf(n)
                 total += n
-                if (total > maxBytes) return@use null
-                out.write(buf, 0, n)
             }
-            out.toByteArray().takeIf { it.isNotEmpty() }
+            if (total == 0) return@use null
+            if (chunks.size == 1) return@use chunks[0]
+            val result = ByteArray(total)
+            var offset = 0
+            for (chunk in chunks) {
+                System.arraycopy(chunk, 0, result, offset, chunk.size)
+                offset += chunk.size
+            }
+            result
         }
     }
 
@@ -878,13 +1160,14 @@ object ApkIconExtractor {
             pos = chunkEnd
         }
 
-        if (directMatches.isNotEmpty() || remainingDepth == 0) return directMatches
-        val resolvedAliases = ArrayList<RawArscMatch>()
+        if (remainingDepth == 0 || aliasIds.isEmpty()) return directMatches
+        val combined = ArrayList<RawArscMatch>(directMatches.size + aliasIds.size)
+        combined += directMatches
         for (alias in aliasIds) {
             if (visited.size >= MAX_ARSC_ALIAS_LOOKUPS || chunkBudget[0] <= 0) break
-            resolvedAliases += resolveArscValues(arsc, alias, remainingDepth - 1, visited, chunkBudget)
+            combined += resolveArscValues(arsc, alias, remainingDepth - 1, visited, chunkBudget)
         }
-        return resolvedAliases
+        return combined
     }
 
     private fun scanPackageTypeChunks(
@@ -928,6 +1211,7 @@ object ApkIconExtractor {
                         entryCount = entryCount,
                         entriesStart = entriesStart,
                         targetEntryIdx = targetEntryIdx,
+                        chunkBudget = chunkBudget,
                     )
                     if (entryPos >= 0 && chunkEnd - entryPos >= 8) {
                         val entryFlags = u16(arsc, entryPos + 2)
@@ -936,10 +1220,12 @@ object ApkIconExtractor {
                             val data = u32(arsc, entryPos + 4)
                             if (dt == DATA_TYPE_REFERENCE && data != 0) {
                                 aliasOut += data
-                            } else {
+                            } else if (dt != DATA_TYPE_NULL) {
                                 directOut += RawArscMatch(dt, data, density, globalPool)
                             }
-                        } else if ((entryFlags and ENTRY_FLAG_COMPLEX) == 0) {
+                        } else if ((entryFlags and ENTRY_FLAG_COMPLEX) != 0) {
+                            directOut += RawArscMatch(DATA_TYPE_COMPLEX_MARKER, 0, density, globalPool)
+                        } else {
                             val entryHeaderSize = u16(arsc, entryPos)
                             val valPos = entryPos + entryHeaderSize
                             if (entryHeaderSize >= 8 && valPos >= entryPos && chunkEnd - valPos >= 8) {
@@ -947,7 +1233,7 @@ object ApkIconExtractor {
                                 val data = u32(arsc, valPos + 4)
                                 if (dt == DATA_TYPE_REFERENCE && data != 0) {
                                     aliasOut += data
-                                } else {
+                                } else if (dt != DATA_TYPE_NULL) {
                                     directOut += RawArscMatch(dt, data, density, globalPool)
                                 }
                             }
@@ -968,6 +1254,7 @@ object ApkIconExtractor {
         entryCount: Long,
         entriesStart: Long,
         targetEntryIdx: Int,
+        chunkBudget: IntArray,
     ): Int {
         if (entryCount <= 0L || entriesStart < headerSize.toLong() || entriesStart >= (chunkEnd - chunkStart).toLong()) {
             return -1
@@ -995,15 +1282,28 @@ object ApkIconExtractor {
                 raw16.toLong() * 4L
             }
             else -> {
-                // isSparse: per AOSP ResourceTypes.h, ResTable_sparseTypeEntry is always 4 bytes (uint16 idx, uint16 offset/4).
-                val maxPairs = min(entryCount, ((entriesBase - offsetsBase) / 4).toLong().coerceAtLeast(0L)).toInt()
+                // isSparse: per AOSP ResourceTypes.h, ResTable_sparseTypeEntry is always 4 bytes
+                // (uint16 idx, uint16 offset/4), sorted ascending by idx (at most 65,536 entries).
+                val maxPairs = minOf(
+                    entryCount,
+                    ((entriesBase - offsetsBase) / 4).toLong().coerceAtLeast(0L),
+                    MAX_SPARSE_TYPE_ENTRIES,
+                ).toInt()
+                var lo = 0
+                var hi = maxPairs - 1
                 var found = -1L
-                for (i in 0 until maxPairs) {
-                    val slot = offsetsBase + i * 4
-                    if (u16(arsc, slot) == targetEntryIdx) {
-                        val off16 = u16(arsc, slot + 2)
-                        if (off16 != 0xFFFF) found = off16.toLong() * 4L
-                        break
+                while (lo <= hi && chunkBudget[0]-- > 0) {
+                    val mid = (lo + hi) ushr 1
+                    val slot = offsetsBase + mid * 4
+                    val idx = u16(arsc, slot)
+                    when {
+                        idx == targetEntryIdx -> {
+                            val off16 = u16(arsc, slot + 2)
+                            if (off16 != 0xFFFF) found = off16.toLong() * 4L
+                            break
+                        }
+                        idx < targetEntryIdx -> lo = mid + 1
+                        else -> hi = mid - 1
                     }
                 }
                 if (found < 0L) return -1 else found

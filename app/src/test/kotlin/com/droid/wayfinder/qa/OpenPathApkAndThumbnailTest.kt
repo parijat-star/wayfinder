@@ -74,9 +74,12 @@ class OpenPathApkAndThumbnailTest {
     private fun harness(extras: Map<String, Any?> = emptyMap()) = VmHarness(extras).also { harnesses += it }
 
     @After fun tearDown() {
-        harnesses.forEach { it.close() }
-        MainActivity.hasAccessOverride = null
-        SingletonImageLoader.reset()
+        try {
+            harnesses.forEach { it.close() }
+        } finally {
+            MainActivity.hasAccessOverride = null
+            SingletonImageLoader.reset()
+        }
     }
 
     @Test fun navigatingToApkOpensEnclosingFolderWithApkSelected() {
@@ -497,6 +500,16 @@ class OpenPathApkAndThumbnailTest {
         // Details view shows standard row icons rather than APK thumbnails.
         composeRule.onNodeWithText("featured.apk").assertExists()
         composeRule.onNodeWithText("headless.apk").assertExists()
+        assertEquals(0, composeRule.onAllNodesWithTag(APK_THUMB_LOADED_TAG, useUnmergedTree = true).fetchSemanticsNodes().size)
+
+        // List view also keeps standard row icons rather than APK thumbnails.
+        composeRule.runOnIdle {
+            h.vm.setViewMode(ViewMode.List)
+        }
+        composeRule.waitForIdle()
+        h.settle()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("featured.apk").assertExists()
         assertEquals(0, composeRule.onAllNodesWithTag(APK_THUMB_LOADED_TAG, useUnmergedTree = true).fetchSemanticsNodes().size)
 
         // Switching to Grid view renders the embedded icon thumbnail for featured.apk, while headless.apk keeps the fallback icon.
