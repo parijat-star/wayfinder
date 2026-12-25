@@ -32,6 +32,7 @@ import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.Marks
 import com.droid.wayfinder.data.RemoteUri
 import com.droid.wayfinder.data.Settings
+import com.droid.wayfinder.data.TrashManager
 import com.droid.wayfinder.data.WidgetCollection
 import com.droid.wayfinder.data.WidgetFileItem
 import com.droid.wayfinder.ui.BrowserViewModel
@@ -70,7 +71,7 @@ object CollectionWidgetItemsLoader {
             ?: runCatching { Environment.getExternalStorageDirectory().path }.getOrDefault("/storage/emulated/0")
 
     fun trashRoot(primaryRoot: String = primaryStorageRoot()): String =
-        File(primaryRoot, ".Wayfinder-Trash").path
+        File(primaryRoot, TrashManager.TRASH_DIR_NAME).path
 
     @Volatile
     private var cachedMarksSnapshot: Pair<String?, Marks>? = null
@@ -108,6 +109,7 @@ object CollectionWidgetItemsLoader {
         val canonicalRoot = runCatching { File(matchedRoot).canonicalPath }.getOrNull() ?: return false
         if (!FsPath.isWithin(canonicalRoot, canonicalTarget)) return false
         if (MainActivity.isPrivateAppPath(context, canonicalTarget)) return false
+        if (canonicalTarget.split('/').any { TrashManager.isTrashDirName(it) }) return false
         val canonicalTrash = runCatching { File(trash).canonicalPath }.getOrDefault(trash)
         if (FsPath.isWithin(canonicalTrash, canonicalTarget)) return false
         return true

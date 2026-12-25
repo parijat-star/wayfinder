@@ -127,7 +127,11 @@
       Optional runtime permission used strictly to detect whether a paired smartphone is currently connected so Wayfinder can display Cross-Device or USB file-transfer mount shortcuts in the sidebar. Bluetooth is never used to infer, derive, or track physical location.
     </li>
     <li>
-      <strong>Network Access (<code>INTERNET</code>, <code>ACCESS_NETWORK_STATE</code>, <code>ACCESS_WIFI_STATE</code>, <code>CHANGE_WIFI_MULTICAST_STATE</code>):</strong>
+      <strong>Local Network Access (<code>ACCESS_LOCAL_NETWORK</code>):</strong>
+      Optional runtime permission on Android 17+ requested strictly on demand when you explicitly discover nearby SMB shares or connect to a local-network SMB, WebDAV/WebDAVS, or FTP/FTPS server on your Wi-Fi or Ethernet LAN. It is never requested on app launch and is not required for local files, archives, or cloud storage.
+    </li>
+    <li>
+      <strong>Network Access (<code>INTERNET</code>, <code>ACCESS_NETWORK_STATE</code>, <code>ACCESS_WIFI_STATE</code>):</strong>
       Used exclusively when you explicitly discover local-network SMB shares (mDNS / NetBIOS discovery on your local LAN), sign in to Microsoft OneDrive or Dropbox (communicating directly over HTTPS with Microsoft's or Dropbox's OAuth 2.0 + PKCE and REST API endpoints with zero intermediary servers), or connect to an SMB, WebDAV/WebDAVS, or FTP/FTPS server that you configure yourself. Files and credentials are transmitted only to the servers, cloud accounts, or applications you explicitly choose.
     </li>
     <li>

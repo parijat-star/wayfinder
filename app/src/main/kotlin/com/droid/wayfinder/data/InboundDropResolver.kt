@@ -61,7 +61,7 @@ object InboundDropResolver {
      * Returns true when [path] can accept an inbound cross-app drop from an external application:
      * writable local/remote/SAF directories and the Phone Quick Share root (`phone://`), while
      * rejecting virtual roots (`trash://`, `starred://`, `recents://`, `smb://`, `tag://`),
-     * `.Wayfinder-Trash` storage directories, archives, and bare `smb://host` server roots without a share.
+     * `.trash-storage` and `.Wayfinder-Trash` storage directories, archives, and bare `smb://host` server roots without a share.
      */
     fun isAcceptableExternalDropTarget(path: String): Boolean {
         if (path.isBlank() || path.contains('\u0000')) return false

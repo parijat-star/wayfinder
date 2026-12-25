@@ -91,6 +91,17 @@ class ParserFuzzTest {
         val (h, p) = RemoteUri.splitAuthority(s, 21)
         assertTrue(p in 1..65535)
         assertNotNull(h)
+        // Android 17 local-network host & path classifier must also be total and consistent with RemoteUri.
+        com.droid.wayfinder.data.LocalNetworkAccess.isLocalNetworkHost(s)
+        com.droid.wayfinder.data.LocalNetworkAccess.isLocalNetworkHost(h)
+        com.droid.wayfinder.data.LocalNetworkAccess.hostOfRemotePath(s)
+        com.droid.wayfinder.data.LocalNetworkAccess.requiresPermissionForServerPath(s)
+        if (a != null) {
+            assertEquals(
+                com.droid.wayfinder.data.LocalNetworkAccess.requiresPermission(a.protocol, a.host),
+                com.droid.wayfinder.data.LocalNetworkAccess.requiresPermissionForServerPath(a.rootPath),
+            )
+        }
     }
 
     // ------------------------------------------------------------------ FsPath
@@ -186,12 +197,39 @@ class ParserFuzzTest {
 
     @Test
     fun trashOriginValidation() = k.run("TrashManager.validOrigin", 30_000, { r -> "/" + k.input(r, 40) }, k.corpus) { raw ->
-        val trash = "/storage/emulated/0/.Wayfinder-Trash"
+        val trash = "/storage/emulated/0/.trash-storage"
         val o = TrashManager.validOrigin(raw, trash) ?: return@run
         assertTrue(o.startsWith("/"))
-        assertTrue(o.split('/').drop(1).all { FsPath.isSafeName(it) })
+        assertTrue(o.split('/').drop(1).all { FsPath.isSafeName(it) && !TrashManager.isTrashDirName(it) })
         assertFalse(FsPath.isWithin(trash, o))
+        assertFalse(TrashManager.isWithinIgnoreCase(trash, o))
         assertFalse("origin must already be normalised: ${k.escape(o)}", o.contains("//") || (o.length > 1 && o.endsWith("/")))
+    }
+
+    @Test
+    fun trashNamePrefixAndFormattingFuzz() = k.run("TrashManager.parseAndBuild", 20_000, { r ->
+        if (r.nextBoolean()) ".trashed-${r.nextLong()}-${k.input(r, 64)}" else k.input(r, 300)
+    }, k.corpus) { raw ->
+        val parsed = TrashManager.parseTrashedName(raw)
+        if (parsed != null) {
+            assertTrue(parsed.expiresEpochSec >= 0L)
+            assertTrue(FsPath.isSafeName(parsed.originalName))
+            assertEquals(parsed.originalName, TrashManager.cleanTrashPrefix(raw))
+        }
+        val cleanInput = raw.filter { it != '/' && it != '\u0000' }.ifEmpty { "file.txt" }.let {
+            if (it == "." || it == "..") "dot" else it
+        }
+        val built = TrashManager.buildTrashedName(1_800_000_000L, cleanInput)
+        val builtBytes = built.toByteArray(Charsets.UTF_8)
+        assertTrue("Exceeded 255 UTF-8 bytes: ${builtBytes.size}", builtBytes.size <= FsPath.MAX_NAME_BYTES)
+        assertFalse("Dangling trailing high surrogate", built.last().isHighSurrogate())
+        assertNotNull("Built name must parse back: ${k.escape(built)}", TrashManager.parseTrashedName(built))
+
+        val restoredCollision = TrashManager.buildRestoredCollisionName(cleanInput, 1)
+        val restoredBytes = restoredCollision.toByteArray(Charsets.UTF_8)
+        assertTrue("Restored collision exceeded 255 UTF-8 bytes: ${restoredBytes.size}", restoredBytes.size <= FsPath.MAX_NAME_BYTES)
+        assertFalse("Dangling trailing high surrogate in restored collision", restoredCollision.last().isHighSurrogate())
+        assertTrue("Restored collision must be safe name: ${k.escape(restoredCollision)}", FsPath.isSafeName(restoredCollision))
     }
 
     // ------------------------------------------------------------------ FTP
@@ -504,7 +542,7 @@ class ParserFuzzTest {
                 if (resolved.startsWith("/")) {
                     val localPart = FsPath.zipSplit(resolved)?.first ?: resolved
                     val segs = localPart.split('/').filter { it.isNotEmpty() }
-                    assertTrue("dot/trash segment in resolved: ${k.escape(resolved)}", segs.all { FsPath.isSafeName(it) && it != ".Wayfinder-Trash" })
+                    assertTrue("dot/trash segment in resolved: ${k.escape(resolved)}", segs.all { FsPath.isSafeName(it) && !TrashManager.isTrashDirName(it) })
                     assertFalse(
                         "forbidden local root in resolved: ${k.escape(resolved)}",
                         com.droid.wayfinder.data.DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { FsPath.isWithin(it, localPart) },

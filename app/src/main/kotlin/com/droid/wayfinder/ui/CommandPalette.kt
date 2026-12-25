@@ -259,7 +259,7 @@ fun paletteCommands(
             add(c(vm.str(R.string.palette_network), vm.str(R.string.palette_network_desc), null, Icons.Outlined.Dns) { vm.navigate(FsPath.SMB_ROOT) })
         }
         add(c(vm.str(R.string.nav_trash), vm.str(R.string.palette_trash_desc), null, Icons.Outlined.Delete) { vm.navigate(FsPath.TRASH_ROOT) })
-        add(c(vm.str(R.string.action_empty_trash), vm.str(R.string.palette_empty_trash_desc), null, Icons.Outlined.DeleteForever) { vm.emptyTrash() })
+        add(c(vm.str(R.string.action_empty_trash), vm.str(R.string.palette_empty_trash_desc), null, Icons.Outlined.DeleteForever) { vm.requestEmptyTrash() })
         SortKey.entries.filter { s.isSortKeyAvailable(it, tab.viewMode) }.forEach { k ->
             val l = vm.str(k.labelRes())
             add(c(vm.str(R.string.sort_by_format, l), vm.str(R.string.palette_sort_by_desc, l), null, Icons.Outlined.SortByAlpha) { vm.setSort(k, if (tab.sortKey == k) tab.sortAsc else true) })

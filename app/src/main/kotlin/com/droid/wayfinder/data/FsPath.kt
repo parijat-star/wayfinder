@@ -111,7 +111,8 @@ object FsPath {
         p == "/" -> "/"
         else -> {
             val s = normalize(p).substringAfterLast('/')
-            if (s.endsWith('!')) s.dropLast(1) else s
+            val base = if (s.endsWith('!')) s.dropLast(1) else s
+            if (isLocal(p)) TrashManager.cleanTrashPrefix(base) else base
         }
     }
 
@@ -290,13 +291,23 @@ object FsPath {
             }
             return out
         }
-        // Hide internal `.Wayfinder-Trash/<slot>` segments so Miller columns, pane headers, and Location rows stay rooted at Trash.
+        // Hide internal `.trash-storage/<relParent>` and legacy `.Wayfinder-Trash/<slot>` segments so Miller columns, pane headers, and Location rows stay rooted at Trash.
         val allSegments = n.split('/').filter { it.isNotEmpty() }
-        val trashIdx = allSegments.indexOf(".Wayfinder-Trash")
+        val trashIdx = allSegments.indexOfFirst { TrashManager.isTrashDirName(it) }
         if (trashIdx >= 0 && allSegments.none { it == ".." }) {
             val trashLabel = rootLabels[TRASH_ROOT] ?: "Trash"
             val out = mutableListOf(trashLabel to TRASH_ROOT)
-            if (allSegments.size >= trashIdx + 3) {
+            val after = allSegments.drop(trashIdx + 1)
+            val firstTrashedRel = after.indexOfFirst { TrashManager.parseTrashedName(it.removeSuffix("!")) != null }
+            if (firstTrashedRel >= 0) {
+                val startIdx = trashIdx + 1 + firstTrashedRel
+                var cur = "/" + allSegments.take(startIdx + 1).joinToString("/")
+                out += crumbLabel(allSegments[startIdx]) to cur
+                for (seg in allSegments.drop(startIdx + 1)) {
+                    cur = "$cur/$seg"
+                    out += crumbLabel(seg) to cur
+                }
+            } else if (allSegments[trashIdx].equals(TrashManager.LEGACY_TRASH_DIR_NAME, ignoreCase = true) && allSegments.size >= trashIdx + 3) {
                 var cur = "/" + allSegments.take(trashIdx + 3).joinToString("/")
                 out += crumbLabel(allSegments[trashIdx + 2]) to cur
                 for (seg in allSegments.drop(trashIdx + 3)) {
@@ -341,7 +352,8 @@ object FsPath {
         return displayCrumbs.joinToString(separator) { it.first }
     }
 
-    private fun crumbLabel(seg: String) = if (seg.endsWith('!')) seg.dropLast(1) else seg
+    private fun crumbLabel(seg: String): String =
+        TrashManager.cleanTrashPrefix(if (seg.endsWith('!')) seg.dropLast(1) else seg)
 }
 
 data class ServerInput(val host: String, val user: String?, val path: String)

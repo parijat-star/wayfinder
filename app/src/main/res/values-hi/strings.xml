@@ -1188,4 +1188,16 @@
     <string name="kind_apk">Android ऐप</string>
     <string name="kind_text">टेक्स्ट फ़ाइल</string>
     <string name="kind_other">फ़ाइल</string>
+    <string name="local_network_needed_title">स्थानीय नेटवर्क पहुँच आवश्यक है</string>
+    <string name="local_network_tab_body">स्थानीय नेटवर्क पहुँच की अनुमति दें ताकि Wayfinder आपके Wi-Fi या ईथरनेट नेटवर्क पर SMB, FTP और WebDAV सर्वर से कनेक्ट हो सके। स्थानीय फ़ाइलें और क्लाउड ड्राइव इस अनुमति का उपयोग नहीं करते।</string>
+    <string name="local_network_discovery_body">स्थानीय नेटवर्क पहुँच की अनुमति दें ताकि Wayfinder आपके Wi-Fi या ईथरनेट नेटवर्क पर आस-पास के SMB शेयर खोज सके।</string>
+    <string name="local_network_settings_hint">Android सेटिंग्स में स्थानीय नेटवर्क पहुँच बंद है। कनेक्ट करने के लिए ऐप सेटिंग्स खोलें और आस-पास के डिवाइस या स्थानीय नेटवर्क पहुँच की अनुमति दें।</string>
+    <string name="action_allow_local_network">पहुँच की अनुमति दें</string>
+    <string name="action_open_app_settings">ऐप सेटिंग्स खोलें</string>
+    <string name="trash_banner_notice">ट्रैश में 30 दिनों से अधिक समय से मौजूद आइटम अपने-आप हटा दिए जाएंगे</string>
+    <string name="trash_banner_empty_action">ट्रैश खाली करें</string>
+    <string name="dialog_empty_trash_title">ट्रैश खाली करें?</string>
+    <string name="dialog_empty_trash_message">ट्रैश में मौजूद सभी आइटम स्थायी रूप से हटा दिए जाएंगे और उन्हें पुनर्प्राप्त नहीं किया जा सकता।</string>
+    <string name="settings_trash_sound_title">ट्रैश में भेजते समय ध्वनि चलाएं</string>
+    <string name="settings_trash_sound_subtitle">फ़ाइलों को ट्रैश में हटाते समय सिस्टम ट्रैश ध्वनि प्रभाव चलाएं</string>
 </resources>

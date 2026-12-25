@@ -191,7 +191,10 @@ class TrashSubfolderGuardsTest {
 
         // Command palette Pin action does not pin trashed paths
         paletteCommands(harness.vm, harness.s).first { it.shortcut == "Ctrl+B" }.action()
-        assertTrue("Command palette Ctrl+B must not pin trashed entries", harness.s.pins.none { it.contains(".Wayfinder-Trash") })
+        assertTrue(
+            "Command palette Ctrl+B must not pin trashed entries",
+            harness.s.pins.none { it.contains(".trash-storage") || it.contains(".Wayfinder-Trash") },
+        )
 
         // 4. All ViewModel mutators are blocked inside trashed subfolders
         harness.vm.setSelection(setOf(trashedZipEntry.path))
@@ -238,15 +241,24 @@ class TrashSubfolderGuardsTest {
         harness.vm.dropOn(FsPath.STARRED_ROOT, listOf(trashedNoteEntry.path), copy = false)
         assertFalse("Dragging trashed item onto Starred must be ignored", harness.s.marks.isStarred(trashedNoteEntry.path))
         assertFalse("canPickFolder must reject trashed folders", harness.vm.canPickFolder(trashedNestedPath))
-        assertTrue("recentFolders must exclude .Wayfinder-Trash paths", harness.s.recentFolders.none { it.contains(".Wayfinder-Trash") })
+        assertTrue(
+            "recentFolders must exclude trash paths",
+            harness.s.recentFolders.none { it.contains(".trash-storage") || it.contains(".Wayfinder-Trash") },
+        )
         harness.vm.locateInTree()
-        assertTrue("Sidebar tree must never expand .Wayfinder-Trash or slot dirs", harness.s.tree.expanded.none { it.contains(".Wayfinder-Trash") })
+        assertTrue(
+            "Sidebar tree must never expand trash dirs",
+            harness.s.tree.expanded.none { it.contains(".trash-storage") || it.contains(".Wayfinder-Trash") },
+        )
 
-        // Navigating to raw .Wayfinder-Trash or calling showInEnclosingFolder on top-level Trash item redirects to trash://
+        // Navigating to raw .trash-storage / .Wayfinder-Trash or calling showInEnclosingFolder on top-level Trash item redirects to trash://
         harness.vm.showInEnclosingFolder(trashedProjectPath)
         idle(harness)
         assertEquals("showInEnclosingFolder on top-level Trash item routes to trash://", FsPath.TRASH_ROOT, harness.s.active.path)
         assertEquals(setOf(trashedProjectPath), harness.s.active.selection)
+        harness.vm.navigate(File(harness.root, ".trash-storage").path)
+        idle(harness)
+        assertEquals("Direct navigation to .trash-storage redirects to trash://", FsPath.TRASH_ROOT, harness.s.active.path)
         harness.vm.navigate(File(harness.root, ".Wayfinder-Trash").path)
         idle(harness)
         assertEquals("Direct navigation to .Wayfinder-Trash redirects to trash://", FsPath.TRASH_ROOT, harness.s.active.path)

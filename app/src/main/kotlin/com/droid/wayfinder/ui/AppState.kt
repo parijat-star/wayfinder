@@ -57,6 +57,7 @@ sealed interface Dialog {
     data class Rename(val path: String, val name: String) : Dialog
     data class NewItem(val folder: Boolean) : Dialog
     data class Delete(val paths: List<String>) : Dialog
+    data object EmptyTrash : Dialog
     /**
      * [posix]/[space] are filled for local items; [checksums] (SHA-256 + CRC32) for a single regular file,
      * with [hashProgress] shown while they are being computed; [mediaInfo] for a single audio/video file;
@@ -100,6 +101,8 @@ sealed interface Dialog {
     data class Settings(
         val initialSection: com.droid.wayfinder.data.SettingsSection = com.droid.wayfinder.data.SettingsSection.Integrations,
     ) : Dialog
+    /** Pre-permission rationale or settings-recovery dialog for Android 17+ `ACCESS_LOCAL_NETWORK`. */
+    data class LocalNetworkPermission(val forDiscovery: Boolean = false) : Dialog
 }
 
 sealed interface UiEvent {
@@ -143,6 +146,10 @@ sealed interface UiEvent {
     data object OpenSystemPhoneFiles : UiEvent
     /** Request Android 12+ BLUETOOTH_CONNECT runtime permission for wireless phone detection. */
     data object RequestBluetoothPermission : UiEvent
+    /** Request Android 17+ ACCESS_LOCAL_NETWORK runtime permission for LAN discovery or LAN server connections. */
+    data object RequestLocalNetworkPermission : UiEvent
+    /** Open Wayfinder's system Application Details Settings screen when a runtime permission is permanently denied. */
+    data object OpenAppDetailsSettings : UiEvent
     /** Picker mode: return these local files (already downloaded if remote) to the calling app. */
     data class PickResult(val paths: List<String>) : UiEvent
     /** Folder picker mode (ACTION_OPEN_DOCUMENT_TREE): return the selected directory tree URI to the calling app. */
@@ -227,6 +234,10 @@ data class AppState(
     val phoneConnected: Boolean = false,
     /** True when BLUETOOTH_CONNECT is granted (or not required on API <= 30). */
     val bluetoothPermissionGranted: Boolean = true,
+    /** True when Android 17+ ACCESS_LOCAL_NETWORK is granted (or implicitly allowed on API <= 36). */
+    val localNetworkPermissionGranted: Boolean = true,
+    /** True when Android will no longer display the ACCESS_LOCAL_NETWORK runtime dialog and requires App Settings. */
+    val localNetworkPermissionPermanentlyDenied: Boolean = false,
     /** True when Googlebook Cross-Device `QuickAccessDocumentsProvider` is enabled in `PackageManager`. */
     val quickAccessAvailable: Boolean = false,
     /** Discovered Google Drive accounts on the device. */
@@ -267,6 +278,8 @@ data class AppState(
     val sidebarVisibility: com.droid.wayfinder.data.SidebarVisibility = com.droid.wayfinder.data.SidebarVisibility(),
     /** Whether the pre-flight SAF folder-picker helper tip is enabled. */
     val showSafMountTip: Boolean = true,
+    /** Whether to play the system Trash sound effect when moving items to Trash. */
+    val trashSound: Boolean = true,
     /** Non-null while a tab is detached during a tear/merge drag gesture (hidden from strip until drop/cancel). */
     val detachedTabId: Long? = null,
     /** Bounded directory index backing omnibox-style autocomplete in the toolbar address bar. */

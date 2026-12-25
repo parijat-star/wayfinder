@@ -178,7 +178,7 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
         val additions = ArrayList<IndexedDirectory>()
         for (e in entries) {
             if (!e.isDir || e.isLink || e.isServer) continue
-            if (!FsPath.isSafeName(e.name) || e.name in SKIPPED_DIR_NAMES) continue
+            if (!FsPath.isSafeName(e.name) || e.name in SKIPPED_DIR_NAMES || TrashManager.isTrashDirName(e.name)) continue
             if (e.name.any { it < ' ' || it == '\u007f' }) continue
             val normChild = FsPath.normalize(e.path)
             if (!isIndexablePath(normChild)) continue
@@ -474,7 +474,8 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
         private val STANDARD_FOLDER_NAMES_LOWER = STANDARD_FOLDER_NAMES.mapTo(HashSet()) { it.lowercase(Locale.ROOT) }
 
         private val SKIPPED_DIR_NAMES = setOf(
-            ".Wayfinder-Trash",
+            TrashManager.TRASH_DIR_NAME,
+            TrashManager.LEGACY_TRASH_DIR_NAME,
             ".thumbnails",
             ".git",
             ".gradle",
@@ -530,7 +531,7 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
                     if (hasRestrictedAndroidAppSegment(normPath)) return false
                     val segs = normPath.split('/').filter { it.isNotEmpty() }
                     segs.isNotEmpty() && segs.size <= FsPath.MAX_DEPTH &&
-                        segs.none { it == "." || it == ".." || it == ".Wayfinder-Trash" }
+                        segs.none { it == "." || it == ".." || TrashManager.isTrashDirName(it) }
                 }
                 FsPath.isPhone(normPath) -> {
                     val sub = normPath.removePrefix(FsPath.PHONE_ROOT)
@@ -538,7 +539,7 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
                     else {
                         val segs = sub.split('/')
                         segs.size <= FsPath.MAX_DEPTH &&
-                            segs.all { FsPath.isSafeName(it) && !it.contains('\\') && it != ".Wayfinder-Trash" }
+                            segs.all { FsPath.isSafeName(it) && !it.contains('\\') && !TrashManager.isTrashDirName(it) }
                     }
                 }
                 FsPath.isRemote(normPath) -> {
@@ -554,7 +555,7 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
                     else {
                         val segs = rel.split('/')
                         segs.size <= FsPath.MAX_DEPTH &&
-                            segs.none { it == "." || it == ".." || it == ".Wayfinder-Trash" }
+                            segs.none { it == "." || it == ".." || TrashManager.isTrashDirName(it) }
                     }
                 }
                 else -> false
@@ -696,7 +697,7 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
 
         private fun shouldSkipDir(name: String, parentIsAndroidAtRoot: Boolean, includeHidden: Boolean): Boolean {
             if (!FsPath.isSafeName(name) || name.any { it < ' ' || it == '\u007f' }) return true
-            if (name in SKIPPED_DIR_NAMES) return true
+            if (name in SKIPPED_DIR_NAMES || TrashManager.isTrashDirName(name)) return true
             if (parentIsAndroidAtRoot && (name.equals("data", ignoreCase = true) || name.equals("obb", ignoreCase = true))) {
                 return true
             }

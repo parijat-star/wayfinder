@@ -1258,4 +1258,18 @@
     <string name="kind_apk" description="Display label for an Android application package file item. [CHAR_LIMIT=25]">Android app</string>
     <string name="kind_text" description="Display label for a plain text file item. [CHAR_LIMIT=25]">Text file</string>
     <string name="kind_other" description="Display label for a generic file item. [CHAR_LIMIT=20]">File</string>
+
+    <!-- Android 17+ (API 37+) Local Network Access on-demand prompt & rationale -->
+    <string name="local_network_needed_title" description="Heading shown inline inside a tab or rationale dialog when Android 17+ local network permission is required to browse LAN shares or servers. [CHAR_LIMIT=45]">Local network access needed</string>
+    <string name="local_network_tab_body" description="Explanation shown inside a local-network SMB, FTP, or WebDAV tab or dialog explaining why ACCESS_LOCAL_NETWORK is needed and that local/cloud files do not require it. [CHAR_LIMIT=240]">Allow local network access so Wayfinder can connect to SMB, FTP, and WebDAV servers on your Wi-Fi or Ethernet network. Local files and cloud drives don\u2019t use this permission.</string>
+    <string name="local_network_discovery_body" description="Explanation shown in the Network view when local network access is needed to discover nearby SMB shares via mDNS. [CHAR_LIMIT=160]">Allow local network access so Wayfinder can discover nearby SMB shares on your Wi-Fi or Ethernet network.</string>
+    <string name="local_network_settings_hint" description="Recovery guidance shown when local network access was permanently denied and must be enabled in Android app settings. [CHAR_LIMIT=190]">Local network access is turned off in Android Settings. Open app settings and allow Nearby devices or Local network access to connect.</string>
+    <string name="action_allow_local_network" description="Primary action button label requesting Android 17+ local network runtime permission. [CHAR_LIMIT=28]">Allow access</string>
+    <string name="action_open_app_settings" description="Action button label opening Wayfinder\'s Android system Application Details Settings screen. [CHAR_LIMIT=32]">Open app settings</string>
+    <string name="trash_banner_notice" description="Informational notice banner at the top of the Trash folder explaining 30-day automatic deletion. [CHAR_LIMIT=90]">Items in the trash for more than 30 days will be automatically deleted</string>
+    <string name="trash_banner_empty_action" description="Button label on the Trash notice banner to empty all items from the Trash. [CHAR_LIMIT=25]">Empty trash</string>
+    <string name="dialog_empty_trash_title" description="Confirmation dialog title shown before permanently emptying all items in the Trash. [CHAR_LIMIT=30]">Empty Trash?</string>
+    <string name="dialog_empty_trash_message" description="Confirmation dialog body warning that emptying the Trash permanently deletes all trashed items. [CHAR_LIMIT=95]">All items in the Trash will be permanently deleted and can\'t be recovered.</string>
+    <string name="settings_trash_sound_title" description="Settings toggle title enabling or disabling the sound effect played when moving files to Trash. [CHAR_LIMIT=45]">Play sound when moving to Trash</string>
+    <string name="settings_trash_sound_subtitle" description="Settings toggle subtitle describing when the Trash sound effect plays. [CHAR_LIMIT=75]">Play the system trash sound effect when deleting files to Trash</string>
 </resources>

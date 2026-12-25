@@ -573,7 +573,8 @@ object LiveFolderWatchPlanner {
         if (hasControlChars(dirPath)) return false
         val norm = FsPath.normalize(dirPath)
         if (!FsPath.isLocalFile(norm)) return false
-        if (trashDir.isNotEmpty() && FsPath.isWithin(trashDir, norm)) return false
+        if (trashDir.isNotEmpty() && TrashManager.isWithinIgnoreCase(trashDir, norm)) return false
+        if (norm.split('/').any { TrashManager.isTrashDirName(it) }) return false
         if (DirectoryIndex.hasRestrictedAndroidAppSegment(norm)) return false
 
         val matchedRoot = sanitizeLocalRoots(localRoots)
@@ -656,7 +657,8 @@ object LiveFolderWatchPlanner {
                     if (!FsPath.isLocalFile(dir)) continue
                     if (isForbiddenPath(dir, normPrivate)) continue
                     if (normRoots.isEmpty() || normRoots.none { FsPath.isWithin(it, dir) }) continue
-                    val inTrash = normTrash.isNotEmpty() && normTrash != "/" && FsPath.isWithin(normTrash, dir)
+                    val inTrash = (normTrash.isNotEmpty() && normTrash != "/" && TrashManager.isWithinIgnoreCase(normTrash, dir)) ||
+                        dirSegs.any { TrashManager.isTrashDirName(it) }
                     val hiddenDir = hasHiddenSegmentRelativeToRoots(dir, normRoots)
                     val affectsRecents = !inTrash && !hiddenDir && (fileName == null || !fileName.startsWith("."))
                     if (affectsRecents) {

@@ -158,6 +158,25 @@ class CollectionWidgetProvider : AppWidgetProvider() {
         internal fun isTransactionTooLarge(t: Throwable): Boolean =
             generateSequence(t) { it.cause }.any { it is TransactionTooLargeException }
 
+        /**
+         * Matches Binder parcel overflow ([TransactionTooLargeException]) and Android 17+'s
+         * strict widget bitmap memory cap ([IllegalArgumentException] from `AppWidgetServiceImpl.checkBitmapMemory`,
+         * whose message reports `"RemoteViews for widget update exceeds maximum bitmap memory usage"`),
+         * while avoiding masking unrelated [IllegalArgumentException] bugs during widget updates.
+         */
+        internal fun isRemoteViewsPayloadOrMemoryExceeded(t: Throwable): Boolean =
+            generateSequence(t) { it.cause }.any { cause ->
+                cause is TransactionTooLargeException ||
+                    (cause is IllegalArgumentException && isRemoteViewsBitmapMemoryMessage(cause.message))
+            }
+
+        private fun isRemoteViewsBitmapMemoryMessage(message: String?): Boolean {
+            if (message.isNullOrBlank()) return false
+            return message.contains("bitmap", ignoreCase = true) ||
+                message.contains("memory", ignoreCase = true) ||
+                (message.contains("RemoteViews", ignoreCase = true) && message.contains("exceed", ignoreCase = true))
+        }
+
         fun collectionDisplayName(context: Context, collection: WidgetCollection): String {
             val tag = collection.colorTag
             return if (tag == null) {
@@ -181,11 +200,13 @@ class CollectionWidgetProvider : AppWidgetProvider() {
         }
 
         /** Updates a single placed widget instance synchronously (intended for background worker threads). */
+        @JvmOverloads
         fun updateWidget(
             context: Context,
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int,
             options: Bundle? = null,
+            updater: (AppWidgetManager, Int, RemoteViews) -> Unit = { mgr, id, rv -> mgr.updateAppWidget(id, rv) },
         ) {
             if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
             val appCtx = context.applicationContext ?: context
@@ -210,10 +231,10 @@ class CollectionWidgetProvider : AppWidgetProvider() {
                 allowBitmaps = true,
             )
             val updated = try {
-                appWidgetManager.updateAppWidget(appWidgetId, views)
+                updater(appWidgetManager, appWidgetId, views)
                 true
             } catch (t: Throwable) {
-                if (isTransactionTooLarge(t)) {
+                if (isRemoteViewsPayloadOrMemoryExceeded(t)) {
                     val fallbackViews = buildRemoteViews(
                         context = appCtx,
                         appWidgetId = appWidgetId,
@@ -225,7 +246,7 @@ class CollectionWidgetProvider : AppWidgetProvider() {
                         allowBitmaps = false,
                     )
                     runCatching {
-                        appWidgetManager.updateAppWidget(appWidgetId, fallbackViews)
+                        updater(appWidgetManager, appWidgetId, fallbackViews)
                         true
                     }.getOrDefault(false)
                 } else {

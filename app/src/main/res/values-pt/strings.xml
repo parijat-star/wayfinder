@@ -1188,4 +1188,16 @@
     <string name="kind_apk">App Android</string>
     <string name="kind_text">Arquivo de texto</string>
     <string name="kind_other">Arquivo</string>
+    <string name="local_network_needed_title">Acesso à rede local necessário</string>
+    <string name="local_network_tab_body">Permita o acesso à rede local para que o Wayfinder possa ligar-se a servidores SMB, FTP e WebDAV na sua rede Wi-Fi ou Ethernet. Os ficheiros locais e o armazenamento na nuvem não utilizam esta permissão.</string>
+    <string name="local_network_discovery_body">Permita o acesso à rede local para que o Wayfinder possa detetar partilhas SMB próximas na sua rede Wi-Fi ou Ethernet.</string>
+    <string name="local_network_settings_hint">O acesso à rede local está desativado nas Definições do Android. Abra as definições da aplicação e permita Dispositivos próximos ou Rede local para estabelecer ligação.</string>
+    <string name="action_allow_local_network">Permitir acesso</string>
+    <string name="action_open_app_settings">Abrir definições da aplicação</string>
+    <string name="trash_banner_notice">Os itens na Reciclagem há mais de 30 dias serão eliminados automaticamente</string>
+    <string name="trash_banner_empty_action">Esvaziar Reciclagem</string>
+    <string name="dialog_empty_trash_title">Esvaziar Reciclagem?</string>
+    <string name="dialog_empty_trash_message">Todos os itens na Reciclagem serão eliminados permanentemente e não podem ser recuperados.</string>
+    <string name="settings_trash_sound_title">Reproduzir som ao mover para a Reciclagem</string>
+    <string name="settings_trash_sound_subtitle">Reproduzir o som do sistema ao eliminar ficheiros para a Reciclagem</string>
 </resources>

@@ -1188,4 +1188,16 @@
     <string name="kind_apk">Android アプリ</string>
     <string name="kind_text">テキストファイル</string>
     <string name="kind_other">ファイル</string>
+    <string name="local_network_needed_title">ローカルネットワークへのアクセスが必要です</string>
+    <string name="local_network_tab_body">Wi-Fi または有線 LAN 上の SMB、FTP、WebDAV サーバーに Wayfinder が接続できるよう、ローカルネットワークへのアクセスを許可してください。ローカルファイルやクラウドドライブではこの権限は使用されません。</string>
+    <string name="local_network_discovery_body">Wi-Fi または有線 LAN 上の近くにある SMB 共有を検出できるよう、ローカルネットワークへのアクセスを許可してください。</string>
+    <string name="local_network_settings_hint">Android の設定でローカルネットワークへのアクセスがオフになっています。アプリの設定を開き、「付近のデバイス」または「ローカルネットワーク」を許可してください。</string>
+    <string name="action_allow_local_network">アクセスを許可</string>
+    <string name="action_open_app_settings">アプリの設定を開く</string>
+    <string name="trash_banner_notice">ゴミ箱に移動してから 30 日を過ぎた項目は自動的に削除されます</string>
+    <string name="trash_banner_empty_action">ゴミ箱を空にする</string>
+    <string name="dialog_empty_trash_title">ゴミ箱を空にしますか？</string>
+    <string name="dialog_empty_trash_message">ゴミ箱内のすべての項目が完全に削除され、復元できなくなります。</string>
+    <string name="settings_trash_sound_title">ゴミ箱へ移動するときに音を鳴らす</string>
+    <string name="settings_trash_sound_subtitle">ファイルをゴミ箱に移動するときにシステムの効果音を再生します</string>
 </resources>

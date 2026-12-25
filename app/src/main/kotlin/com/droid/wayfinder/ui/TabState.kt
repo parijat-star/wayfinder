@@ -12,7 +12,11 @@ import com.droid.wayfinder.data.ViewMode
 import com.droid.wayfinder.data.sortEntries
 import java.util.Locale
 
-data class TabError(val message: String, val authHost: String? = null)
+data class TabError(
+    val message: String,
+    val authHost: String? = null,
+    val requiresLocalNetwork: Boolean = false,
+)
 
 /** Immutable state of one browser tab. All transitions are pure functions so they are unit-testable. */
 data class TabState(

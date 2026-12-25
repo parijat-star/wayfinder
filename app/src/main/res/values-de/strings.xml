@@ -1188,4 +1188,16 @@
     <string name="kind_apk">Android-App</string>
     <string name="kind_text">Textdatei</string>
     <string name="kind_other">Datei</string>
+    <string name="local_network_needed_title">Zugriff auf lokales Netzwerk erforderlich</string>
+    <string name="local_network_tab_body">Erlauben Sie den Zugriff auf das lokale Netzwerk, damit Wayfinder eine Verbindung zu SMB-, FTP- und WebDAV-Servern in Ihrem WLAN oder Ethernet herstellen kann. Lokale Dateien und Cloud-Speicher nutzen diese Berechtigung nicht.</string>
+    <string name="local_network_discovery_body">Erlauben Sie den Zugriff auf das lokale Netzwerk, damit Wayfinder SMB-Freigaben in Ihrem WLAN oder Ethernet erkennen kann.</string>
+    <string name="local_network_settings_hint">Der Zugriff auf das lokale Netzwerk ist in den Android-Einstellungen deaktiviert. Öffnen Sie die App-Einstellungen und erlauben Sie Geräte in der Nähe bzw. Lokales Netzwerk.</string>
+    <string name="action_allow_local_network">Zugriff erlauben</string>
+    <string name="action_open_app_settings">App-Einstellungen öffnen</string>
+    <string name="trash_banner_notice">Elemente, die länger als 30 Tage im Papierkorb sind, werden automatisch gelöscht</string>
+    <string name="trash_banner_empty_action">Papierkorb leeren</string>
+    <string name="dialog_empty_trash_title">Papierkorb leeren?</string>
+    <string name="dialog_empty_trash_message">Alle Elemente im Papierkorb werden endgültig gelöscht und können nicht wiederhergestellt werden.</string>
+    <string name="settings_trash_sound_title">Ton beim Verschieben in den Papierkorb</string>
+    <string name="settings_trash_sound_subtitle">Systemton beim Löschen von Dateien in den Papierkorb abspielen</string>
 </resources>

@@ -1188,4 +1188,16 @@
     <string name="kind_apk">Aplikace pro Android</string>
     <string name="kind_text">Textový soubor</string>
     <string name="kind_other">Soubor</string>
+    <string name="local_network_needed_title">Vyžadován přístup k místní síti</string>
+    <string name="local_network_tab_body">Povolte přístup k místní síti, aby se Wayfinder mohl připojit k serverům SMB, FTP a WebDAV ve vaší síti Wi-Fi nebo Ethernet. Místní soubory a cloudová úložiště toto oprávnění nepoužívají.</string>
+    <string name="local_network_discovery_body">Povolte přístup k místní síti, aby Wayfinder mohl vyhledat blízké sdílené složky SMB ve vaší síti Wi-Fi nebo Ethernet.</string>
+    <string name="local_network_settings_hint">Přístup k místní síti je v nastavení Androidu vypnutý. Otevřete nastavení aplikace a povolte Zařízení v okolí nebo Místní síť.</string>
+    <string name="action_allow_local_network">Povolit přístup</string>
+    <string name="action_open_app_settings">Otevřít nastavení aplikace</string>
+    <string name="trash_banner_notice">Položky v koši starší než 30 dní budou automaticky smazány</string>
+    <string name="trash_banner_empty_action">Vysypat koš</string>
+    <string name="dialog_empty_trash_title">Vysypat koš?</string>
+    <string name="dialog_empty_trash_message">Všechny položky v Koši budou trvale smazány a nepůjde je obnovit.</string>
+    <string name="settings_trash_sound_title">Přehrát zvuk při přesunu do Koše</string>
+    <string name="settings_trash_sound_subtitle">Přehrát systémový zvuk při přesouvání souborů do Koše</string>
 </resources>

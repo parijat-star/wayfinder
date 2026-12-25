@@ -80,6 +80,11 @@ Wayfinder is a full-featured desktop file manager designed for Android laptops, 
 - **Guardrails:** APKs in Trash must be restored first; `DISALLOW_INSTALL_UNKNOWN_SOURCES[_GLOBALLY]` admin policies are honored; split bundles (`.apks`, `.xapk`, `.apkm`) are routed to the chooser rather than the platform installer.
 - **Video walkthrough (≤ 30s):** Browse to `Download/`, double-click a local `.apk`, accept the *Install unknown apps* toggle, and show the system installer confirmation screen.
 
+### 3.4 Local Network Access (`android.permission.ACCESS_LOCAL_NETWORK`)
+
+- Optional runtime permission on Android 17+ (API 37+), requested strictly on demand when the user explicitly discovers nearby SMB shares (`_smb._tcp` mDNS with `DiscoveryRequest.FLAG_NO_PICKER`) or connects to a local-network SMB, FTP/FTPS, or WebDAV/WebDAVS server.
+- Never requested on cold launch, and never required for local storage, archives, SAF document trees, Google Drive, Microsoft OneDrive, Dropbox, or public-Internet WebDAVS/FTPS hosts.
+
 ---
 
 ## 4. Play Console Data Safety Questionnaire (`App content -> Data safety`)

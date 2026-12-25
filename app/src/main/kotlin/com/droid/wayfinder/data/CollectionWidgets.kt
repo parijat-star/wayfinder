@@ -272,7 +272,7 @@ object CollectionWidgets {
     /** True when [path] is syntactically valid to display or open from a widget (non-virtual, no NUL/dot-dot, outside trash). */
     fun isEligibleWidgetPath(path: String, trashRoot: String? = null): Boolean {
         if (path.isBlank() || path.length > MAX_PATH_LEN || path.contains('\u0000')) return false
-        if (path.split('/').any { it == "." || it == ".." }) return false
+        if (path.split('/').any { it == "." || it == ".." || TrashManager.isTrashDirName(it) }) return false
         val norm = FsPath.normalize(path)
         if (FsPath.isVirtual(norm)) return false
         if (trashRoot != null && FsPath.isWithin(trashRoot, norm)) return false

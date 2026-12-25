@@ -377,7 +377,7 @@ object LocalUriResolver {
     }
 
     internal fun isTrashPath(path: String): Boolean =
-        FsPath.normalize(path).split('/').any { it == ".Wayfinder-Trash" }
+        FsPath.normalize(path).split('/').any { TrashManager.isTrashDirName(it) }
 
     internal fun isExcludedFromExternalResolution(ctx: Context, canonicalPath: String, rawPath: String): Boolean {
         val appInfo = ctx.applicationInfo

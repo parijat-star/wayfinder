@@ -46,6 +46,14 @@ class ManifestAndPrivacyPolicyTest {
         assertTrue("MANAGE_EXTERNAL_STORAGE must remain declared", Manifest.permission.MANAGE_EXTERNAL_STORAGE in requested)
         assertTrue("BLUETOOTH_CONNECT must remain declared", Manifest.permission.BLUETOOTH_CONNECT in requested)
         assertTrue(
+            "ACCESS_LOCAL_NETWORK must be declared for Android 17+ on-demand LAN discovery and local-network shares",
+            "android.permission.ACCESS_LOCAL_NETWORK" in requested,
+        )
+        assertFalse(
+            "Unused CHANGE_WIFI_MULTICAST_STATE permission must not be requested",
+            Manifest.permission.CHANGE_WIFI_MULTICAST_STATE in requested,
+        )
+        assertTrue(
             "MANAGE_DOCUMENTS must remain declared for optional ADB direct-mount grants",
             Manifest.permission.MANAGE_DOCUMENTS in requested,
         )
@@ -230,6 +238,8 @@ class ManifestAndPrivacyPolicyTest {
         assertTrue(content.contains("MANAGE_EXTERNAL_STORAGE"))
         assertTrue(content.contains("REQUEST_INSTALL_PACKAGES"))
         assertTrue(content.contains("BLUETOOTH_CONNECT"))
+        assertTrue("PRIVACY.md must disclose ACCESS_LOCAL_NETWORK", content.contains("ACCESS_LOCAL_NETWORK"))
+        assertFalse("PRIVACY.md must not list removed CHANGE_WIFI_MULTICAST_STATE", content.contains("CHANGE_WIFI_MULTICAST_STATE"))
     }
 
     private fun readXmlResourceText(context: android.content.Context, resId: Int): String {
