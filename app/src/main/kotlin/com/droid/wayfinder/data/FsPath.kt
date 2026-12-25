@@ -376,7 +376,7 @@ object FsPath {
           out += crumbLabel(seg) to cur
         }
       } else if (
-        allSegments[trashIdx] == TrashManager.LEGACY_TRASH_DIR_NAME &&
+        allSegments[trashIdx].equals(TrashManager.LEGACY_TRASH_DIR_NAME, ignoreCase = true) &&
           allSegments.size >= trashIdx + 3
       ) {
         var cur = "/" + allSegments.take(trashIdx + 3).joinToString("/")
