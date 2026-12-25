@@ -35,8 +35,14 @@ class BooklightAppSearchTest {
     @Test
     fun planDocumentsPrioritizesStarredPinnedRecentsAndScrubsRemoteIdentifiers() {
         val marks = Marks(
-            starred = setOf("/storage/emulated/0/Documents/Passport.pdf"),
-            tags = mapOf("/storage/emulated/0/Notes/todo.md" to setOf(ColorTag.Urgent, ColorTag.Spec)),
+            starred = setOf(
+                "/storage/emulated/0/Documents/Passport.pdf",
+                "/storage/emulated/0/.ssh/id_rsa.txt",
+            ),
+            tags = mapOf(
+                "/storage/emulated/0/Notes/todo.md" to setOf(ColorTag.Urgent, ColorTag.Spec),
+                "/storage/emulated/0/.config/tokens.json" to setOf(ColorTag.Urgent),
+            ),
         )
         val dirIndex = DirectoryIndex.EMPTY.withEntries(
             listOf(
@@ -48,6 +54,8 @@ class BooklightAppSearchTest {
         val recentAndKnownFiles = listOf(
             FileEntry("/storage/emulated/0/Documents/Passport.pdf", "Passport.pdf", isDir = false, size = 120_000L, modified = 1_700_000_500_000L),
             FileEntry("/storage/emulated/0/Notes/todo.md", "todo.md", isDir = false, size = 48L, modified = 1_700_000_400_000L),
+            FileEntry("/storage/emulated/0/.ssh/id_rsa.txt", "id_rsa.txt", isDir = false, size = 64L, modified = 1_700_000_450_000L),
+            FileEntry("/storage/emulated/0/.config/tokens.json", "tokens.json", isDir = false, size = 64L, modified = 1_700_000_450_000L),
             FileEntry("gdrive://alex@example.com/1AbC999", "Q4 Roadmap.xlsx", isDir = false, size = 42_000L, modified = 1_700_000_300_000L),
             FileEntry("smb://192.168.1.50/media/DesignSpec.png", "DesignSpec.png", isDir = false, size = 88_000L, modified = 1_700_000_200_000L),
             FileEntry("/storage/emulated/0/.Wayfinder-Trash/deleted.txt", "deleted.txt", isDir = false, size = 10L, modified = 1_700_000_600_000L),
@@ -61,16 +69,13 @@ class BooklightAppSearchTest {
                 "gdrive://alex@example.com/root" to "Drive (alex@example.com)",
                 "smb://192.168.1.50/media" to "media on 192.168.1.50",
             ),
-            pins = listOf("/storage/emulated/0/Download"),
+            pins = listOf("/storage/emulated/0/Download", "/storage/emulated/0/.ssh"),
             marks = marks,
             directoryIndex = dirIndex,
             knownFiles = recentAndKnownFiles,
             includeHidden = false,
             trashRoot = trashRoot,
             secretKey = secretKey,
-            readTextSnippet = { entry ->
-                if (entry.name == "todo.md") "Ship Booklight AppSearch prototype on Friday" else null
-            },
         )
 
         val byName = docs.associateBy { it.name }
@@ -81,12 +86,15 @@ class BooklightAppSearchTest {
         assertTrue("Q4 Roadmap.xlsx" in byName)
         assertTrue("DesignSpec.png" in byName)
 
-        // Hidden, trash, and Android/data items are excluded
+        // Hidden (even if starred/tagged/pinned), trash, and Android/data items are excluded
         assertFalse(".secret_dir" in byName)
+        assertFalse(".ssh" in byName)
+        assertFalse("id_rsa.txt" in byName)
+        assertFalse("tokens.json" in byName)
         assertFalse("deleted.txt" in byName)
         assertFalse("secret.db" in byName)
 
-        // Starred & tagged items get boosted score, tag keywords, and text snippet
+        // Starred & tagged items get boosted score and tag keywords, while staying strictly metadata-only
         val passport = byName.getValue("Passport.pdf")
         val download = byName.getValue("Downloads")
         val wayfinderDir = byName.getValue("wayfinder")
@@ -100,7 +108,7 @@ class BooklightAppSearchTest {
         val todo = byName.getValue("todo.md")
         assertTrue(todo.keywords.contains("urgent"))
         assertTrue(todo.keywords.contains("spec"))
-        assertEquals("Ship Booklight AppSearch prototype on Friday", todo.snippet)
+        assertNull("AppSearch indexing must be strictly metadata-only (no file content snippets)", todo.snippet)
 
         // Remote cloud and SMB documents never expose email addresses, IPs, or remote URIs
         val gdriveDoc = byName.getValue("Q4 Roadmap.xlsx")
@@ -124,7 +132,10 @@ class BooklightAppSearchTest {
         val localToken = BooklightAppSearch.computeLaunchToken(secretKey, localId, localFile)
         val remoteToken = BooklightAppSearch.computeLaunchToken(secretKey, remoteId, remoteFile)
 
-        val ledger = mapOf(remoteId to remoteFile)
+        val ledger = mapOf(
+            localId to localFile,
+            remoteId to remoteFile,
+        )
 
         // 1. Remote target resolves via private ledger + valid HMAC token
         val resolvedRemote = BooklightAppSearch.resolveTargetPath(
@@ -139,18 +150,33 @@ class BooklightAppSearchTest {
         )
         assertEquals(remoteFile, resolvedRemote)
 
-        // 2. Local target resolves via localFallbackPath even if ledger is empty, provided HMAC matches
+        // 2. Local target resolves when present in the active ledger and HMAC matches
         val resolvedLocal = BooklightAppSearch.resolveTargetPath(
             secretKey = secretKey,
             documentId = localId,
             presentedToken = localToken,
             localFallbackPath = localFile,
-            ledger = emptyMap(),
+            ledger = ledger,
             trashRoot = trashRoot,
             isSafeLocalTarget = { it == localFile },
             isValidRemoteTarget = { false },
         )
         assertEquals(localFile, resolvedLocal)
+
+        // 3. Local target MUST NOT resolve via localFallbackPath once removed from ledger (revokes replay after disable)
+        assertNull(
+            "Local targets absent from ledger must be rejected even if localFallbackPath & HMAC match",
+            BooklightAppSearch.resolveTargetPath(
+                secretKey = secretKey,
+                documentId = localId,
+                presentedToken = localToken,
+                localFallbackPath = localFile,
+                ledger = emptyMap(),
+                trashRoot = trashRoot,
+                isSafeLocalTarget = { it == localFile },
+                isValidRemoteTarget = { false },
+            ),
+        )
 
         // 3. Forged token or signed-out remote account is rejected
         assertNull(
@@ -199,9 +225,10 @@ class BooklightAppSearchTest {
             isDebugBuild = true,
             selfDebugCertHexes = listOf(selfDevCert.uppercase(), "not-valid-hex", "1234"),
         )
-        assertTrue(BooklightAppSearch.BOOKLIGHT_PLAY_RELEASE_CERT_SHA256 in debugAllowed)
-        assertTrue(debugAllowed.containsAll(BooklightAppSearch.BOOKLIGHT_DEBUG_CERT_SHA256S))
-        assertTrue(selfDevCert in debugAllowed)
+        assertEquals(
+            setOf(BooklightAppSearch.BOOKLIGHT_PLAY_RELEASE_CERT_SHA256, selfDevCert),
+            debugAllowed,
+        )
         assertFalse("not-valid-hex" in debugAllowed)
 
         for (hex in debugAllowed) {
@@ -323,5 +350,31 @@ class BooklightAppSearchTest {
                 ),
             )
         }
+    }
+
+    @Test
+    fun localizedStandardFolderLabelsDriveSubtitlesWithoutHardcodedEnglish() {
+        val localizedLabels = StandardFolderLabels(
+            documents = "Dokumente",
+            internalStorage = "Interner Speicher",
+            linuxFiles = "Linux-Dateien",
+            storage = "Speicher",
+        )
+        val docs = BooklightAppSearch.planDocuments(
+            primaryStorageRoot = primaryRoot,
+            standardLabels = localizedLabels,
+            knownFiles = listOf(
+                FileEntry("$primaryRoot/readme.pdf", "readme.pdf", isDir = false, size = 100L, modified = 1_000L),
+                FileEntry("doc://com.android.virtualization.terminal.documents/home/main.py", "main.py", isDir = false, size = 50L, modified = 1_000L),
+                FileEntry("doc://com.example.provider/doc1", "guide.pdf", isDir = false, size = 50L, modified = 1_000L),
+            ),
+            includeHidden = false,
+            trashRoot = trashRoot,
+            secretKey = secretKey,
+        )
+        val byName = docs.associateBy { it.name }
+        assertEquals("Interner Speicher", byName.getValue("readme.pdf").subtitle)
+        assertEquals("Linux-Dateien", byName.getValue("main.py").subtitle)
+        assertEquals("Dokumente", byName.getValue("guide.pdf").subtitle)
     }
 }

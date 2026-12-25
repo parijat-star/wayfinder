@@ -686,49 +686,43 @@ private fun IntegrationsSettingsContent(vm: BrowserViewModel, s: AppState) {
         )
     }
 
-    // 8. Booklight AppSearch (Beta)
-    val ctx = LocalContext.current
-    val booklightInstalled by produceState(initialValue = false, key1 = s.booklightSearchEnabled, key2 = s.booklightCertStatus) {
-        value = withContext(Dispatchers.IO) {
-            com.droid.wayfinder.BooklightAppSearchSync.isBooklightInstalled(ctx)
-        }
-    }
-    SettingsCard {
-        val booklightSub = when {
-            !s.booklightSearchEnabled && booklightInstalled ->
-                stringResource(R.string.booklight_search_off_installed)
-            !s.booklightSearchEnabled ->
-                stringResource(R.string.booklight_search_off_not_installed)
-            s.booklightSyncing ->
-                stringResource(R.string.booklight_status_syncing)
-            s.booklightCertStatus == com.droid.wayfinder.BooklightCertStatus.UntrustedSigner ->
-                stringResource(R.string.booklight_status_untrusted_signer)
-            s.booklightCertStatus == com.droid.wayfinder.BooklightCertStatus.Trusted ->
-                icuStringResource(R.string.booklight_status_connected_plural, s.booklightIndexedCount)
-            else ->
-                icuStringResource(R.string.booklight_status_waiting_plural, s.booklightIndexedCount)
-        }
-        SettingsToggleRow(
-            title = stringResource(R.string.booklight_search_title),
-            subtitle = booklightSub,
-            badge = stringResource(R.string.badge_beta),
-            checked = s.booklightSearchEnabled,
-            leading = { Icon(Icons.Outlined.Search, null, Modifier.size(22.dp), tint = cs.onSurfaceVariant) },
-            onCheckedChange = { vm.setBooklightSearchEnabled(it) },
-        )
-        if (s.booklightSearchEnabled) {
-            FlowRow(
-                modifier = Modifier.padding(start = 36.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { vm.rebuildBooklightIndex() },
-                    enabled = !s.booklightSyncing,
-                    modifier = btnMod,
+    // 8. Booklight AppSearch (Beta, Android 12+ / API 31+ PlatformStorage)
+    if (com.droid.wayfinder.BooklightAppSearchSync.isSupported()) {
+        SettingsCard {
+            val booklightSub = when {
+                !s.booklightSearchEnabled ->
+                    stringResource(R.string.booklight_search_off_subtitle)
+                s.booklightSyncing ->
+                    stringResource(R.string.booklight_status_syncing)
+                s.booklightCertStatus == com.droid.wayfinder.BooklightCertStatus.UntrustedSigner ->
+                    stringResource(R.string.booklight_status_untrusted_signer)
+                s.booklightCertStatus == com.droid.wayfinder.BooklightCertStatus.Trusted ->
+                    icuStringResource(R.string.booklight_status_connected_plural, s.booklightIndexedCount)
+                else ->
+                    icuStringResource(R.string.booklight_status_waiting_plural, s.booklightIndexedCount)
+            }
+            SettingsToggleRow(
+                title = stringResource(R.string.booklight_search_title),
+                subtitle = booklightSub,
+                badge = stringResource(R.string.badge_beta),
+                checked = s.booklightSearchEnabled,
+                leading = { Icon(Icons.Outlined.Search, null, Modifier.size(22.dp), tint = cs.onSurfaceVariant) },
+                onCheckedChange = { vm.setBooklightSearchEnabled(it) },
+            )
+            if (s.booklightSearchEnabled) {
+                FlowRow(
+                    modifier = Modifier.padding(start = 36.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Icon(Icons.Outlined.Refresh, null, Modifier.size(16.dp))
-                    Text(stringResource(R.string.booklight_action_rebuild_index), Modifier.padding(start = 6.dp))
+                    OutlinedButton(
+                        onClick = { vm.rebuildBooklightIndex() },
+                        enabled = !s.booklightSyncing,
+                        modifier = btnMod.focusRing(CircleShape),
+                    ) {
+                        Icon(Icons.Outlined.Refresh, null, Modifier.size(16.dp))
+                        Text(stringResource(R.string.booklight_action_rebuild_index), Modifier.padding(start = 6.dp))
+                    }
                 }
             }
         }

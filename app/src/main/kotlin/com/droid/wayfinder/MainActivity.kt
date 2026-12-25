@@ -782,6 +782,25 @@ class MainActivity : ComponentActivity() {
                 vm.openBooklightTarget(resolved.path, revealInFolder = resolved.revealInFolder)
                 return true
             }
+            val forwardedDirectTarget = runCatching { i.getStringExtra(BrowserViewModel.EXTRA_OPEN_DIRECT_TARGET) }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+            val forwardedReveal = runCatching { i.getBooleanExtra(BrowserViewModel.EXTRA_BOOKLIGHT_REVEAL, false) }.getOrDefault(false)
+            if (forwardedDirectTarget != null || forwardedReveal) {
+                val targetPath = forwardedDirectTarget
+                    ?: runCatching { i.getStringExtra(BrowserViewModel.EXTRA_PATH) }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: return false
+                if (vm == null) return false
+                if (vm.state.value.picker != null) {
+                    return launchShortcutInSeparateWindow(
+                        context = context,
+                        targetPath = targetPath,
+                        openDirect = !forwardedReveal,
+                        booklightReveal = forwardedReveal,
+                    )
+                }
+                vm.openBooklightTarget(targetPath, revealInFolder = forwardedReveal)
+                return true
+            }
             if (i.action == com.droid.wayfinder.data.BooklightAppSearch.ACTION_BOOKLIGHT_SEARCH || i.action == Intent.ACTION_SEARCH) {
                 val rawQuery = runCatching { i.getStringExtra(com.droid.wayfinder.data.BooklightAppSearch.EXTRA_BOOKLIGHT_QUERY) }.getOrNull()
                     ?: runCatching { i.getStringExtra(android.app.SearchManager.QUERY) }.getOrNull()
@@ -1058,6 +1077,21 @@ class MainActivity : ComponentActivity() {
                             targetPath = resolved.path,
                             openDirect = !resolved.revealInFolder,
                             booklightReveal = resolved.revealInFolder,
+                        )
+                    }
+                }
+                else -> {
+                    val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                    val directTarget = clean?.let { runCatching { it.getStringExtra(BrowserViewModel.EXTRA_OPEN_DIRECT_TARGET) }.getOrNull() }
+                        ?.takeIf { it.isNotBlank() }
+                    val reveal = clean?.let { runCatching { it.getBooleanExtra(BrowserViewModel.EXTRA_BOOKLIGHT_REVEAL, false) }.getOrDefault(false) } == true
+                    val targetPath = directTarget ?: clean?.let { runCatching { it.getStringExtra(BrowserViewModel.EXTRA_PATH) }.getOrNull() }?.takeIf { it.isNotBlank() }
+                    if ((directTarget != null || reveal) && targetPath != null) {
+                        launchShortcutInSeparateWindow(
+                            context = this,
+                            targetPath = targetPath,
+                            openDirect = !reveal,
+                            booklightReveal = reveal,
                         )
                     }
                 }

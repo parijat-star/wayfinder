@@ -352,7 +352,7 @@ fun paletteCommands(
         }
         add(c(vm.str(R.string.action_settings), vm.str(R.string.palette_settings_desc), "Ctrl+,", Icons.Outlined.Settings) { vm.showSettings() })
         add(c(vm.str(R.string.action_customize_sidebar), vm.str(R.string.palette_customize_sidebar_desc), null, Icons.Outlined.Settings) { vm.showSettings(com.droid.wayfinder.data.SettingsSection.Integrations) })
-        if (s.picker == null) {
+        if (s.picker == null && com.droid.wayfinder.BooklightAppSearchSync.isSupported()) {
             add(
                 c(
                     if (s.booklightSearchEnabled) vm.str(R.string.palette_disable_booklight) else vm.str(R.string.palette_enable_booklight),

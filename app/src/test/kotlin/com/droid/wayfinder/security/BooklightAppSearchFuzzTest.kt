@@ -80,11 +80,11 @@ class BooklightAppSearchFuzzTest {
                 trashRoot = trashRoot,
                 secretKey = secretKey,
                 maxDocuments = 25,
-                readTextSnippet = { "\u202Esnippet\u0000with\uD83Dcontrols" },
             )
 
             assertTrue(planned.size <= 25)
             for (doc in planned) {
+                assertNull("Metadata-only indexing must never populate snippet", doc.snippet)
                 assertFalse("Email leaked in doc $doc", doc.subtitle.contains("victim@corp.example.com"))
                 assertFalse("Password leaked in doc $doc", doc.subtitle.contains("hunter2") || doc.name.contains("hunter2"))
                 assertFalse("IP leaked in subtitle $doc", doc.subtitle.contains("192.168.50.9"))

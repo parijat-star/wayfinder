@@ -22,10 +22,13 @@ import com.droid.wayfinder.data.SystemDocumentsBridge
 import com.droid.wayfinder.ui.BrowserViewModel
 import com.droid.wayfinder.ui.hasSelfReadUriGrant
 import com.droid.wayfinder.ui.openWithSystem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -59,6 +62,8 @@ class BooklightOpenActivity : Activity() {
 }
 
 internal object BooklightDirectOpener {
+    internal const val MAX_TRAMPOLINE_STAGE_BYTES = 16L * 1024L * 1024L
+    private const val STAGE_COPY_BUFFER_BYTES = 64 * 1024
 
     /**
      * Early `MainActivity.onCreate()` fast path so Booklight builds targeting `MainActivity` with
@@ -77,8 +82,7 @@ internal object BooklightDirectOpener {
             ?: return false
         if (resolved.revealInFolder) return false
 
-        val primaryRoot = primaryStorageRoot()
-        val norm = localizeTargetPath(resolved.path, primaryRoot)
+        val norm = FsPath.normalize(resolved.path)
         val leaf = FsPath.name(norm)
         if (MainActivity.isApkName(leaf)) return false
 
@@ -99,14 +103,16 @@ internal object BooklightDirectOpener {
                 finishTrampoline(activity)
                 return true
             }
-            handoffToInvisibleTrampoline(activity, rawIntent)
+            handoffToInvisibleTrampoline(activity, clean)
             return true
         }
 
-        if ((FsPath.isSaf(norm) || FsPath.isDoc(norm)) && AppShortcuts.looksLikeRegularFileName(leaf)) {
+        // Hand off SAF and doc:// targets to the invisible trampoline so any relative doc://
+        // localization or provider query runs strictly off the main thread.
+        if (FsPath.isDoc(norm) || (FsPath.isSaf(norm) && AppShortcuts.looksLikeRegularFileName(leaf))) {
             suppressWindowTransitions(activity)
             runCatching { activity.window?.setBackgroundDrawableResource(android.R.color.transparent) }
-            handoffToInvisibleTrampoline(activity, rawIntent)
+            handoffToInvisibleTrampoline(activity, clean)
             return true
         }
         return false
@@ -129,57 +135,72 @@ internal object BooklightDirectOpener {
         }
 
         val primaryRoot = primaryStorageRoot()
-        val norm = localizeTargetPath(resolved.path, primaryRoot)
-        val leaf = FsPath.name(norm)
-        if (MainActivity.isApkName(leaf)) {
+        val rawNorm = FsPath.normalize(resolved.path)
+        val rawLeaf = FsPath.name(rawNorm)
+        if (MainActivity.isApkName(rawLeaf)) {
             forwardToMainActivity(activity, resolved.path, revealInFolder = false)
             return
         }
 
-        if (FsPath.isLocalFile(norm)) {
-            if (MainActivity.isSupportedArchiveName(leaf) ||
-                FileInfo.isSymlink(norm) ||
-                MainActivity.isPrivateAppPath(activity, norm) ||
-                !FileInfo.isRegularFileNoFollow(norm)
-            ) {
-                forwardToMainActivity(activity, resolved.path, revealInFolder = false)
-                return
-            }
-            if (!LocalUriResolver.anyMayResolveExternalLocalUri(activity, listOf(norm)) &&
-                isDirectlyServableByFileProvider(activity, norm)
-            ) {
-                openWithSystem(activity, norm, chooser = false, preferredUri = null, addNewTaskFlag = true)
-                finishTrampoline(activity)
-                return
-            }
+        if (FsPath.isLocalFile(rawNorm)) {
+            handleLocalFileFromTrampoline(activity, rawNorm, resolved.path, primaryRoot, scope)
+            return
+        }
+
+        if (FsPath.isDoc(rawNorm) || (FsPath.isSaf(rawNorm) && AppShortcuts.looksLikeRegularFileName(rawLeaf))) {
             val appCtx = activity.applicationContext ?: activity
             scope.launch {
                 try {
-                    val resolvedTarget = withContext(Dispatchers.IO) {
-                        val preferred = LocalUriResolver.resolvePreferredLocalUri(
-                            ctx = appCtx,
-                            path = norm,
-                            primaryStorageRoot = primaryRoot,
-                            allowScan = true,
-                        )
-                        when {
-                            preferred != null -> norm to preferred
-                            isDirectlyServableByFileProvider(appCtx, norm) -> norm to null
-                            else -> stageLocalExternalFile(appCtx, norm, leaf)?.let { it to null }
-                        }
+                    val localized = withContext(Dispatchers.IO) {
+                        localizeTargetPath(rawNorm, primaryRoot)
                     }
-                    if (resolvedTarget != null) {
-                        openWithSystem(
-                            ctx = activity,
-                            path = resolvedTarget.first,
-                            chooser = false,
-                            preferredUri = resolvedTarget.second,
-                            addNewTaskFlag = true,
-                        )
-                    } else {
+                    val locLeaf = FsPath.name(localized)
+                    if (MainActivity.isApkName(locLeaf)) {
                         forwardToMainActivity(activity, resolved.path, revealInFolder = false)
                         return@launch
                     }
+                    if (FsPath.isLocalFile(localized)) {
+                        if (MainActivity.isSupportedArchiveName(locLeaf) ||
+                            FileInfo.isSymlink(localized) ||
+                            MainActivity.isPrivateAppPath(activity, localized) ||
+                            !FileInfo.isRegularFileNoFollow(localized)
+                        ) {
+                            forwardToMainActivity(activity, resolved.path, revealInFolder = false)
+                            return@launch
+                        }
+                        val resolvedTarget = withContext(Dispatchers.IO) {
+                            resolveLocalOpenTarget(appCtx, localized, locLeaf, primaryRoot)
+                        }
+                        if (resolvedTarget != null) {
+                            openWithSystem(
+                                ctx = activity,
+                                path = resolvedTarget.first,
+                                chooser = false,
+                                preferredUri = resolvedTarget.second,
+                                addNewTaskFlag = true,
+                            )
+                        } else {
+                            forwardToMainActivity(activity, resolved.path, revealInFolder = false)
+                            return@launch
+                        }
+                        return@launch
+                    }
+                    if (AppShortcuts.looksLikeRegularFileName(locLeaf)) {
+                        val directUri = withContext(Dispatchers.IO) {
+                            resolveDirectSafOrDocFileUri(appCtx, localized)
+                        }
+                        if (directUri != null) {
+                            openWithSystem(
+                                ctx = activity,
+                                path = localized,
+                                chooser = false,
+                                preferredUri = directUri,
+                                addNewTaskFlag = true,
+                            )
+                            return@launch
+                        }
+                    }
+                    forwardToMainActivity(activity, resolved.path, revealInFolder = false)
                 } finally {
                     if (!activity.isFinishing) {
                         finishTrampoline(activity)
@@ -189,42 +210,110 @@ internal object BooklightDirectOpener {
             return
         }
 
-        if ((FsPath.isSaf(norm) || FsPath.isDoc(norm)) && AppShortcuts.looksLikeRegularFileName(leaf)) {
-            val appCtx = activity.applicationContext ?: activity
-            scope.launch {
-                val directUri = withContext(Dispatchers.IO) {
-                    resolveDirectSafOrDocFileUri(appCtx, norm)
-                }
-                if (directUri != null) {
-                    openWithSystem(
-                        ctx = activity,
-                        path = norm,
-                        chooser = false,
-                        preferredUri = directUri,
-                        addNewTaskFlag = true,
-                    )
-                    finishTrampoline(activity)
-                } else {
-                    forwardToMainActivity(activity, resolved.path, revealInFolder = false)
-                }
-            }
-            return
-        }
-
         forwardToMainActivity(activity, resolved.path, revealInFolder = false)
     }
 
-    private fun handoffToInvisibleTrampoline(activity: Activity, rawIntent: Intent) {
-        val handoff = Intent(rawIntent)
+    private fun handleLocalFileFromTrampoline(
+        activity: Activity,
+        norm: String,
+        originalPath: String,
+        primaryRoot: String,
+        scope: CoroutineScope,
+    ) {
+        val leaf = FsPath.name(norm)
+        if (MainActivity.isSupportedArchiveName(leaf) ||
+            FileInfo.isSymlink(norm) ||
+            MainActivity.isPrivateAppPath(activity, norm) ||
+            !FileInfo.isRegularFileNoFollow(norm)
+        ) {
+            forwardToMainActivity(activity, originalPath, revealInFolder = false)
+            return
+        }
+        if (!LocalUriResolver.anyMayResolveExternalLocalUri(activity, listOf(norm)) &&
+            isDirectlyServableByFileProvider(activity, norm)
+        ) {
+            openWithSystem(activity, norm, chooser = false, preferredUri = null, addNewTaskFlag = true)
+            finishTrampoline(activity)
+            return
+        }
+        val appCtx = activity.applicationContext ?: activity
+        scope.launch {
+            try {
+                val resolvedTarget = withContext(Dispatchers.IO) {
+                    resolveLocalOpenTarget(appCtx, norm, leaf, primaryRoot)
+                }
+                if (resolvedTarget != null) {
+                    openWithSystem(
+                        ctx = activity,
+                        path = resolvedTarget.first,
+                        chooser = false,
+                        preferredUri = resolvedTarget.second,
+                        addNewTaskFlag = true,
+                    )
+                } else {
+                    forwardToMainActivity(activity, originalPath, revealInFolder = false)
+                    return@launch
+                }
+            } finally {
+                if (!activity.isFinishing) {
+                    finishTrampoline(activity)
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveLocalOpenTarget(
+        appCtx: Context,
+        norm: String,
+        leaf: String,
+        primaryRoot: String,
+    ): Pair<String, Uri?>? {
+        val preferred = LocalUriResolver.resolvePreferredLocalUri(
+            ctx = appCtx,
+            path = norm,
+            primaryStorageRoot = primaryRoot,
+            allowScan = true,
+        )
+        return when {
+            preferred != null -> norm to preferred
+            isDirectlyServableByFileProvider(appCtx, norm) -> norm to null
+            else -> stageLocalExternalFile(appCtx, norm, leaf)?.let { it to null }
+        }
+    }
+
+    private fun handoffToInvisibleTrampoline(activity: Activity, cleanIntent: Intent) {
+        val handoff = Intent(BooklightAppSearch.ACTION_OPEN_APPSEARCH_ITEM)
             .setClass(activity, BooklightOpenActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+            .putExtra(
+                BooklightAppSearch.EXTRA_APPSEARCH_ID,
+                runCatching { cleanIntent.getStringExtra(BooklightAppSearch.EXTRA_APPSEARCH_ID) }.getOrNull(),
+            )
+            .putExtra(
+                BooklightAppSearch.EXTRA_APPSEARCH_TOKEN,
+                runCatching { cleanIntent.getStringExtra(BooklightAppSearch.EXTRA_APPSEARCH_TOKEN) }.getOrNull(),
+            )
+            .putExtra(
+                BooklightAppSearch.EXTRA_APPSEARCH_REVEAL,
+                runCatching { cleanIntent.getBooleanExtra(BooklightAppSearch.EXTRA_APPSEARCH_REVEAL, false) }.getOrDefault(false),
+            )
+            .apply {
+                val localPath = runCatching { cleanIntent.getStringExtra(BooklightAppSearch.EXTRA_APPSEARCH_LOCAL_PATH) }.getOrNull()
+                if (!localPath.isNullOrBlank()) {
+                    putExtra(BooklightAppSearch.EXTRA_APPSEARCH_LOCAL_PATH, localPath)
+                }
+            }
         activity.startActivity(handoff)
         finishTrampoline(activity)
     }
 
     private fun forwardToMainActivity(activity: Activity, targetPath: String, revealInFolder: Boolean) {
         val out = Intent(activity, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP,
+            )
             .putExtra(BrowserViewModel.EXTRA_PATH, targetPath)
             .putExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, true)
             .apply {
@@ -280,8 +369,12 @@ internal object BooklightDirectOpener {
         return configuredRoots.any { root -> FsPath.isWithin(root, target) }
     }
 
-    private fun stageLocalExternalFile(ctx: Context, srcPath: String, leaf: String): String? = runCatching {
+    internal suspend fun stageLocalExternalFile(ctx: Context, srcPath: String, leaf: String): String? {
         if (FileInfo.isSymlink(srcPath) || !FileInfo.isRegularFileNoFollow(srcPath)) return null
+        val srcFile = File(srcPath)
+        val size = runCatching { srcFile.length() }.getOrDefault(-1L)
+        if (size < 0L || size > MAX_TRAMPOLINE_STAGE_BYTES) return null
+
         val key = MessageDigest.getInstance("SHA-256")
             .digest(srcPath.toByteArray(Charsets.UTF_8))
             .take(8)
@@ -289,12 +382,46 @@ internal object BooklightDirectOpener {
         val safeName = FileInfo.sanitizeFileName(leaf.ifBlank { "file" }, "file")
         val dstDir = File(ctx.cacheDir, "remote-open/$key").apply { mkdirs() }
         val dstFile = File(dstDir, safeName)
-        File(srcPath).inputStream().use { inp ->
-            dstFile.outputStream().use { out -> inp.copyTo(out) }
+        val tmpFile = File(dstDir, ".stage-${System.nanoTime()}-$safeName")
+        return try {
+            val buf = ByteArray(STAGE_COPY_BUFFER_BYTES)
+            var copied = 0L
+            srcFile.inputStream().use { inp ->
+                tmpFile.outputStream().use { out ->
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val n = inp.read(buf)
+                        if (n < 0) break
+                        copied += n
+                        if (copied > MAX_TRAMPOLINE_STAGE_BYTES) {
+                            tmpFile.delete()
+                            return null
+                        }
+                        out.write(buf, 0, n)
+                    }
+                }
+            }
+            if (dstFile.exists()) {
+                dstFile.setWritable(true, false)
+                if (!dstFile.delete()) {
+                    tmpFile.delete()
+                    return null
+                }
+            }
+            if (!tmpFile.renameTo(dstFile)) {
+                tmpFile.delete()
+                return null
+            }
+            dstFile.setWritable(false, false)
+            dstFile.path
+        } catch (e: CancellationException) {
+            tmpFile.delete()
+            throw e
+        } catch (_: Exception) {
+            tmpFile.delete()
+            null
         }
-        dstFile.setWritable(false, false)
-        dstFile.path
-    }.getOrNull()
+    }
 
     private fun resolveDirectSafOrDocFileUri(ctx: Context, path: String): Uri? {
         val docUri = when {

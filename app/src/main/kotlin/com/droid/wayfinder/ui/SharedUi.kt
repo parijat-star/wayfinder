@@ -4,6 +4,7 @@
 package com.droid.wayfinder.ui
 
 import android.content.Context
+import com.droid.wayfinder.BooklightCertStatus
 import com.droid.wayfinder.data.Marks
 import com.droid.wayfinder.data.Settings
 import com.droid.wayfinder.data.SidebarModule
@@ -14,6 +15,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.updateAndGet
+
+/** Process-wide Booklight AppSearch status snapshot shared across all open Wayfinder windows. */
+data class BooklightStatusSnapshot(
+    val indexedCount: Int = 0,
+    val certStatus: BooklightCertStatus = BooklightCertStatus.NotInstalled,
+    val syncing: Boolean = false,
+)
 
 /**
  * Process-wide preferences shared by every window: stars/color tags, theme, and sidebar module visibility.
@@ -27,11 +35,13 @@ object SharedUi {
     private val _hideStatusBar = MutableStateFlow(false)
     private val _sidebarVisibility = MutableStateFlow(SidebarVisibility())
     private val _booklightSearchEnabled = MutableStateFlow(false)
+    private val _booklightStatus = MutableStateFlow(BooklightStatusSnapshot())
     val marks: StateFlow<Marks> = _marks.asStateFlow()
     val theme: StateFlow<ThemeMode> = _theme.asStateFlow()
     val hideStatusBar: StateFlow<Boolean> = _hideStatusBar.asStateFlow()
     val sidebarVisibility: StateFlow<SidebarVisibility> = _sidebarVisibility.asStateFlow()
     val booklightSearchEnabled: StateFlow<Boolean> = _booklightSearchEnabled.asStateFlow()
+    val booklightStatus: StateFlow<BooklightStatusSnapshot> = _booklightStatus.asStateFlow()
 
     @Synchronized
     fun init(context: Context) {
@@ -51,6 +61,7 @@ object SharedUi {
         _hideStatusBar.value = s.hideStatusBar
         _sidebarVisibility.value = s.sidebarVisibility
         _booklightSearchEnabled.value = s.booklightSearchEnabled
+        _booklightStatus.value = BooklightStatusSnapshot()
     }
 
     fun updateMarks(f: (Marks) -> Marks) {
@@ -86,6 +97,13 @@ object SharedUi {
     fun setBooklightSearchEnabled(enabled: Boolean) {
         _booklightSearchEnabled.value = enabled
         settings?.booklightSearchEnabled = enabled
+        if (!enabled) {
+            _booklightStatus.value = BooklightStatusSnapshot()
+        }
+    }
+
+    fun updateBooklightStatus(f: (BooklightStatusSnapshot) -> BooklightStatusSnapshot) {
+        _booklightStatus.updateAndGet(f)
     }
 
     @Synchronized

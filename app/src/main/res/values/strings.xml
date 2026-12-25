@@ -830,14 +830,14 @@
 
     <!-- Booklight AppSearch & command extension integration -->
     <string name="booklight_search_title" description="Settings toggle title in Integrations for sharing an on-device AppSearch file and folder index with Booklight. [CHAR_LIMIT=35]">Booklight search</string>
-    <string name="booklight_search_off_installed" description="Settings subtitle under Booklight search when disabled and Booklight is installed on the device. [CHAR_LIMIT=95]">Share indexed files and folders with Booklight on this device</string>
-    <string name="booklight_search_off_not_installed" description="Settings subtitle under Booklight search when disabled and Booklight is not currently installed. [CHAR_LIMIT=95]">Share indexed files and folders with Booklight on-device</string>
+    <string name="booklight_search_off_subtitle" description="Settings subtitle under Booklight search when disabled, explaining that sanitized file and folder metadata is shared on-device. [CHAR_LIMIT=95]">Share sanitized file and folder metadata with Booklight on this device</string>
     <string name="booklight_status_syncing" description="Settings subtitle under Booklight search while the AppSearch index is actively refreshing. [CHAR_LIMIT=55]">Updating on-device AppSearch index…</string>
     <string name="booklight_status_connected_plural" description="Settings subtitle under Booklight search when enabled and paired with Booklight. {0} is the count of indexed items. [CHAR_LIMIT=80] applies across all plural branch variants.">{0, plural, =1 {Connected to Booklight · # item indexed} other {Connected to Booklight · # items indexed}}</string>
     <string name="booklight_status_waiting_plural" description="Settings subtitle under Booklight search when enabled before Booklight is installed. {0} is the count of indexed items. [CHAR_LIMIT=85] applies across all plural branch variants.">{0, plural, =1 {Index ready · # item indexed (Booklight not installed)} other {Index ready · # items indexed (Booklight not installed)}}</string>
     <string name="booklight_status_untrusted_signer" description="Settings warning subtitle when an installed Booklight package does not match the trusted Google Play signing certificate. [CHAR_LIMIT=95]">Unrecognized Booklight signature — install official Booklight from Google Play</string>
     <string name="booklight_action_rebuild_index" description="Button label in Settings Integrations to rebuild the Booklight AppSearch index. [CHAR_LIMIT=30]">Rebuild index</string>
     <string name="toast_booklight_index_updated_plural" description="Toast notification shown after rebuilding the Booklight AppSearch index. {0} is the count of indexed items. [CHAR_LIMIT=65] applies across all plural branch variants.">{0, plural, =1 {Booklight index updated (# item)} other {Booklight index updated (# items)}}</string>
+    <string name="toast_booklight_index_failed" description="Toast notification shown when rebuilding the Booklight AppSearch index fails. [CHAR_LIMIT=60]">Couldn\'t update Booklight search index</string>
     <string name="palette_enable_booklight" description="Command palette command title to enable Booklight AppSearch indexing. [CHAR_LIMIT=40]">Enable Booklight search</string>
     <string name="palette_disable_booklight" description="Command palette command title to disable Booklight AppSearch indexing. [CHAR_LIMIT=40]">Disable Booklight search</string>
     <string name="palette_booklight_desc" description="Command palette subtitle describing the Booklight on-device AppSearch integration toggle. [CHAR_LIMIT=75]">Share on-device file and folder search results with Booklight</string>
@@ -845,6 +845,7 @@
     <string name="palette_rebuild_booklight_desc" description="Command palette subtitle describing Rebuild Booklight search index. [CHAR_LIMIT=75]">Refresh Wayfinder items published to Android AppSearch</string>
     <string name="booklight_scope_search" description="Booklight scope title shown when searching inside Wayfinder from Booklight. [CHAR_LIMIT=24]">Search files</string>
     <string name="booklight_scope_search_hint" description="Booklight input placeholder hint when the Wayfinder search scope chip is active. [CHAR_LIMIT=35]">File or folder name…</string>
+    <string name="booklight_scope_search_keywords" description="Comma-separated scope keywords in Booklight to trigger Wayfinder file search (keep files and wf). [CHAR_LIMIT=40]">files,wf</string>
     <string name="booklight_cmd_new_window_keywords" description="Comma-separated search keywords for the New window Booklight command. [CHAR_LIMIT=60]">window,browse,files</string>
     <string name="booklight_cmd_recents_keywords" description="Comma-separated search keywords for the Recents Booklight command. [CHAR_LIMIT=60]">recent,latest,modified</string>
     <string name="booklight_cmd_downloads_keywords" description="Comma-separated search keywords for the Downloads Booklight command. [CHAR_LIMIT=60]">download,downloads</string>

@@ -57,6 +57,9 @@ object AppShortcutSync {
         dropbox = context.getString(R.string.dropbox_section),
         cloudStorage = context.getString(R.string.shortcut_cloud_storage),
         networkShare = context.getString(R.string.shortcut_network_share),
+        internalStorage = context.getString(R.string.nav_internal_storage),
+        linuxFiles = context.getString(R.string.palette_linux_files),
+        storage = context.getString(R.string.palette_kind_storage),
     )
 
     @DrawableRes

@@ -2,7 +2,7 @@
 <booklight version="1">
     <scope
         id="search"
-        keywords="files,wf"
+        keywords="@string/booklight_scope_search_keywords"
         name="@string/booklight_scope_search"
         hint="@string/booklight_scope_search_hint">
         <open

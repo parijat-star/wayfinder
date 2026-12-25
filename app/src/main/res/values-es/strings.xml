@@ -731,14 +731,14 @@
 
     <!-- Booklight AppSearch & command extension integration -->
     <string name="booklight_search_title">Búsqueda de Booklight</string>
-    <string name="booklight_search_off_installed">Compartir archivos y carpetas indexados con Booklight en este dispositivo</string>
-    <string name="booklight_search_off_not_installed">Compartir archivos y carpetas indexados con Booklight en el dispositivo</string>
+    <string name="booklight_search_off_subtitle">Compartir metadatos saneados de archivos y carpetas con Booklight en este dispositivo</string>
     <string name="booklight_status_syncing">Actualizando el índice de AppSearch en el dispositivo…</string>
     <string name="booklight_status_connected_plural">{0, plural, one {Conectado a Booklight · # elemento indexado} other {Conectado a Booklight · # elementos indexados}}</string>
     <string name="booklight_status_waiting_plural">{0, plural, one {Índice listo · # elemento indexado (Booklight no instalado)} other {Índice listo · # elementos indexados (Booklight no instalado)}}</string>
     <string name="booklight_status_untrusted_signer">Firma de Booklight no reconocida — instala la app oficial desde Google Play</string>
     <string name="booklight_action_rebuild_index">Reconstruir índice</string>
     <string name="toast_booklight_index_updated_plural">{0, plural, one {Índice de Booklight actualizado (# elemento)} other {Índice de Booklight actualizado (# elementos)}}</string>
+    <string name="toast_booklight_index_failed">No se pudo actualizar el índice de búsqueda de Booklight</string>
     <string name="palette_enable_booklight">Activar búsqueda de Booklight</string>
     <string name="palette_disable_booklight">Desactivar búsqueda de Booklight</string>
     <string name="palette_booklight_desc">Compartir resultados locales de archivos y carpetas con Booklight</string>
@@ -746,6 +746,7 @@
     <string name="palette_rebuild_booklight_desc">Actualizar los elementos de Wayfinder publicados en Android AppSearch</string>
     <string name="booklight_scope_search">Buscar archivos</string>
     <string name="booklight_scope_search_hint">Nombre de archivo o carpeta…</string>
+    <string name="booklight_scope_search_keywords">archivos,files,wf</string>
     <string name="booklight_cmd_new_window_keywords">ventana,explorar,archivos</string>
     <string name="booklight_cmd_recents_keywords">recientes,últimos,modificados</string>
     <string name="booklight_cmd_downloads_keywords">descarga,descargas</string>
