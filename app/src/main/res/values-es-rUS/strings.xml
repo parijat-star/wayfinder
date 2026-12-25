@@ -96,4 +96,6 @@
     <string name="shortcut_chord_seek">J / L o Shift+← / Shift+→</string>
     <string name="shortcut_chord_extend_selection">Shift+↑↓←→ / Shift+clic</string>
     <string name="shortcut_chord_undo_redo">Ctrl+Z / Ctrl+Y o Ctrl+Shift+Z</string>
+    <string name="local_network_settings_hint">El acceso a la red local está desactivado en la Configuración de Android. Abre la configuración de la app y permite Dispositivos cercanos o Red local para conectarte.</string>
+    <string name="action_open_app_settings">Abrir configuración de la app</string>
 </resources>

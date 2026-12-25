@@ -289,6 +289,15 @@ fun AppRoot(vm: BrowserViewModel) {
     val bluetoothPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         vm.onBluetoothPermissionResult(granted)
     }
+    val localNetworkPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val act = ctx.findActivity()
+        val permanentlyDenied = !granted && act != null &&
+            !androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(
+                act,
+                com.droid.wayfinder.data.LocalNetworkAccess.PERMISSION_ACCESS_LOCAL_NETWORK,
+            )
+        vm.onLocalNetworkPermissionResult(granted, permanentlyDenied = permanentlyDenied)
+    }
     val drag = remember { DragController() }
     val windowDragId = remember(drag) { System.identityHashCode(drag) }
     val view = LocalView.current
@@ -473,6 +482,29 @@ fun AppRoot(vm: BrowserViewModel) {
                     bluetoothPermissionLauncher.launch(android.Manifest.permission.BLUETOOTH_CONNECT)
                 } else {
                     vm.onBluetoothPermissionResult(true)
+                }
+                UiEvent.RequestLocalNetworkPermission -> if (
+                    com.droid.wayfinder.data.LocalNetworkAccess.isRuntimePermissionEnforced() ||
+                    com.droid.wayfinder.data.LocalNetworkAccess.hasPermissionOverride != null
+                ) {
+                    try {
+                        localNetworkPermissionLauncher.launch(com.droid.wayfinder.data.LocalNetworkAccess.PERMISSION_ACCESS_LOCAL_NETWORK)
+                    } catch (_: Exception) {
+                        vm.openAppDetailsSettings()
+                    }
+                } else {
+                    vm.onLocalNetworkPermissionResult(true)
+                }
+                UiEvent.OpenAppDetailsSettings -> {
+                    val intent = Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.fromParts("package", ctx.packageName, null),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    try {
+                        ctx.startActivity(intent)
+                    } catch (_: Exception) {
+                        toasts.show(currentResources.getString(R.string.toast_unable_open_settings))
+                    }
                 }
                 is UiEvent.Toast -> {
                     toasts.show(

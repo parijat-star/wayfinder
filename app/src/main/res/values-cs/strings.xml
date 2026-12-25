@@ -1188,4 +1188,10 @@
     <string name="kind_apk">Aplikace pro Android</string>
     <string name="kind_text">Textový soubor</string>
     <string name="kind_other">Soubor</string>
+    <string name="local_network_needed_title">Vyžadován přístup k místní síti</string>
+    <string name="local_network_tab_body">Povolte přístup k místní síti, aby se Wayfinder mohl připojit k serverům SMB, FTP a WebDAV ve vaší síti Wi-Fi nebo Ethernet. Místní soubory a cloudová úložiště toto oprávnění nepoužívají.</string>
+    <string name="local_network_discovery_body">Povolte přístup k místní síti, aby Wayfinder mohl vyhledat blízké sdílené složky SMB ve vaší síti Wi-Fi nebo Ethernet.</string>
+    <string name="local_network_settings_hint">Přístup k místní síti je v nastavení Androidu vypnutý. Otevřete nastavení aplikace a povolte Zařízení v okolí nebo Místní síť.</string>
+    <string name="action_allow_local_network">Povolit přístup</string>
+    <string name="action_open_app_settings">Otevřít nastavení aplikace</string>
 </resources>

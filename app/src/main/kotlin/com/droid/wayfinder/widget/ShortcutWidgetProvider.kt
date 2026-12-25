@@ -124,11 +124,13 @@ class ShortcutWidgetProvider : AppWidgetProvider() {
         }
 
         /** Updates a single placed 1×1 shortcut widget synchronously (intended for background threads). */
+        @JvmOverloads
         fun updateWidget(
             context: Context,
             appWidgetManager: AppWidgetManager,
             appWidgetId: Int,
             options: Bundle? = null,
+            updater: (AppWidgetManager, Int, RemoteViews) -> Unit = { mgr, id, rv -> mgr.updateAppWidget(id, rv) },
         ) {
             if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return
             val appCtx = context.applicationContext ?: context
@@ -138,7 +140,7 @@ class ShortcutWidgetProvider : AppWidgetProvider() {
 
             if (config == null) {
                 runCatching {
-                    appWidgetManager.updateAppWidget(appWidgetId, buildUnconfiguredRemoteViews(appCtx, appWidgetId))
+                    updater(appWidgetManager, appWidgetId, buildUnconfiguredRemoteViews(appCtx, appWidgetId))
                 }
                 return
             }
@@ -196,9 +198,9 @@ class ShortcutWidgetProvider : AppWidgetProvider() {
             )
 
             try {
-                appWidgetManager.updateAppWidget(appWidgetId, views)
+                updater(appWidgetManager, appWidgetId, views)
             } catch (t: Throwable) {
-                if (generateSequence(t) { it.cause }.any { it is TransactionTooLargeException } && thumbnail != null) {
+                if (CollectionWidgetProvider.isRemoteViewsPayloadOrMemoryExceeded(t) && thumbnail != null) {
                     val fallbackViews = buildRemoteViews(
                         context = appCtx,
                         appWidgetId = appWidgetId,
@@ -208,7 +210,7 @@ class ShortcutWidgetProvider : AppWidgetProvider() {
                         heightDp = heightDp,
                         isAvailable = isAvailable,
                     )
-                    runCatching { appWidgetManager.updateAppWidget(appWidgetId, fallbackViews) }
+                    runCatching { updater(appWidgetManager, appWidgetId, fallbackViews) }
                 }
             }
         }

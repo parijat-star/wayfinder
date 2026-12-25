@@ -69,6 +69,8 @@ class WebDavFileSystem(private val creds: CredentialProvider) : RemoteFileSystem
         for (hop in 0..5) {
             val r = try {
                 client.newCall(current).execute()
+            } catch (e: javax.net.ssl.SSLException) {
+                throw IOException("TLS/certificate verification failed for ${url(path).host}: ${e.message ?: "handshake failed"}", e)
             } catch (e: IOException) {
                 throw IOException("Can't reach ${url(path).host}: ${e.message ?: "connection failed"}", e)
             }
