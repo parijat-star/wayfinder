@@ -48,16 +48,6 @@ object BooklightAppSearch {
     const val BOOKLIGHT_PLAY_RELEASE_CERT_SHA256 =
         "b76796ae0ed07f552abb7a1979f904fe398557d8234abf67d871bf3df303cf77"
 
-    /**
-     * Personal developer debug signing certificate SHA-256 digests honored ONLY in debuggable
-     * (`FLAG_DEBUGGABLE`) Wayfinder builds for local Booklight testing.
-     */
-    val BOOKLIGHT_DEBUG_CERT_SHA256S: Set<String> = linkedSetOf(
-        "bb9307ceec4cb2175bbfd4727efde6d6dbedb96d8b83388d53472f881421168f",
-        "eb1e55690359201e6c840fec696f227cfeabd0bcdf1b67ceb62d9fec3a65ea35",
-        "4e2883fafbbd2e01e6103d4613a5471a38c626ab87e467b76fb0cb2f41be15b6",
-    )
-
     const val DATABASE_NAME = "wayfinder-booklight"
     const val NAMESPACE = "files"
     const val SCHEMA_TYPE = "WayfinderItem"
@@ -99,7 +89,6 @@ object BooklightAppSearch {
     private const val MAX_NAME_CHARS = 160
     private const val MAX_SUBTITLE_CHARS = 180
     private const val MAX_KEYWORDS_CHARS = 320
-    private const val MAX_SNIPPET_CHARS = 512
     private const val MAX_QUERY_CHARS = 256
     private const val MAX_ID_LEN = 64
     private const val TOKEN_HEX_LEN = 64
@@ -160,14 +149,15 @@ object BooklightAppSearch {
     private val onHostSuffixRegex = Regex("""\s+on\s+(?:\[[^\]]+\](?::\d+)?|[A-Za-z0-9._-]+(?::\d+)?)$""", RegexOption.IGNORE_CASE)
     private val ipv4Regex = Regex("""\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b""")
     private val bracketedIpv6Regex = Regex("""\[[0-9a-fA-F:.]+\](?::\d+)?""")
+    private val uriSchemeRegex = Regex("""[a-zA-Z][a-zA-Z0-9+.-]*://\S+""")
 
     /**
      * Returns the immutable set of allowed lowercase 64-char SHA-256 certificate digests for
      * Booklight (`com.meridian11.books.booklight`).
      *
      * - Release builds (`isDebugBuild = false`) strictly trust ONLY [BOOKLIGHT_PLAY_RELEASE_CERT_SHA256].
-     * - Debug builds (`isDebugBuild = true`) additionally trust [BOOKLIGHT_DEBUG_CERT_SHA256S] and
-     *   [selfDebugCertHexes] (Wayfinder's own local debug signing key).
+     * - Debug builds (`isDebugBuild = true`) additionally trust [selfDebugCertHexes]
+     *   (Wayfinder's own local debug signing key) for local developer testing.
      */
     fun allowedBooklightCertHexes(
         isDebugBuild: Boolean,
@@ -175,7 +165,6 @@ object BooklightAppSearch {
     ): Set<String> = buildSet {
         add(BOOKLIGHT_PLAY_RELEASE_CERT_SHA256)
         if (isDebugBuild) {
-            addAll(BOOKLIGHT_DEBUG_CERT_SHA256S)
             for (raw in selfDebugCertHexes) {
                 val clean = raw.trim().lowercase(Locale.ROOT)
                 if (clean.length == 64 && clean.all { it in '0'..'9' || it in 'a'..'f' }) {
@@ -330,8 +319,9 @@ object BooklightAppSearch {
     }
 
     /**
-     * Plans up to [maxDocuments] privacy-scrubbed, ranked [BooklightIndexedDocument]s from Wayfinder's
-     * live marks, sidebar pins, [directoryIndex], and [knownFiles] (recent + visited files).
+     * Plans up to [maxDocuments] metadata-only, privacy-scrubbed, ranked [BooklightIndexedDocument]s
+     * from Wayfinder's live marks, sidebar pins, [directoryIndex], and [knownFiles] (recent + visited files).
+     * Never reads file contents into AppSearch (`snippet` is always `null`).
      */
     fun planDocuments(
         primaryStorageRoot: String,
@@ -346,7 +336,6 @@ object BooklightAppSearch {
         secretKey: String = AppShortcuts.DEFAULT_TEST_KEY,
         maxDocuments: Int = DEFAULT_MAX_DOCUMENTS,
         nowMillis: Long = System.currentTimeMillis(),
-        readTextSnippet: ((FileEntry) -> String?)? = ::defaultReadTextSnippet,
         isPathExcluded: ((String) -> Boolean)? = null,
     ): List<BooklightIndexedDocument> {
         if (maxDocuments <= 0) return emptyList()
@@ -369,12 +358,11 @@ object BooklightAppSearch {
             val modified: Long,
             val isHidden: Boolean,
             val dirSource: DirectorySource?,
-            val fileEntry: FileEntry?,
         )
 
         val byPath = LinkedHashMap<String, Candidate>()
 
-        fun acceptPath(rawPath: String, isDir: Boolean, explicitUserKeep: Boolean): String? {
+        fun acceptPath(rawPath: String, isDir: Boolean): String? {
             if (rawPath.isBlank() || rawPath.length > DirectoryIndex.MAX_PATH_CHARS || rawPath.contains('\u0000')) {
                 return null
             }
@@ -386,7 +374,7 @@ object BooklightAppSearch {
             if (isTrashPath(norm)) return null
             if (!isIndexableItemPath(norm)) return null
             if (isClutterPath(norm, rootPathSet, isDir)) return null
-            if (!includeHidden && !explicitUserKeep && DirectoryIndex.hasHiddenSegment(norm, rootPathSet)) {
+            if (!includeHidden && DirectoryIndex.hasHiddenSegment(norm, rootPathSet)) {
                 return null
             }
             if (isPathExcluded?.invoke(norm) == true) return null
@@ -396,10 +384,8 @@ object BooklightAppSearch {
         // 1. Known regular files and directories from recents / open tabs / directory listings
         for (entry in knownFiles) {
             if (entry.isLink || entry.isServer || entry.isShare) continue
-            val explicit = marks.isStarred(entry.path) || marks.tagsOf(entry.path).isNotEmpty() ||
-                FsPath.normalize(entry.path) in pinSet
-            val norm = acceptPath(entry.path, isDir = entry.isDir, explicitUserKeep = explicit) ?: continue
-            if (!includeHidden && !explicit && (entry.isHidden || entry.name.startsWith("."))) continue
+            if (!includeHidden && (entry.isHidden || entry.name.startsWith("."))) continue
+            val norm = acceptPath(entry.path, isDir = entry.isDir) ?: continue
             byPath[norm] = Candidate(
                 path = norm,
                 rawName = entry.name.ifBlank { FsPath.name(norm) },
@@ -408,19 +394,18 @@ object BooklightAppSearch {
                 modified = entry.modified.coerceAtLeast(0L),
                 isHidden = entry.isHidden || entry.name.startsWith("."),
                 dirSource = if (norm in pinSet) DirectorySource.PINNED else null,
-                fileEntry = if (!entry.isDir) entry else null,
             )
         }
 
         // 2. Known directories from DirectoryIndex
         for (dir in directoryIndex.entriesByPath.values) {
+            if (!includeHidden && dir.isHidden) continue
             val explicit = marks.isStarred(dir.path) || marks.tagsOf(dir.path).isNotEmpty() || dir.path in pinSet
             if (!explicit && dir.source == DirectorySource.INDEXED && dir.depth > MAX_AUTO_INDEXED_DIR_DEPTH) {
                 continue
             }
-            val norm = acceptPath(dir.path, isDir = true, explicitUserKeep = explicit) ?: continue
+            val norm = acceptPath(dir.path, isDir = true) ?: continue
             if (normPrimary != null && norm == normPrimary) continue
-            if (!includeHidden && !explicit && dir.isHidden) continue
             val existing = byPath[norm]
             if (existing == null) {
                 byPath[norm] = Candidate(
@@ -431,14 +416,13 @@ object BooklightAppSearch {
                     modified = 0L,
                     isHidden = dir.isHidden,
                     dirSource = if (norm in pinSet) DirectorySource.PINNED else dir.source,
-                    fileEntry = null,
                 )
             } else if (existing.isDir && existing.dirSource == null) {
                 byPath[norm] = existing.copy(dirSource = dir.source)
             }
         }
 
-        // 3. Ensure pinned folders & starred/tagged local paths are represented even before a full scan completes
+        // 3. Ensure pinned folders & starred/tagged paths are represented even before a full scan completes
         val extraExplicitPaths = LinkedHashSet<String>().apply {
             addAll(pinSet)
             marks.starred.forEach { add(it) }
@@ -448,6 +432,7 @@ object BooklightAppSearch {
             if (rawExplicit.isBlank() || rawExplicit.contains('\u0000')) continue
             val prelimNorm = FsPath.normalize(rawExplicit)
             val leaf = FsPath.name(prelimNorm)
+            if (!includeHidden && leaf.startsWith(".")) continue
             val isDirGuess = if (FsPath.isLocalFile(prelimNorm)) {
                 val f = File(prelimNorm)
                 when {
@@ -458,7 +443,7 @@ object BooklightAppSearch {
             } else {
                 prelimNorm in pinSet || !AppShortcuts.looksLikeRegularFileName(leaf)
             }
-            val norm = acceptPath(rawExplicit, isDir = isDirGuess, explicitUserKeep = true) ?: continue
+            val norm = acceptPath(rawExplicit, isDir = isDirGuess) ?: continue
             if (norm in byPath || (normPrimary != null && norm == normPrimary)) continue
             val size = if (!isDirGuess && FsPath.isLocalFile(norm)) {
                 runCatching { File(norm).length().coerceAtLeast(0L) }.getOrDefault(0L)
@@ -478,7 +463,6 @@ object BooklightAppSearch {
                 modified = mod,
                 isHidden = leaf.startsWith("."),
                 dirSource = if (norm in pinSet) DirectorySource.PINNED else null,
-                fileEntry = if (!isDirGuess && FsPath.isLocalFile(norm)) FileEntry(norm, leaf, false, size = size, modified = mod) else null,
             )
         }
 
@@ -512,19 +496,6 @@ object BooklightAppSearch {
                 pinned = pinned,
             )
 
-            val snippet = if (!cand.isDir && cand.fileEntry != null && readTextSnippet != null &&
-                FsPath.isLocalFile(cand.path) &&
-                cand.size in 1..GooglebookEcosystem.MAX_SEARCHABLE_TEXT_BYTES &&
-                (kind == FileKind.Text || kind == FileKind.Code)
-            ) {
-                readTextSnippet(cand.fileEntry)
-                    ?.let { scrubFreeText(it) }
-                    ?.takeIf { it.isNotEmpty() }
-                    ?.let { AppShortcuts.truncateLabel(it, MAX_SNIPPET_CHARS) }
-            } else {
-                null
-            }
-
             val recencyBoost = when {
                 cand.modified <= 0L -> 0
                 nowMillis - cand.modified <= 24L * 3_600_000L -> 160
@@ -550,7 +521,7 @@ object BooklightAppSearch {
                 name = AppShortcuts.truncateLabel(cleanName, MAX_NAME_CHARS),
                 subtitle = AppShortcuts.truncateLabel(subtitle, MAX_SUBTITLE_CHARS),
                 keywords = AppShortcuts.truncateLabel(keywords, MAX_KEYWORDS_CHARS),
-                snippet = snippet,
+                snippet = null,
                 kind = kind.name,
                 mimeType = mime,
                 isDirectory = cand.isDir,
@@ -589,7 +560,7 @@ object BooklightAppSearch {
             it.isNotBlank() && it.length <= MAX_ID_LEN && it.none { c -> c.isWhitespace() || c < ' ' }
         } ?: return null
 
-        val candidateRaw = ledger[cleanId] ?: localFallbackPath ?: return null
+        val candidateRaw = ledger[cleanId] ?: return null
         if (candidateRaw.isBlank() || candidateRaw.contains('\u0000')) return null
         val norm = FsPath.normalize(candidateRaw)
         if (documentId(norm, secretKey) != cleanId) return null
@@ -602,7 +573,7 @@ object BooklightAppSearch {
             FsPath.isLocalFile(norm) ->
                 norm.takeIf { AppShortcuts.isSafeLocalPathSyntax(candidateRaw, trashRoot) && isSafeLocalTarget(norm) }
             FsPath.isRemote(norm) ->
-                norm.takeIf { ledger[cleanId] != null && isValidRemoteTarget(norm) }
+                norm.takeIf { isValidRemoteTarget(norm) }
             else -> null
         }
     }
@@ -647,20 +618,20 @@ object BooklightAppSearch {
             if (normPrimary != null && FsPath.isWithin(normPrimary, path) && path != normPrimary) {
                 val relParent = FsPath.parent(path)?.let { parent ->
                     if (parent == normPrimary) {
-                        rootLabels[normPrimary] ?: "Internal storage"
+                        rootLabels[normPrimary] ?: labels.internalStorage
                     } else {
                         parent.removePrefix(normPrimary).trimStart('/')
                     }
                 }.orEmpty()
-                return scrubFreeText(relParent).ifEmpty { "Internal storage" }
+                return scrubFreeText(relParent).ifEmpty { labels.internalStorage }
             }
             if (GooglebookEcosystem.isLinuxLocation(path)) {
                 val rel = path.substringAfter("/LinuxFiles", "").trim('/')
                 val parentRel = rel.substringBeforeLast('/', "")
-                return if (parentRel.isEmpty()) "Linux files" else scrubFreeText("Linux files/$parentRel")
+                return if (parentRel.isEmpty()) labels.linuxFiles else scrubFreeText("${labels.linuxFiles}/$parentRel")
             }
-            val parent = FsPath.parent(path) ?: return "Storage"
-            return scrubFreeText(FsPath.friendlyPath(parent, rootLabels, "/")).ifEmpty { "Storage" }
+            val parent = FsPath.parent(path) ?: return labels.storage
+            return scrubFreeText(FsPath.friendlyPath(parent, rootLabels, "/")).ifEmpty { labels.storage }
         }
 
         val providerName = providerFallbackLabel(path, labels)
@@ -670,7 +641,7 @@ object BooklightAppSearch {
         }
         if (FsPath.isDoc(path)) {
             val auth = path.removePrefix("doc://").substringBefore('/')
-            return if (GooglebookEcosystem.isLinuxAuthority(auth)) "Linux files" else providerName
+            return if (GooglebookEcosystem.isLinuxAuthority(auth)) labels.linuxFiles else providerName
         }
         val rel = RemoteUri.relOf(path).trim('/')
         val parentRel = if (rel.contains('/')) rel.substringBeforeLast('/') else ""
@@ -685,7 +656,7 @@ object BooklightAppSearch {
         FsPath.isSaf(path) -> labels.cloudStorage
         FsPath.isDoc(path) -> {
             val auth = path.removePrefix("doc://").substringBefore('/')
-            if (GooglebookEcosystem.isLinuxAuthority(auth)) "Linux files" else labels.documents
+            if (GooglebookEcosystem.isLinuxAuthority(auth)) labels.linuxFiles else labels.documents
         }
         else -> labels.networkShare
     }
@@ -755,15 +726,7 @@ object BooklightAppSearch {
                 .replace(bareEmailRegex, "")
                 .replace(ipv4Regex, "")
                 .replace(bracketedIpv6Regex, "")
-                .replace(Regex("""[a-zA-Z][a-zA-Z0-9+.-]*://\S+"""), ""),
+                .replace(uriSchemeRegex, ""),
         )
     }
-
-    private fun defaultReadTextSnippet(entry: FileEntry): String? = runCatching {
-        File(entry.path).inputStream().use { inp ->
-            val buf = ByteArray(1024)
-            val n = inp.read(buf).coerceAtLeast(0)
-            if (n <= 0) null else String(buf, 0, n, Charsets.UTF_8)
-        }
-    }.getOrNull()
 }

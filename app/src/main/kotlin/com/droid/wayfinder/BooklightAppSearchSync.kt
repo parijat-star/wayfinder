@@ -13,6 +13,7 @@ import android.app.appsearch.GenericDocument
 import android.app.appsearch.PackageIdentifier
 import android.app.appsearch.PutDocumentsRequest
 import android.app.appsearch.RemoveByDocumentIdRequest
+import android.app.appsearch.SearchResult
 import android.app.appsearch.SearchSpec
 import android.app.appsearch.SetSchemaRequest
 import android.content.Context
@@ -33,6 +34,9 @@ import com.droid.wayfinder.data.RecentFiles
 import com.droid.wayfinder.data.RemoteUri
 import com.droid.wayfinder.data.ServerStore
 import com.droid.wayfinder.data.Settings
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -42,6 +46,7 @@ import java.nio.file.LinkOption
 import java.nio.file.Paths
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -59,7 +64,7 @@ interface BooklightSearchStore {
     suspend fun clear(): Boolean
 }
 
-/** Thread-safe in-memory [BooklightSearchStore] used in unit/Robolectric tests and on API < 31. */
+/** Thread-safe in-memory [BooklightSearchStore] used exclusively in unit/Robolectric tests. */
 class InMemoryBooklightSearchStore : BooklightSearchStore {
     private val map = ConcurrentHashMap<String, BooklightIndexedDocument>()
     @Volatile var allowedCerts: List<ByteArray> = emptyList()
@@ -93,6 +98,17 @@ class InMemoryBooklightSearchStore : BooklightSearchStore {
     }
 }
 
+private object UnsupportedBooklightSearchStore : BooklightSearchStore {
+    override suspend fun sync(
+        documents: List<BooklightIndexedDocument>,
+        allowedBooklightCerts: List<ByteArray>,
+    ): Boolean = false
+
+    override suspend fun removeByIds(ids: Collection<String>): Boolean = false
+
+    override suspend fun clear(): Boolean = false
+}
+
 /**
  * Production Android 12+ (`API 31+`) `PlatformStorage` implementation backed by [AppSearchManager].
  *
@@ -105,6 +121,7 @@ class PlatformAppSearchStore(context: Context) : BooklightSearchStore {
     private val appContext = context.applicationContext ?: context
     private val mutex = Mutex()
     private val knownDocIds = HashSet<String>()
+    private var hydratedKnownIds = false
 
     override suspend fun sync(
         documents: List<BooklightIndexedDocument>,
@@ -116,15 +133,34 @@ class PlatformAppSearchStore(context: Context) : BooklightSearchStore {
             val schemaOk = setSchema(session, buildSetSchemaRequest(allowedBooklightCerts))
             if (!schemaOk) return@withLock false
 
+            if (documents.isEmpty()) {
+                val cleared = clearNamespace(session)
+                if (cleared) {
+                    knownDocIds.clear()
+                    hydratedKnownIds = true
+                }
+                return@withLock cleared
+            }
+
+            if (!hydratedKnownIds) {
+                val persistedIds = loadPersistedDocIds(session)
+                if (persistedIds != null) {
+                    knownDocIds.clear()
+                    knownDocIds.addAll(persistedIds)
+                    hydratedKnownIds = true
+                } else {
+                    // Fallback: wipe namespace before repopulating so stale docs from prior processes cannot survive.
+                    if (!clearNamespace(session)) return@withLock false
+                    knownDocIds.clear()
+                    hydratedKnownIds = true
+                }
+            }
+
             val currentIds = documents.mapTo(HashSet()) { it.id }
             val staleIds = knownDocIds - currentIds
             if (staleIds.isNotEmpty()) {
-                removeChunks(session, staleIds)
-            }
-            if (documents.isEmpty()) {
-                clearNamespace(session)
-                knownDocIds.clear()
-                return@withLock true
+                if (!removeChunks(session, staleIds)) return@withLock false
+                knownDocIds.removeAll(staleIds)
             }
 
             val nowMs = System.currentTimeMillis()
@@ -134,10 +170,14 @@ class PlatformAppSearchStore(context: Context) : BooklightSearchStore {
                     reqBuilder.addGenericDocuments(toGenericDocument(doc, nowMs))
                 }
                 val batchOk = putBatch(session, reqBuilder.build())
-                if (!batchOk) return@withLock false
+                if (!batchOk) {
+                    hydratedKnownIds = false
+                    return@withLock false
+                }
             }
             knownDocIds.clear()
             knownDocIds.addAll(currentIds)
+            hydratedKnownIds = true
             true
         } finally {
             runCatching { session.close() }
@@ -162,12 +202,45 @@ class PlatformAppSearchStore(context: Context) : BooklightSearchStore {
         val session = openSession(manager) ?: return@withLock false
         try {
             // Revoke external package visibility and clear all indexed documents in our namespace.
-            setSchema(session, buildSetSchemaRequest(emptyList()))
-            val ok = clearNamespace(session)
-            knownDocIds.clear()
-            ok
+            val schemaOk = setSchema(session, buildSetSchemaRequest(emptyList()))
+            val clearOk = clearNamespace(session)
+            if (clearOk) {
+                knownDocIds.clear()
+                hydratedKnownIds = true
+            }
+            schemaOk && clearOk
         } finally {
             runCatching { session.close() }
+        }
+    }
+
+    private suspend fun loadPersistedDocIds(session: AppSearchSession): Set<String>? {
+        val spec = SearchSpec.Builder()
+            .addFilterNamespaces(BooklightAppSearch.NAMESPACE)
+            .addFilterSchemas(BooklightAppSearch.SCHEMA_TYPE)
+            .addProjection(BooklightAppSearch.SCHEMA_TYPE, emptyList())
+            .setResultCountPerPage(PUT_BATCH_SIZE)
+            .build()
+        val searchResults = runCatching { session.search("", spec) }.getOrNull() ?: return null
+        val ids = HashSet<String>()
+        try {
+            while (true) {
+                val page = suspendCancellableCoroutine<List<SearchResult>?> { cont ->
+                    searchResults.getNextPage(EXECUTOR) { result ->
+                        if (cont.isActive) {
+                            cont.resume(if (result.isSuccess) result.resultValue.orEmpty() else null)
+                        }
+                    }
+                } ?: return null
+                if (page.isEmpty()) break
+                for (sr in page) {
+                    val id = sr.genericDocument.id
+                    if (id.isNotBlank()) ids += id
+                }
+            }
+            return ids
+        } finally {
+            runCatching { searchResults.close() }
         }
     }
 
@@ -218,7 +291,10 @@ class PlatformAppSearchStore(context: Context) : BooklightSearchStore {
                     EXECUTOR,
                     object : BatchResultCallback<String, Void> {
                         override fun onResult(result: AppSearchBatchResult<String, Void>) {
-                            if (cont.isActive) cont.resume(true)
+                            if (cont.isActive) {
+                                val failureCodes = result.failures.values.map { it.resultCode }
+                                cont.resume(isBenignRemoveBatchResult(result.isSuccess, failureCodes))
+                            }
                         }
 
                         override fun onSystemError(throwable: Throwable?) {
@@ -247,6 +323,11 @@ class PlatformAppSearchStore(context: Context) : BooklightSearchStore {
         private val EXECUTOR = Executors.newSingleThreadExecutor { r ->
             Thread(r, "wayfinder-appsearch").apply { isDaemon = true }
         }
+
+        internal fun isBenignRemoveBatchResult(
+            isSuccess: Boolean,
+            failureResultCodes: Collection<Int>,
+        ): Boolean = isSuccess || failureResultCodes.all { it == AppSearchResult.RESULT_NOT_FOUND }
 
         fun buildSchema(): AppSearchSchema {
             val exactTokenizer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -396,15 +477,25 @@ data class BooklightResolvedLaunch(
  */
 object BooklightAppSearchSync {
     internal const val LEDGER_PREFS = "booklight_appsearch"
+    internal const val KEY_LAUNCH_SECRET = "__launch_secret__"
     private val publishMutex = Mutex()
+    private val secretLock = Any()
+    private val secureRandom = SecureRandom()
+    internal val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile internal var storeFactoryOverride: ((Context) -> BooklightSearchStore)? = null
     @Volatile internal var debugBuildOverride: Boolean? = null
+    @Volatile internal var sdkIntOverride: Int? = null
     @Volatile internal var packageCertDigestsOverride: ((Context, String) -> List<ByteArray>)? = null
     @Volatile private var defaultStore: BooklightSearchStore? = null
 
+    /** True on Android 12+ (`API 31+`) where `PlatformStorage` AppSearch is available (or when a test store is injected). */
+    fun isSupported(): Boolean =
+        storeFactoryOverride != null || (sdkIntOverride ?: Build.VERSION.SDK_INT) >= Build.VERSION_CODES.S
+
     fun store(context: Context): BooklightSearchStore {
         storeFactoryOverride?.let { return it(context) }
+        if (!isSupported()) return UnsupportedBooklightSearchStore
         defaultStore?.let { return it }
         return synchronized(this) {
             defaultStore ?: createDefaultStore(context).also { defaultStore = it }
@@ -415,38 +506,50 @@ object BooklightAppSearchSync {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PlatformAppSearchStore(context)
         } else {
-            InMemoryBooklightSearchStore()
+            UnsupportedBooklightSearchStore
         }
 
     internal fun isDebuggableBuild(context: Context): Boolean =
         debugBuildOverride ?: ((context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0)
 
-    /** Extracts `(hasMultipleSigners, sha256Digests)` for [packageName] from Android [PackageManager]. */
-    @Suppress("DEPRECATION")
+    /**
+     * Returns the current per-enablement launch secret from [LEDGER_PREFS], or `null` when
+     * Booklight search has been disabled / cleared (revoking all previously issued launch tokens).
+     */
+    internal fun currentLaunchSecret(context: Context): String? {
+        val appCtx = context.applicationContext ?: context
+        val prefs = appCtx.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE)
+        val existing = prefs.getString(KEY_LAUNCH_SECRET, null)
+        return existing?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+    }
+
+    /** Returns the active per-enablement launch secret, generating and persisting a fresh one if absent. */
+    internal fun getOrCreateLaunchSecret(context: Context): String = synchronized(secretLock) {
+        currentLaunchSecret(context)?.let { return it }
+        val bytes = ByteArray(32).also(secureRandom::nextBytes)
+        val generated = toHex(bytes)
+        val appCtx = context.applicationContext ?: context
+        appCtx.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LAUNCH_SECRET, generated)
+            .commit()
+        generated
+    }
+
+    /** Extracts `(hasMultipleSigners, sha256Digests)` of the current APK signer(s) for [packageName]. */
     private fun inspectPackageCertInfo(context: Context, packageName: String): Pair<Boolean, List<ByteArray>> {
         packageCertDigestsOverride?.let { override ->
             return false to override(context, packageName)
         }
         val pm = context.packageManager
         val pkgInfo = runCatching {
-            pm.getPackageInfo(
-                packageName,
-                PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES,
-            )
+            pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
         }.getOrNull() ?: return false to emptyList()
 
-        val signingInfo = pkgInfo.signingInfo
-        val hasMultipleSigners = signingInfo?.hasMultipleSigners() == true
-        val rawSigs = when {
-            signingInfo != null && hasMultipleSigners ->
-                signingInfo.apkContentsSigners?.toList().orEmpty()
-            signingInfo != null ->
-                signingInfo.apkContentsSigners?.toList().takeIf { !it.isNullOrEmpty() }
-                    ?: signingInfo.signingCertificateHistory?.toList().orEmpty()
-            else -> emptyList()
-        }.ifEmpty {
-            pkgInfo.signatures?.toList().orEmpty()
-        }
+        val signingInfo = pkgInfo.signingInfo ?: return false to emptyList()
+        val hasMultipleSigners = signingInfo.hasMultipleSigners()
+        // Strictly inspect current APK signers only (never fall back to rotated-away signingCertificateHistory).
+        val rawSigs = signingInfo.apkContentsSigners?.toList().orEmpty()
         if (rawSigs.isEmpty()) return hasMultipleSigners to emptyList()
 
         val seenHex = LinkedHashSet<String>()
@@ -473,8 +576,7 @@ object BooklightAppSearchSync {
     /**
      * Evaluates the installed Booklight package against Wayfinder's immutable hardcoded certificate allowlist:
      *  - Release Wayfinder builds strictly allow ONLY official Google Play Booklight.
-     *  - Debuggable Wayfinder builds additionally allow hardcoded developer debug keys and Wayfinder's own
-     *    local debug signing certificate.
+     *  - Debuggable Wayfinder builds additionally allow Wayfinder's own local debug signing certificate.
      *  - When an unrecognized signer holds `com.meridian11.books.booklight`, returns [BooklightCertStatus.UntrustedSigner]
      *    with an empty visibility list to revoke all external AppSearch access.
      */
@@ -511,18 +613,29 @@ object BooklightAppSearchSync {
         }
     }
 
-    /** Persists the private `docId -> targetPath` ledger and synchronizes [documents] into [store]. */
+    /**
+     * Persists the private `docId -> targetPath` ledger synchronously (`commit()`) and synchronizes
+     * [documents] into [store]. When [BooklightCertStatus.UntrustedSigner] is detected, clears the
+     * ledger and AppSearch namespace instead of publishing documents.
+     */
     suspend fun publishDocuments(
         context: Context,
         documents: List<BooklightIndexedDocument>,
+        launchSecret: String = getOrCreateLaunchSecret(context),
     ): Pair<Boolean, BooklightCertStatus> = publishMutex.withLock {
+        if (!isSupported()) return@withLock false to BooklightCertStatus.NotInstalled
         val (certStatus, certs) = resolveAuthorizedBooklightCerts(context)
-        writeLedger(context, documents)
+        if (certStatus == BooklightCertStatus.UntrustedSigner) {
+            clearLedger(context)
+            store(context).clear()
+            return@withLock false to BooklightCertStatus.UntrustedSigner
+        }
+        writeLedger(context, documents, launchSecret)
         val ok = store(context).sync(documents, certs)
         ok to certStatus
     }
 
-    /** Wipes both the AppSearch `PlatformStorage` namespace and Wayfinder's private target ledger. */
+    /** Wipes both the AppSearch `PlatformStorage` namespace and Wayfinder's private target ledger / launch secret. */
     suspend fun disableAndClear(context: Context): Boolean = publishMutex.withLock {
         clearLedger(context)
         runCatching {
@@ -532,7 +645,18 @@ object BooklightAppSearchSync {
                 .remove("booklightTrustedCerts")
                 .apply()
         }
+        if (!isSupported()) return@withLock true
         store(context).clear()
+    }
+
+    private fun hasDirExclusionMarker(dirPath: String): Boolean {
+        val p = runCatching { Paths.get(dirPath) }.getOrNull() ?: return false
+        return runCatching {
+            Files.exists(p.resolve(".nomedia"), LinkOption.NOFOLLOW_LINKS) ||
+                Files.exists(p.resolve(".NOMEDIA"), LinkOption.NOFOLLOW_LINKS) ||
+                Files.exists(p.resolve(".NoMedia"), LinkOption.NOFOLLOW_LINKS) ||
+                Files.exists(p.resolve("pyvenv.cfg"), LinkOption.NOFOLLOW_LINKS)
+        }.getOrDefault(false)
     }
 
     /**
@@ -558,16 +682,6 @@ object BooklightAppSearchSync {
         val privateDirs = RecentFiles.privateAppDirs(context).map(FsPath::normalize)
         val normTrash = trashRoot?.takeIf { it.isNotBlank() }?.let(FsPath::normalize)
         val dirExcludedMemo = HashMap<String, Boolean>()
-
-        fun hasDirExclusionMarker(dirPath: String): Boolean {
-            val p = runCatching { Paths.get(dirPath) }.getOrNull() ?: return false
-            return runCatching {
-                Files.exists(p.resolve(".nomedia"), LinkOption.NOFOLLOW_LINKS) ||
-                    Files.exists(p.resolve(".NOMEDIA"), LinkOption.NOFOLLOW_LINKS) ||
-                    Files.exists(p.resolve(".NoMedia"), LinkOption.NOFOLLOW_LINKS) ||
-                    Files.exists(p.resolve("pyvenv.cfg"), LinkOption.NOFOLLOW_LINKS)
-            }.getOrDefault(false)
-        }
 
         fun isDirOrAncestorExcluded(dirPath: String, rootPath: String): Boolean {
             dirExcludedMemo[dirPath]?.let { return it }
@@ -608,20 +722,27 @@ object BooklightAppSearchSync {
         }
     }
 
-    internal fun writeLedger(context: Context, documents: List<BooklightIndexedDocument>) {
-        val prefs = context.applicationContext.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE)
+    internal fun writeLedger(
+        context: Context,
+        documents: List<BooklightIndexedDocument>,
+        launchSecret: String = getOrCreateLaunchSecret(context),
+    ) {
+        val appCtx = context.applicationContext ?: context
+        val prefs = appCtx.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE)
         val editor = prefs.edit().clear()
+        editor.putString(KEY_LAUNCH_SECRET, launchSecret)
         for (doc in documents) {
             editor.putString(doc.id, doc.targetPath)
         }
-        editor.apply()
+        editor.commit()
     }
 
     internal fun readLedger(context: Context): Map<String, String> {
-        val prefs = context.applicationContext.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE)
+        val appCtx = context.applicationContext ?: context
+        val prefs = appCtx.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE)
         val out = HashMap<String, String>()
         for ((k, v) in prefs.all) {
-            if (v is String && k.isNotBlank() && v.isNotBlank()) {
+            if (k != KEY_LAUNCH_SECRET && v is String && k.isNotBlank() && v.isNotBlank()) {
                 out[k] = v
             }
         }
@@ -630,10 +751,10 @@ object BooklightAppSearchSync {
 
     internal fun clearLedger(context: Context) {
         val appCtx = context.applicationContext ?: context
-        appCtx.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        appCtx.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
     }
 
-    /** Builds the explicit launch [Intent] that Booklight fires when the user selects a Wayfinder item. */
+    /** Builds the explicit launch [Intent] targeting [BooklightOpenActivity] when the user selects a Wayfinder item. */
     fun buildLaunchIntent(
         context: Context,
         documentId: String,
@@ -641,8 +762,8 @@ object BooklightAppSearchSync {
         localFallbackPath: String? = null,
         revealInFolder: Boolean = true,
     ): Intent = Intent(BooklightAppSearch.ACTION_OPEN_APPSEARCH_ITEM)
-        .setClass(context, MainActivity::class.java)
-        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        .setClass(context, BooklightOpenActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         .putExtra(BooklightAppSearch.EXTRA_APPSEARCH_ID, documentId)
         .putExtra(BooklightAppSearch.EXTRA_APPSEARCH_TOKEN, launchToken)
         .putExtra(BooklightAppSearch.EXTRA_APPSEARCH_REVEAL, revealInFolder)
@@ -655,6 +776,7 @@ object BooklightAppSearchSync {
     /**
      * Authenticates and validates an incoming [BooklightAppSearch.ACTION_OPEN_APPSEARCH_ITEM] intent.
      * Supports both existing regular files and directories across local and active remote mounts.
+     * Rejects all requests when Booklight search is disabled or its launch secret has been revoked.
      */
     fun resolveIncomingLaunch(
         context: Context,
@@ -663,12 +785,13 @@ object BooklightAppSearchSync {
         allowedRootsOverride: List<String>? = null,
     ): BooklightResolvedLaunch? {
         if (intent.action != BooklightAppSearch.ACTION_OPEN_APPSEARCH_ITEM) return null
+        if (!isSupported() || !Settings(context).booklightSearchEnabled) return null
+        val secretKey = currentLaunchSecret(context) ?: return null
         val docId = runCatching { intent.getStringExtra(BooklightAppSearch.EXTRA_APPSEARCH_ID) }.getOrNull()
         val token = runCatching { intent.getStringExtra(BooklightAppSearch.EXTRA_APPSEARCH_TOKEN) }.getOrNull()
         val localFallback = runCatching { intent.getStringExtra(BooklightAppSearch.EXTRA_APPSEARCH_LOCAL_PATH) }.getOrNull()
         val reveal = runCatching { intent.getBooleanExtra(BooklightAppSearch.EXTRA_APPSEARCH_REVEAL, true) }.getOrDefault(true)
 
-        val secretKey = IntentGuard.token(context)
         val trashRoot = File(primaryStorageRoot, ".Wayfinder-Trash").path
         val allowedRoots = allowedRootsOverride ?: AppShortcutSync.allowedLocalStorageRoots(context, primaryStorageRoot)
         val ledger = readLedger(context)
@@ -723,6 +846,16 @@ object BooklightAppSearchSync {
         if (trashRoot != null) {
             val canonicalTrash = runCatching { File(trashRoot).canonicalPath }.getOrDefault(trashRoot)
             if (FsPath.isWithin(canonicalTrash, canonicalTarget)) return false
+        }
+        // Reject paths inside .nomedia / pyvenv.cfg or excluded build directories up to the storage root.
+        val isDir = runCatching { file.isDirectory }.getOrDefault(false)
+        var cur: String? = if (isDir) canonicalTarget else FsPath.parent(canonicalTarget)
+        while (cur != null && cur.length >= canonicalRoot.length && FsPath.isWithin(canonicalRoot, cur)) {
+            if (hasDirExclusionMarker(cur)) return false
+            val curFile = File(cur)
+            if (cur != canonicalRoot && RecentFiles.isExcludedBuildDir(curFile.name, curFile.parentFile)) return false
+            if (cur == canonicalRoot) break
+            cur = FsPath.parent(cur)
         }
         return true
     }

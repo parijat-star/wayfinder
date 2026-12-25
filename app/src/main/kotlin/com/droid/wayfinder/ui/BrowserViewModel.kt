@@ -390,6 +390,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     @Volatile private var lastPublishedShortcuts: Pair<java.util.Locale, List<com.droid.wayfinder.data.AppShortcutSpec>>? = null
     private var booklightSyncJob: Job? = null
     private val booklightSyncGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val booklightSyncImmediate = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val booklightSyncToast = java.util.concurrent.atomic.AtomicBoolean(false)
     private val visitedBooklightFiles = java.util.Collections.synchronizedMap(LinkedHashMap<String, FileEntry>())
     private var directoryIndexJob: Job? = null
     private val directoryIndexGen = java.util.concurrent.atomic.AtomicLong(0L)
@@ -558,7 +560,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val initialLinuxProvider = GooglebookEcosystem.findInstalledLinuxProviderAuthority(app)
         val initialWorkProfiles = GooglebookEcosystem.discoverWorkProfiles(app)
         val initialVisibility = SharedUi.sidebarVisibility.value
-        val initialBooklightEnabled = SharedUi.booklightSearchEnabled.value
+        val initialBooklightEnabled = com.droid.wayfinder.BooklightAppSearchSync.isSupported() &&
+            SharedUi.booklightSearchEnabled.value
+        val initialBooklightStatus = if (initialBooklightEnabled) SharedUi.booklightStatus.value else BooklightStatusSnapshot()
         _state.value = AppState(
             tabs = tabs,
             activeId = tabs[initialActiveIdx].id,
@@ -582,6 +586,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             picker = picker,
             createFileName = picker?.suggestedName.orEmpty(),
             booklightSearchEnabled = initialBooklightEnabled,
+            booklightIndexedCount = initialBooklightStatus.indexedCount,
+            booklightCertStatus = initialBooklightStatus.certStatus,
+            booklightSyncing = initialBooklightStatus.syncing,
             driveAccounts = initialDrive,
             oneDriveAccounts = oneDriveStore.accounts(),
             oneDriveDefaultClientId = oneDriveStore.defaultClientId,
@@ -650,10 +657,26 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         viewModelScope.launch { SharedUi.rootAccess.collect { onRootAccessChanged() } }
         viewModelScope.launch {
             SharedUi.booklightSearchEnabled.collect { enabled ->
+                val effective = enabled && com.droid.wayfinder.BooklightAppSearchSync.isSupported()
+                if (!effective) {
+                    synchronized(visitedBooklightFiles) { visitedBooklightFiles.clear() }
+                }
                 _state.update {
                     it.copy(
-                        booklightSearchEnabled = enabled,
-                        booklightIndexedCount = if (enabled) it.booklightIndexedCount else 0,
+                        booklightSearchEnabled = effective,
+                        booklightIndexedCount = if (effective) it.booklightIndexedCount else 0,
+                        booklightCertStatus = if (effective) it.booklightCertStatus else com.droid.wayfinder.BooklightCertStatus.NotInstalled,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            SharedUi.booklightStatus.collect { status ->
+                _state.update {
+                    it.copy(
+                        booklightIndexedCount = if (it.booklightSearchEnabled) status.indexedCount else 0,
+                        booklightCertStatus = if (it.booklightSearchEnabled) status.certStatus else com.droid.wayfinder.BooklightCertStatus.NotInstalled,
+                        booklightSyncing = status.syncing,
                     )
                 }
             }
@@ -1695,21 +1718,23 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     } else {
                         null
                     }
-                    val knownRootsForBooklight = allKnownRootPaths()
-                    val parentNorm = FsPath.normalize(path)
-                    if (!com.droid.wayfinder.data.BooklightAppSearch.isClutterPath(parentNorm, knownRootsForBooklight, isDir = true) &&
-                        !DirectoryIndex.hasHiddenSegment(parentNorm, knownRootsForBooklight)
-                    ) {
-                        list.take(256).forEach { entry ->
-                            if (!entry.isLink && !entry.isServer && !entry.isShare && !entry.isHidden && !entry.name.startsWith(".")) {
-                                val normEntry = FsPath.normalize(entry.path)
-                                if (!com.droid.wayfinder.data.BooklightAppSearch.isClutterPath(normEntry, knownRootsForBooklight, isDir = entry.isDir)) {
-                                    synchronized(visitedBooklightFiles) {
-                                        if (visitedBooklightFiles.size >= 1_500) {
-                                            val firstKey = visitedBooklightFiles.keys.firstOrNull()
-                                            if (firstKey != null) visitedBooklightFiles.remove(firstKey)
+                    if (_state.value.booklightSearchEnabled) {
+                        val knownRootsForBooklight = allKnownRootPaths()
+                        val parentNorm = FsPath.normalize(path)
+                        if (!com.droid.wayfinder.data.BooklightAppSearch.isClutterPath(parentNorm, knownRootsForBooklight, isDir = true) &&
+                            !DirectoryIndex.hasHiddenSegment(parentNorm, knownRootsForBooklight)
+                        ) {
+                            list.take(256).forEach { entry ->
+                                if (!entry.isLink && !entry.isServer && !entry.isShare && !entry.isHidden && !entry.name.startsWith(".")) {
+                                    val normEntry = FsPath.normalize(entry.path)
+                                    if (!com.droid.wayfinder.data.BooklightAppSearch.isClutterPath(normEntry, knownRootsForBooklight, isDir = entry.isDir)) {
+                                        synchronized(visitedBooklightFiles) {
+                                            if (visitedBooklightFiles.size >= 1_500) {
+                                                val firstKey = visitedBooklightFiles.keys.firstOrNull()
+                                                if (firstKey != null) visitedBooklightFiles.remove(firstKey)
+                                            }
+                                            visitedBooklightFiles[normEntry] = entry
                                         }
-                                        visitedBooklightFiles[normEntry] = entry
                                     }
                                 }
                             }
@@ -3356,7 +3381,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 return
             }
             // Other apps can't read root-only files, so they open a cached copy. The root process refuses links and Wayfinder's own files.
-            if (needsRoot(path)) { stageAndOpenFile(path, chooser, displayName, onDispatched); return }
+            if (needsRoot(path)) { stageAndOpenFile(path, chooser, displayName); onDispatched?.invoke(); return }
             if (isUnsafeToExpose(path)) {
                 toast(str(com.droid.wayfinder.R.string.toast_file_cannot_be_opened))
                 onDispatched?.invoke()
@@ -3843,6 +3868,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 if (_state.value.sidebarVisibility.phone) refreshPhoneStatus()
             }
             refreshPhoneStatus()
+        }
+        if (prev != vis && _state.value.booklightSearchEnabled) {
+            syncBooklightIndex(debounceMs = 0L)
         }
     }
 
@@ -4826,7 +4854,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             com.droid.wayfinder.widget.CollectionWidgetProvider.refreshAll(app)
             com.droid.wayfinder.widget.ShortcutWidgetProvider.refreshAll(app)
         }
-        if (_state.value.booklightSearchEnabled) syncBooklightIndex()
+        if (_state.value.booklightSearchEnabled) syncBooklightIndex(debounceMs = 0L)
     }
 
     /** Mirrors the top sidebar folder pins into Android's dynamic launcher / taskbar app shortcuts. */
@@ -4894,29 +4922,50 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
     }
 
+    private fun pruneBooklightVisitedWithin(rootPath: String) {
+        val normRoot = FsPath.normalize(rootPath)
+        synchronized(visitedBooklightFiles) {
+            visitedBooklightFiles.keys.removeIf { k -> FsPath.isWithin(normRoot, k) }
+        }
+    }
+
     /** Enables or disables Wayfinder's opt-in on-device AppSearch index shared with Booklight. */
     fun setBooklightSearchEnabled(enabled: Boolean) {
-        if (picker != null) return
+        if (picker != null || !com.droid.wayfinder.BooklightAppSearchSync.isSupported()) return
         if (enabled) {
             _state.update { it.copy(booklightSearchEnabled = true) }
             SharedUi.setBooklightSearchEnabled(true)
-            syncBooklightIndex(showToast = false)
+            syncBooklightIndex(showToast = false, debounceMs = 0L)
         } else {
+            synchronized(visitedBooklightFiles) { visitedBooklightFiles.clear() }
             _state.update {
                 it.copy(
                     booklightSearchEnabled = false,
                     booklightIndexedCount = 0,
+                    booklightCertStatus = com.droid.wayfinder.BooklightCertStatus.NotInstalled,
                     booklightSyncing = true,
                 )
             }
             SharedUi.setBooklightSearchEnabled(false)
+            SharedUi.updateBooklightStatus { BooklightStatusSnapshot(syncing = true) }
             val gen = booklightSyncGen.incrementAndGet()
+            booklightSyncImmediate.set(false)
+            booklightSyncToast.set(false)
             booklightSyncJob?.cancel()
+            // Run AppSearch/ledger wipe on process-scoped cleanupScope so closing the window cannot cancel it.
+            val appCtx = app.applicationContext ?: app
+            val clearJob = com.droid.wayfinder.BooklightAppSearchSync.cleanupScope.launch {
+                try {
+                    com.droid.wayfinder.BooklightAppSearchSync.disableAndClear(appCtx)
+                } finally {
+                    if (!SharedUi.booklightSearchEnabled.value) {
+                        SharedUi.updateBooklightStatus { BooklightStatusSnapshot(syncing = false) }
+                    }
+                }
+            }
             booklightSyncJob = viewModelScope.launch {
                 try {
-                    withContext(Dispatchers.IO) {
-                        com.droid.wayfinder.BooklightAppSearchSync.disableAndClear(app)
-                    }
+                    clearJob.join()
                 } finally {
                     if (booklightSyncGen.get() == gen) {
                         _state.update { it.copy(booklightSyncing = false) }
@@ -4928,37 +4977,61 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     /** Rebuilds Wayfinder's Booklight AppSearch index on demand. */
     fun rebuildBooklightIndex() {
-        if (picker != null) return
+        if (picker != null || !com.droid.wayfinder.BooklightAppSearchSync.isSupported()) return
         if (!_state.value.booklightSearchEnabled) {
             SharedUi.setBooklightSearchEnabled(true)
             _state.update { it.copy(booklightSearchEnabled = true) }
         }
-        syncBooklightIndex(showToast = true)
+        syncBooklightIndex(showToast = true, debounceMs = 0L)
     }
 
-    private fun syncBooklightIndex(showToast: Boolean = false) {
-        if (picker != null || !_state.value.booklightSearchEnabled || !SharedUi.isCurrentApp(app)) return
+    private fun syncBooklightIndex(showToast: Boolean = false, debounceMs: Long = 1_000L) {
+        if (picker != null ||
+            !com.droid.wayfinder.BooklightAppSearchSync.isSupported() ||
+            !_state.value.booklightSearchEnabled ||
+            !SharedUi.isCurrentApp(app)
+        ) {
+            return
+        }
+        if (debounceMs <= 0L) booklightSyncImmediate.set(true)
+        if (showToast) booklightSyncToast.set(true)
+        val effectiveDebounceMs = if (booklightSyncImmediate.get()) 0L else debounceMs
+        val effectiveShowToast = booklightSyncToast.get()
         val gen = booklightSyncGen.incrementAndGet()
         booklightSyncJob?.cancel()
-        _state.update { it.copy(booklightSyncing = true) }
-        val snapshot = _state.value
-        val primaryRoot = primary
-        val trashRoot = File(primaryRoot, ".Wayfinder-Trash").path
-        val pins = settings.pins ?: snapshot.pins
-        val cachedRecents = recentsCache?.second.orEmpty()
-        val tabEntries = buildList {
-            (snapshot.tabs + listOfNotNull(snapshot.secondary)).forEach { t ->
-                addAll(t.entries)
-                t.searchResults?.let(::addAll)
-            }
-            snapshot.tree.children.values.forEach(::addAll)
-            synchronized(visitedBooklightFiles) {
-                addAll(visitedBooklightFiles.values)
-            }
+        if (effectiveDebounceMs <= 0L) {
+            _state.update { it.copy(booklightSyncing = true) }
+            SharedUi.updateBooklightStatus { it.copy(syncing = true) }
+        } else if (_state.value.booklightSyncing) {
+            _state.update { it.copy(booklightSyncing = false) }
+            SharedUi.updateBooklightStatus { it.copy(syncing = false) }
         }
         booklightSyncJob = viewModelScope.launch {
+            var markedSyncing = effectiveDebounceMs <= 0L
             try {
-                val (count, certStatus) = withContext(Dispatchers.IO) {
+                if (effectiveDebounceMs > 0L) {
+                    withContext(Dispatchers.Default) { delay(effectiveDebounceMs) }
+                    if (booklightSyncGen.get() != gen || !_state.value.booklightSearchEnabled) return@launch
+                    markedSyncing = true
+                    _state.update { it.copy(booklightSyncing = true) }
+                    SharedUi.updateBooklightStatus { it.copy(syncing = true) }
+                }
+                val snapshot = _state.value
+                val primaryRoot = primary
+                val trashRoot = File(primaryRoot, ".Wayfinder-Trash").path
+                val pins = settings.pins ?: snapshot.pins
+                val cachedRecents = recentsCache?.second.orEmpty()
+                val tabEntries = buildList {
+                    (snapshot.tabs + listOfNotNull(snapshot.secondary)).forEach { t ->
+                        addAll(t.entries)
+                        t.searchResults?.let(::addAll)
+                    }
+                    snapshot.tree.children.values.forEach(::addAll)
+                    synchronized(visitedBooklightFiles) {
+                        addAll(visitedBooklightFiles.values)
+                    }
+                }
+                val (ok, count, certStatus) = withContext(Dispatchers.IO) {
                     val ioCtx = kotlin.coroutines.coroutineContext
                     val allowedRoots = buildList {
                         addAll(com.droid.wayfinder.AppShortcutSync.allowedLocalStorageRoots(app, primaryRoot))
@@ -4986,25 +5059,89 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     for (e in tabEntries) mergedFiles[FsPath.normalize(e.path)] = e
 
                     val vis = snapshot.sidebarVisibility
-                    val visibleFiles = mergedFiles.values.filter { e ->
-                        val p = e.path
-                        when {
-                            !vis.googleDrive && FsPath.isGdrive(p) -> false
-                            !vis.oneDrive && FsPath.isOneDrive(p) -> false
-                            !vis.dropbox && FsPath.isDropbox(p) -> false
-                            !vis.linuxFiles && GooglebookEcosystem.isLinuxLocation(p, linuxRootPath = snapshot.linuxRootPath) -> false
-                            !vis.networkAndCloud && (FsPath.isSaf(p) || RemoteUri.protocolOf(p) != null) -> false
-                            else -> true
-                        }
-                    }
+                    val activeOneDriveIds = oneDriveStore.accounts().mapTo(HashSet()) { it.accountId }
+                    val activeDropboxIds = dropboxStore.accounts().mapTo(HashSet()) { it.accountId }
+                    val activeDriveEmails = snapshot.driveAccounts
+                        .filter { it.isMounted }
+                        .mapTo(HashSet()) { it.email.lowercase() }
+                    val activeDriveMountPaths = snapshot.driveAccounts
+                        .filter { it.isMounted }
+                        .mapNotNull { it.mountPath?.let(FsPath::normalize) }
+                    val activeSafRoots = settings.safMounts.map { FsPath.normalize(it.path) }
+                    val activeMountedServerKeys = servers.saved()
+                        .filter { it.mounted }
+                        .mapTo(HashSet()) { it.key }
+                    val activeDocMounts = (
+                        snapshot.mounts.map { it.path } +
+                            listOfNotNull(
+                                snapshot.linuxRootPath,
+                                snapshot.pairedPhone?.takeIf { it.isMounted }?.path,
+                            )
+                        ).filter { FsPath.isDoc(it) }.map(FsPath::normalize)
 
                     val localExclusionFilter = com.droid.wayfinder.BooklightAppSearchSync.createLocalExclusionFilter(
                         context = app,
                         allowedRoots = allowedRoots,
                         trashRoot = trashRoot,
                     )
+                    val unifiedExclusionFilter: (String) -> Boolean = filter@{ rawPath ->
+                        val norm = FsPath.normalize(rawPath)
+                        if (FsPath.isLocalFile(norm)) {
+                            if (!vis.linuxFiles && GooglebookEcosystem.isLinuxLocation(norm, linuxRootPath = snapshot.linuxRootPath)) {
+                                return@filter true
+                            }
+                            return@filter localExclusionFilter(norm)
+                        }
+                        if (!FsPath.isRemote(norm)) return@filter true
+                        when {
+                            FsPath.isGdrive(norm) -> {
+                                if (!vis.googleDrive) return@filter true
+                                val email = norm.removePrefix("${RemoteUri.GDRIVE_SCHEME}://").substringBefore('/').lowercase()
+                                email.isBlank() || email !in activeDriveEmails
+                            }
+                            FsPath.isOneDrive(norm) -> {
+                                if (!vis.oneDrive) return@filter true
+                                val accountId = norm.removePrefix("${RemoteUri.ONEDRIVE_SCHEME}://").substringBefore('/')
+                                accountId.isBlank() || accountId !in activeOneDriveIds
+                            }
+                            FsPath.isDropbox(norm) -> {
+                                if (!vis.dropbox) return@filter true
+                                val accountId = norm.removePrefix("${RemoteUri.DROPBOX_SCHEME}://").substringBefore('/')
+                                accountId.isBlank() || accountId !in activeDropboxIds
+                            }
+                            FsPath.isSaf(norm) -> {
+                                val isDriveSaf = activeDriveMountPaths.any { FsPath.isWithin(it, norm) }
+                                if (isDriveSaf) {
+                                    if (!vis.googleDrive) return@filter true
+                                } else if (!vis.networkAndCloud) {
+                                    return@filter true
+                                }
+                                activeSafRoots.none { FsPath.isWithin(it, norm) }
+                            }
+                            FsPath.isDoc(norm) -> {
+                                val auth = norm.removePrefix("${RemoteUri.DOC_SCHEME}://").substringBefore('/')
+                                when {
+                                    GooglebookEcosystem.isLinuxAuthority(auth) ->
+                                        !vis.linuxFiles || activeDocMounts.none { FsPath.isWithin(it, norm) }
+                                    com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(norm) ->
+                                        !vis.phone || activeDocMounts.none { FsPath.isWithin(it, norm) }
+                                    activeDriveMountPaths.any { FsPath.isWithin(it, norm) } ->
+                                        !vis.googleDrive
+                                    else ->
+                                        !vis.networkAndCloud || activeDocMounts.none { FsPath.isWithin(it, norm) }
+                                }
+                            }
+                            RemoteUri.protocolOf(norm) != null -> {
+                                if (!vis.networkAndCloud) return@filter true
+                                val credKey = RemoteUri.credKeyOf(norm)
+                                credKey == null || credKey !in activeMountedServerKeys
+                            }
+                            else -> true
+                        }
+                    }
+
                     val labels = com.droid.wayfinder.AppShortcutSync.standardLabels(app)
-                    val secretKey = com.droid.wayfinder.IntentGuard.token(app)
+                    val launchSecret = com.droid.wayfinder.BooklightAppSearchSync.getOrCreateLaunchSecret(app)
                     val docs = com.droid.wayfinder.data.BooklightAppSearch.planDocuments(
                         primaryStorageRoot = primaryRoot,
                         rootLabels = snapshot.rootLabels,
@@ -5012,33 +5149,62 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                         pins = pins,
                         marks = snapshot.marks,
                         directoryIndex = snapshot.directoryIndex,
-                        knownFiles = visibleFiles,
+                        knownFiles = mergedFiles.values,
                         includeHidden = false,
                         trashRoot = trashRoot,
-                        secretKey = secretKey,
-                        isPathExcluded = localExclusionFilter,
+                        secretKey = launchSecret,
+                        isPathExcluded = unifiedExclusionFilter,
                     )
-                    if (!ioCtx.isActive || booklightSyncGen.get() != gen) return@withContext 0 to snapshot.booklightCertStatus
-                    val (_, status) = com.droid.wayfinder.BooklightAppSearchSync.publishDocuments(
+                    if (!ioCtx.isActive || booklightSyncGen.get() != gen) {
+                        return@withContext Triple(false, snapshot.booklightIndexedCount, snapshot.booklightCertStatus)
+                    }
+                    val (publishedOk, status) = com.droid.wayfinder.BooklightAppSearchSync.publishDocuments(
                         context = app,
                         documents = docs,
+                        launchSecret = launchSecret,
                     )
-                    docs.size to status
+                    Triple(publishedOk, if (publishedOk) docs.size else 0, status)
                 }
-                if (booklightSyncGen.get() == gen) {
-                    _state.update {
-                        it.copy(
-                            booklightIndexedCount = count,
-                            booklightCertStatus = certStatus,
-                        )
-                    }
-                    if (showToast) {
-                        toast(app.icuString(com.droid.wayfinder.R.string.toast_booklight_index_updated_plural, count))
+                if (booklightSyncGen.get() == gen && _state.value.booklightSearchEnabled) {
+                    if (ok) {
+                        _state.update {
+                            it.copy(
+                                booklightIndexedCount = count,
+                                booklightCertStatus = certStatus,
+                            )
+                        }
+                        SharedUi.updateBooklightStatus {
+                            it.copy(indexedCount = count, certStatus = certStatus)
+                        }
+                        if (effectiveShowToast) {
+                            toast(app.icuString(com.droid.wayfinder.R.string.toast_booklight_index_updated_plural, count))
+                        }
+                    } else if (certStatus == com.droid.wayfinder.BooklightCertStatus.UntrustedSigner) {
+                        _state.update {
+                            it.copy(
+                                booklightIndexedCount = 0,
+                                booklightCertStatus = certStatus,
+                            )
+                        }
+                        SharedUi.updateBooklightStatus {
+                            it.copy(indexedCount = 0, certStatus = certStatus)
+                        }
+                    } else {
+                        _state.update { it.copy(booklightCertStatus = certStatus) }
+                        SharedUi.updateBooklightStatus { it.copy(certStatus = certStatus) }
+                        if (effectiveShowToast) {
+                            toast(str(com.droid.wayfinder.R.string.toast_booklight_index_failed))
+                        }
                     }
                 }
             } finally {
                 if (booklightSyncGen.get() == gen) {
-                    _state.update { it.copy(booklightSyncing = false) }
+                    booklightSyncImmediate.set(false)
+                    booklightSyncToast.set(false)
+                    if (markedSyncing) {
+                        _state.update { it.copy(booklightSyncing = false) }
+                        SharedUi.updateBooklightStatus { it.copy(syncing = false) }
+                    }
                 }
             }
         }
@@ -5632,6 +5798,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             res
         }) { res ->
             record(Undo.TrashOp(res))
+            paths.forEach(::pruneBooklightVisitedWithin)
+            res.forEach { pruneBooklightVisitedWithin(it.original) }
             _state.update { s ->
                 s.copy(directoryIndex = paths.fold(s.directoryIndex) { idx, p -> idx.removedWithin(p) })
             }
@@ -5645,6 +5813,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 com.droid.wayfinder.widget.CollectionWidgetProvider.refreshAll(app)
                 com.droid.wayfinder.widget.ShortcutWidgetProvider.refreshAll(app)
             }
+            if (_state.value.booklightSearchEnabled) syncBooklightIndex(debounceMs = 0L)
         }
     }
 
@@ -7593,10 +7762,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         servers.forget(host); disconnectKey(host); recentHosts.remove(host)
         leave(root)
         refreshMounts()
+        if (_state.value.booklightSearchEnabled) syncBooklightIndex(debounceMs = 0L)
     }
 
     /** Sends tabs showing [root] (or below) back to Network and prunes the sidebar tree. */
     private fun leave(root: String) {
+        pruneBooklightVisitedWithin(root)
         val s = _state.value
         (s.tabs + listOfNotNull(s.secondary)).filter { FsPath.isWithin(root, it.path) }.forEach { navigate(FsPath.SMB_ROOT, it.id) }
         _state.update { st ->
@@ -7616,6 +7787,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (m.saf) unmountSaf(m.key) else { servers.setMounted(m.key, false); disconnectKey(m.key) }
         leave(m.path)
         refreshMounts()
+        if (_state.value.booklightSearchEnabled) syncBooklightIndex(debounceMs = 0L)
         toast(if (m.saf) str(com.droid.wayfinder.R.string.toast_unmounted_label, m.label) else str(com.droid.wayfinder.R.string.toast_disconnected_label, m.label))
     }
 
@@ -7625,6 +7797,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val rootToLeave = if (!m.saf) (RemoteUri.rootOf(m.path) ?: m.path) else m.path
         leave(rootToLeave)
         refreshMounts()
+        if (_state.value.booklightSearchEnabled) syncBooklightIndex(debounceMs = 0L)
     }
 
     // ---------------------------------------------------------------- cloud / SAF mounts, Google Drive & Microsoft OneDrive
@@ -7787,6 +7960,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val rootPath = acc?.rootPath ?: "${RemoteUri.ONEDRIVE_SCHEME}://${OneDriveAccountStore.sanitizeAccountKey(accountId)}"
         oneDriveStore.remove(accountId)
         onedrive.disconnect(accountId)
+        pruneBooklightVisitedWithin(rootPath)
         val fallback = roots().firstOrNull()?.path ?: FsPath.RECENTS_ROOT
         val s = _state.value
         (s.tabs + listOfNotNull(s.secondary))
@@ -7803,6 +7977,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             )
         }
         refreshMounts()
+        if (_state.value.booklightSearchEnabled) syncBooklightIndex(debounceMs = 0L)
         toast(str(com.droid.wayfinder.R.string.toast_onedrive_signed_out, acc?.sidebarTitle ?: accountId))
     }
 
@@ -8111,6 +8286,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val rootPath = acc?.rootPath ?: "${RemoteUri.DROPBOX_SCHEME}://${DropboxAccountStore.sanitizeAccountKey(accountId)}"
         dropboxStore.remove(accountId)
         dropbox.disconnect(accountId)
+        pruneBooklightVisitedWithin(rootPath)
         val fallback = roots().firstOrNull()?.path ?: FsPath.RECENTS_ROOT
         val s = _state.value
         (s.tabs + listOfNotNull(s.secondary))
@@ -8127,6 +8303,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             )
         }
         refreshMounts()
+        if (_state.value.booklightSearchEnabled) syncBooklightIndex(debounceMs = 0L)
         toast(str(com.droid.wayfinder.R.string.toast_dropbox_signed_out, acc?.sidebarTitle ?: str(com.droid.wayfinder.R.string.dropbox_section)))
     }
 

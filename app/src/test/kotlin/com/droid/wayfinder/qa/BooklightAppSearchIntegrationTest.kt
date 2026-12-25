@@ -3,20 +3,25 @@
 
 package com.droid.wayfinder.qa
 
+import android.app.appsearch.AppSearchResult
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.content.pm.SigningInfo
+import android.net.Uri
 import android.os.Environment
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -24,28 +29,43 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.BooklightAppSearchSync
 import com.droid.wayfinder.BooklightCertStatus
+import com.droid.wayfinder.BooklightDirectOpener
+import com.droid.wayfinder.BooklightOpenActivity
+import com.droid.wayfinder.BooklightSearchStore
 import com.droid.wayfinder.InMemoryBooklightSearchStore
 import com.droid.wayfinder.IntentGuard
 import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.PlatformAppSearchStore
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.BooklightAppSearch
+import com.droid.wayfinder.data.BooklightIndexedDocument
+import com.droid.wayfinder.data.DropboxAccount
+import com.droid.wayfinder.data.DropboxAccountStore
+import com.droid.wayfinder.data.DropboxTokens
 import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FileRepository
 import com.droid.wayfinder.data.FileSystem
 import com.droid.wayfinder.data.FsPath
+import com.droid.wayfinder.data.OneDriveAccount
+import com.droid.wayfinder.data.OneDriveAccountStore
+import com.droid.wayfinder.data.OneDriveTokens
 import com.droid.wayfinder.data.SafMount
 import com.droid.wayfinder.data.Settings
 import com.droid.wayfinder.data.SettingsSection
+import com.droid.wayfinder.data.SidebarModule
 import com.droid.wayfinder.ui.BrowserViewModel
+import com.droid.wayfinder.ui.Mount
 import com.droid.wayfinder.ui.SettingsDialog
 import com.droid.wayfinder.ui.SharedUi
 import com.droid.wayfinder.ui.UiEvent
+import com.droid.wayfinder.ui.paletteCommands
 import com.droid.wayfinder.ui.theme.WayfinderTheme
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -82,10 +102,13 @@ class BooklightAppSearchIntegrationTest {
         MainActivity.hasAccessOverride = { true }
         val app = ApplicationProvider.getApplicationContext<Context>()
         app.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences(OneDriveAccountStore.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences(DropboxAccountStore.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         BooklightAppSearchSync.clearLedger(app)
         fakeStore = InMemoryBooklightSearchStore()
         BooklightAppSearchSync.storeFactoryOverride = { fakeStore }
         BooklightAppSearchSync.debugBuildOverride = null
+        BooklightAppSearchSync.sdkIntOverride = null
         BooklightAppSearchSync.packageCertDigestsOverride = null
         SharedUi.init(app)
         SharedUi.setBooklightSearchEnabled(false)
@@ -98,10 +121,13 @@ class BooklightAppSearchIntegrationTest {
         FileRepository.schemeTestOverrides.clear()
         BooklightAppSearchSync.storeFactoryOverride = null
         BooklightAppSearchSync.debugBuildOverride = null
+        BooklightAppSearchSync.sdkIntOverride = null
         BooklightAppSearchSync.packageCertDigestsOverride = null
         MainActivity.hasAccessOverride = null
         val app = ApplicationProvider.getApplicationContext<Context>()
         app.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences(OneDriveAccountStore.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences(DropboxAccountStore.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         BooklightAppSearchSync.clearLedger(app)
         SharedUi.init(app)
         SharedUi.setBooklightSearchEnabled(false)
@@ -163,22 +189,24 @@ class BooklightAppSearchIntegrationTest {
         )
         val roadmapDoc = fakeStore.documents.values.firstOrNull { it.name == "roadmap.md" }
         assertNotNull("Expected roadmap.md in AppSearch index", roadmapDoc)
-        assertEquals("Launch Googlebook Spotlight search", roadmapDoc!!.snippet)
+        assertNull("AppSearch indexing must stay strictly metadata-only (no file content snippets)", roadmapDoc!!.snippet)
 
-        // Simulate Booklight launching MainActivity.routeNewIntent on user Enter (reveal in Wayfinder)
+        // buildLaunchIntent must target BooklightOpenActivity (not MainActivity) so warm windows are not interrupted
         val openIntent = BooklightAppSearchSync.buildLaunchIntent(
             context = app,
             documentId = taxDoc!!.id,
             launchToken = taxDoc.launchToken,
+            localFallbackPath = taxDoc.localFallbackPath,
             revealInFolder = true,
         )
+        assertEquals(BooklightOpenActivity::class.java.name, openIntent.component?.className)
         assertTrue(MainActivity.routeNewIntent(app, openIntent, harness.vm))
         harness.settle()
 
         assertEquals(harness.pathOf("Documents"), harness.s.active.path)
         assertEquals(setOf(harness.pathOf("Documents/TaxReturn2026.pdf")), harness.s.active.selection)
 
-        // Simulate Booklight 2.0 XML scope search intent ("wf roadmap")
+        // Simulate Booklight 2.0 XML scope search intent ("files roadmap")
         val searchIntent = Intent(BooklightAppSearch.ACTION_BOOKLIGHT_SEARCH)
             .setClass(app, MainActivity::class.java)
             .putExtra(BooklightAppSearch.EXTRA_BOOKLIGHT_QUERY, "roadmap")
@@ -186,11 +214,41 @@ class BooklightAppSearchIntegrationTest {
         harness.settle()
         assertEquals("roadmap", harness.s.active.query)
 
-        // Disabling Booklight search wipes the AppSearch store and private ledger
+        // Disabling Booklight search wipes the AppSearch store, ledger, and rotates/revokes launch tokens
+        val capturedBeforeDisable = BooklightAppSearchSync.buildLaunchIntent(
+            context = app,
+            documentId = taxDoc.id,
+            launchToken = taxDoc.launchToken,
+            localFallbackPath = taxDoc.localFallbackPath,
+            revealInFolder = false,
+        )
         harness.vm.setBooklightSearchEnabled(false)
         harness.settle()
         assertFalse(harness.s.booklightSearchEnabled)
         assertTrue(fakeStore.documents.isEmpty())
+        assertTrue(BooklightAppSearchSync.readLedger(app).isEmpty())
+        assertNull(BooklightAppSearchSync.currentLaunchSecret(app))
+
+        // Replaying the captured local token after disable must be rejected by both resolver and trampoline
+        assertNull(
+            "Captured launch token must be rejected after disabling Booklight search",
+            BooklightAppSearchSync.resolveIncomingLaunch(app, capturedBeforeDisable),
+        )
+        Robolectric.buildActivity(BooklightOpenActivity::class.java, capturedBeforeDisable).create().use { ctrl ->
+            assertTrue(ctrl.get().isFinishing)
+            assertNull(
+                "Trampoline must not launch any activity for revoked token",
+                Shadows.shadowOf(ctrl.get()).nextStartedActivity,
+            )
+        }
+
+        // Re-enabling Booklight search mints a brand-new launch secret so pre-disable tokens remain permanently invalid
+        harness.vm.setBooklightSearchEnabled(true)
+        harness.settle()
+        assertNull(
+            "Pre-disable launch token must remain rejected after re-enabling Booklight search",
+            BooklightAppSearchSync.resolveIncomingLaunch(app, capturedBeforeDisable),
+        )
     }
 
     @Test
@@ -208,7 +266,8 @@ class BooklightAppSearchIntegrationTest {
                 if (ev == org.xmlpull.v1.XmlPullParser.START_TAG) {
                     tags += parser.name
                     if (parser.name == "scope") {
-                        scopeKeywords = parser.getAttributeValue(null, "keywords")
+                        val resAttr = parser.getAttributeResourceValue(null, "keywords", 0)
+                        scopeKeywords = if (resAttr != 0) ctx.getString(resAttr) else parser.getAttributeValue(null, "keywords")
                     }
                 }
                 ev = parser.next()
@@ -276,7 +335,8 @@ class BooklightAppSearchIntegrationTest {
 
         // Full MainActivity.onCreate() -> viewModels() -> AppRoot -> openWithSystem(ACTION_VIEW) cold-start verification
         val app = ApplicationProvider.getApplicationContext<android.app.Application>()
-        val secretKey = IntentGuard.token(app)
+        Settings(app).booklightSearchEnabled = true
+        val secretKey = BooklightAppSearchSync.getOrCreateLaunchSecret(app)
         val reportId = BooklightAppSearch.documentId(report.path, secretKey)
         val reportToken = BooklightAppSearch.computeLaunchToken(secretKey, reportId, report.path)
         app.getSharedPreferences(BooklightAppSearchSync.LEDGER_PREFS, Context.MODE_PRIVATE)
@@ -337,7 +397,8 @@ class BooklightAppSearchIntegrationTest {
         )
 
         // Register Work folder in ledger and verify reveal=false enters folder while reveal=true selects it in parent
-        val secretKey = IntentGuard.token(app)
+        Settings(app).booklightSearchEnabled = true
+        val secretKey = BooklightAppSearchSync.getOrCreateLaunchSecret(app)
         val workId = BooklightAppSearch.documentId(workDir.path, secretKey)
         val workToken = BooklightAppSearch.computeLaunchToken(secretKey, workId, workDir.path)
         app.getSharedPreferences(BooklightAppSearchSync.LEDGER_PREFS, Context.MODE_PRIVATE)
@@ -405,7 +466,8 @@ class BooklightAppSearchIntegrationTest {
         )
 
         // Warm reveal=true on the same .zip selects bundle.zip inside Documents rather than entering the archive
-        val secretKey = IntentGuard.token(app)
+        Settings(app).booklightSearchEnabled = true
+        val secretKey = BooklightAppSearchSync.getOrCreateLaunchSecret(app)
         val zipId = BooklightAppSearch.documentId(zipFile.path, secretKey)
         val zipToken = BooklightAppSearch.computeLaunchToken(secretKey, zipId, zipFile.path)
         app.getSharedPreferences(BooklightAppSearchSync.LEDGER_PREFS, Context.MODE_PRIVATE)
@@ -477,7 +539,8 @@ class BooklightAppSearchIntegrationTest {
             override fun openOutput(path: String): OutputStream = ByteArrayOutputStream()
         }
 
-        val secretKey = IntentGuard.token(app)
+        Settings(app).booklightSearchEnabled = true
+        val secretKey = BooklightAppSearchSync.getOrCreateLaunchSecret(app)
         val noteId = BooklightAppSearch.documentId(localNote.path, secretKey)
         val noteToken = BooklightAppSearch.computeLaunchToken(secretKey, noteId, localNote.path)
         val remoteId = BooklightAppSearch.documentId(remoteFile, secretKey)
@@ -570,7 +633,8 @@ class BooklightAppSearchIntegrationTest {
         val photoFile = File(picsDir, "Photo.jpg").apply { writeText("jpeg-data") }
         val apkFile = File(docsDir, "Tool.apk").apply { writeText("apk-data") }
 
-        val secretKey = IntentGuard.token(app)
+        Settings(app).booklightSearchEnabled = true
+        val secretKey = BooklightAppSearchSync.getOrCreateLaunchSecret(app)
         val pdfId = BooklightAppSearch.documentId(pdfFile.path, secretKey)
         val pdfToken = BooklightAppSearch.computeLaunchToken(secretKey, pdfId, pdfFile.path)
         val photoId = BooklightAppSearch.documentId(photoFile.path, secretKey)
@@ -615,12 +679,15 @@ class BooklightAppSearchIntegrationTest {
             assertTrue((started.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
         }
 
-        // 3. Direct open (reveal=false) on media file via MainActivity hands off synchronously to BooklightOpenActivity,
-        //    which asynchronously resolves & launches ACTION_VIEW and finishes invisibly
+        // 3. Direct open (reveal=false) on media file via MainActivity hands off cleanly (without cloning attacker data/clipData)
+        //    to BooklightOpenActivity, which asynchronously resolves & launches ACTION_VIEW and finishes invisibly
         com.droid.wayfinder.data.LocalUriResolver.mediaScannerOverride = { _, _, _ -> null }
         try {
             val openPhotoOnMain = Intent(BooklightAppSearch.ACTION_OPEN_APPSEARCH_ITEM)
                 .setClass(app, MainActivity::class.java)
+                .setData(Uri.parse("content://attacker.example/secret"))
+                .apply { clipData = ClipData.newRawUri("evil", Uri.parse("content://attacker.example/clip")) }
+                .putExtra("attacker_extra", "should-not-forward")
                 .putExtra(BooklightAppSearch.EXTRA_APPSEARCH_ID, photoId)
                 .putExtra(BooklightAppSearch.EXTRA_APPSEARCH_TOKEN, photoToken)
                 .putExtra(BooklightAppSearch.EXTRA_APPSEARCH_REVEAL, false)
@@ -629,10 +696,13 @@ class BooklightAppSearchIntegrationTest {
                 assertTrue("MainActivity must finish immediately on media handoff", mainCtrl.get().isFinishing)
                 val next = Shadows.shadowOf(mainCtrl.get()).nextStartedActivity
                 assertNotNull(next)
-                assertEquals(com.droid.wayfinder.BooklightOpenActivity::class.java.name, next!!.component?.className)
+                assertEquals(BooklightOpenActivity::class.java.name, next!!.component?.className)
+                assertNull("Handoff intent must not clone rawIntent data URI", next.data)
+                assertNull("Handoff intent must not clone rawIntent clipData", next.clipData)
+                assertNull("Handoff intent must not clone arbitrary extras", next.getStringExtra("attacker_extra"))
                 next
             }
-            Robolectric.buildActivity(com.droid.wayfinder.BooklightOpenActivity::class.java, handoffIntent).create().use { trCtrl ->
+            Robolectric.buildActivity(BooklightOpenActivity::class.java, handoffIntent).create().use { trCtrl ->
                 val tr = trCtrl.get()
                 val deadline = System.currentTimeMillis() + 5_000L
                 while (!tr.isFinishing && System.currentTimeMillis() < deadline) {
@@ -649,26 +719,80 @@ class BooklightAppSearchIntegrationTest {
             com.droid.wayfinder.data.LocalUriResolver.mediaScannerOverride = null
         }
 
-        // 4. Folder, APK, and reveal=true forward signed browser intents to MainActivity
+        // 4. Folder, APK, and reveal=true forward signed CLEAR_TOP|SINGLE_TOP browser intents to MainActivity
+        //    and MainActivity.routeNewIntent handles those forwarded intents on an existing warm window
+        val warmHarness = VmHarness().also { h = it }
         for ((id, token, path, reveal) in listOf(
             listOf(folderId, folderToken, docsDir.path, "false"),
             listOf(apkId, apkToken, apkFile.path, "false"),
             listOf(pdfId, pdfToken, pdfFile.path, "true"),
         )) {
             val i = Intent(BooklightAppSearch.ACTION_OPEN_APPSEARCH_ITEM)
-                .setClass(app, com.droid.wayfinder.BooklightOpenActivity::class.java)
+                .setClass(app, BooklightOpenActivity::class.java)
                 .putExtra(BooklightAppSearch.EXTRA_APPSEARCH_ID, id)
                 .putExtra(BooklightAppSearch.EXTRA_APPSEARCH_TOKEN, token)
                 .putExtra(BooklightAppSearch.EXTRA_APPSEARCH_REVEAL, reveal.toBoolean())
                 .putExtra(BooklightAppSearch.EXTRA_APPSEARCH_LOCAL_PATH, path)
-            Robolectric.buildActivity(com.droid.wayfinder.BooklightOpenActivity::class.java, i).create().use { ctrl ->
+            val forwarded = Robolectric.buildActivity(BooklightOpenActivity::class.java, i).create().use { ctrl ->
                 assertTrue(ctrl.get().isFinishing)
-                val forwarded = Shadows.shadowOf(ctrl.get()).nextStartedActivity
-                assertNotNull(forwarded)
-                assertEquals(MainActivity::class.java.name, forwarded!!.component?.className)
-                val verified = IntentGuard.sanitize(app, forwarded)
+                val out = Shadows.shadowOf(ctrl.get()).nextStartedActivity
+                assertNotNull(out)
+                assertEquals(MainActivity::class.java.name, out!!.component?.className)
+                assertTrue(
+                    "Forwarded MainActivity intent must include CLEAR_TOP|SINGLE_TOP to avoid task stacking",
+                    (out.flags and (Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)) ==
+                        (Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                )
+                val verified = IntentGuard.sanitize(app, out)
                 assertEquals(path, verified.getStringExtra(BrowserViewModel.EXTRA_PATH))
                 assertTrue(verified.getBooleanExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, false))
+                out
+            }
+            assertTrue(
+                "Warm MainActivity.routeNewIntent must handle forwarded Booklight intent for $path",
+                MainActivity.routeNewIntent(app, forwarded, warmHarness.vm),
+            )
+            warmHarness.settle()
+        }
+        assertEquals(docsDir.path, warmHarness.s.active.path)
+        assertEquals(setOf(pdfFile.path), warmHarness.s.active.selection)
+        warmHarness.close()
+        h = null
+
+        // 5. Adding .nomedia to an already-indexed folder immediately blocks launch replay
+        val noMediaMarker = File(docsDir, ".nomedia").apply { writeText("") }
+        try {
+            assertNull(
+                "resolveIncomingLaunch must reject files inside newly .nomedia-marked directories",
+                BooklightAppSearchSync.resolveIncomingLaunch(app, openPdf),
+            )
+            assertFalse(
+                "isSafeLocalFileOrDirectory must reject files inside .nomedia directories",
+                BooklightAppSearchSync.isSafeLocalFileOrDirectory(app, pdfFile.path),
+            )
+        } finally {
+            noMediaMarker.delete()
+        }
+
+        // 6. stageLocalExternalFile overwrites read-only staged file cleanly on second open and rejects oversized files
+        runBlocking {
+            val firstStage = BooklightDirectOpener.stageLocalExternalFile(app, pdfFile.path, "Deck.pdf")
+            assertNotNull(firstStage)
+            val secondStage = BooklightDirectOpener.stageLocalExternalFile(app, pdfFile.path, "Deck.pdf")
+            assertNotNull("Second stage of same external file must succeed even after read-only chmod", secondStage)
+            assertEquals(firstStage, secondStage)
+
+            val hugeFile = File(docsDir, "huge.bin")
+            java.io.RandomAccessFile(hugeFile, "rw").use { raf ->
+                raf.setLength(BooklightDirectOpener.MAX_TRAMPOLINE_STAGE_BYTES + 1024L)
+            }
+            try {
+                assertNull(
+                    "Files exceeding MAX_TRAMPOLINE_STAGE_BYTES must return null so MainActivity handles staging with progress UI",
+                    BooklightDirectOpener.stageLocalExternalFile(app, hugeFile.path, "huge.bin"),
+                )
+            } finally {
+                hugeFile.delete()
             }
         }
     }
@@ -710,21 +834,45 @@ class BooklightAppSearchIntegrationTest {
         assertTrue(dbgSelfCerts.any { it.contentEquals(devSharedSha) })
         assertTrue(dbgSelfCerts.any { it.contentEquals(playCertBytes) })
 
-        // 3. Hardcoded personal debug certs: rejected in release build, trusted in debug build
-        for (personalHex in BooklightAppSearch.BOOKLIGHT_DEBUG_CERT_SHA256S) {
-            val personalBytes = BooklightAppSearch.hexToSha256Bytes(personalHex)!!
-            BooklightAppSearchSync.packageCertDigestsOverride = { _, pkg ->
-                if (pkg == BooklightAppSearch.BOOKLIGHT_PACKAGE) listOf(personalBytes) else emptyList()
-            }
-            BooklightAppSearchSync.debugBuildOverride = false
-            val (relPersonalStatus, relPersonalCerts) = BooklightAppSearchSync.resolveAuthorizedBooklightCerts(app)
-            assertEquals("Release build must reject debug cert $personalHex", BooklightCertStatus.UntrustedSigner, relPersonalStatus)
-            assertTrue(relPersonalCerts.isEmpty())
+        // 3. Rotated-away historical cert in signingCertificateHistory (NOT in apkContentsSigners) must be REJECTED
+        val rotatedOutRaw = devSharedRaw
+        val unknownCurrentRaw = "unknown-rotated-current-cert".toByteArray()
+        installFakePackageCert(
+            app = app,
+            pkgName = BooklightAppSearch.BOOKLIGHT_PACKAGE,
+            rawCertBytes = unknownCurrentRaw,
+            historyCertBytes = listOf(rotatedOutRaw, unknownCurrentRaw),
+        )
+        BooklightAppSearchSync.debugBuildOverride = true
+        val (histStatus, histCerts) = BooklightAppSearchSync.resolveAuthorizedBooklightCerts(app)
+        assertEquals(BooklightCertStatus.UntrustedSigner, histStatus)
+        assertTrue("Rotated-away historical cert must never be trusted", histCerts.isEmpty())
 
-            BooklightAppSearchSync.debugBuildOverride = true
-            val (dbgPersonalStatus, dbgPersonalCerts) = BooklightAppSearchSync.resolveAuthorizedBooklightCerts(app)
-            assertEquals("Debug build must trust personal debug cert $personalHex", BooklightCertStatus.Trusted, dbgPersonalStatus)
-            assertTrue(dbgPersonalCerts.any { it.contentEquals(personalBytes) })
+        // UntrustedSigner in publishDocuments must skip publishing and wipe ledger + store
+        runBlocking {
+            val doc = BooklightIndexedDocument(
+                id = "wf_dummy",
+                targetPath = "/storage/emulated/0/Documents/test.pdf",
+                name = "test.pdf",
+                subtitle = "Documents",
+                keywords = "pdf",
+                snippet = null,
+                kind = "Pdf",
+                mimeType = "application/pdf",
+                isDirectory = false,
+                sizeBytes = 10L,
+                lastModifiedMillis = 1_000L,
+                score = 500,
+                launchToken = "a".repeat(64),
+                localFallbackPath = "/storage/emulated/0/Documents/test.pdf",
+            )
+            fakeStore.sync(listOf(doc), listOf(playCertBytes))
+            BooklightAppSearchSync.writeLedger(app, listOf(doc))
+            val (publishedOk, pubStatus) = BooklightAppSearchSync.publishDocuments(app, listOf(doc))
+            assertFalse("publishDocuments must return false on UntrustedSigner", publishedOk)
+            assertEquals(BooklightCertStatus.UntrustedSigner, pubStatus)
+            assertTrue("UntrustedSigner must clear AppSearch store", fakeStore.documents.isEmpty())
+            assertTrue("UntrustedSigner must clear private ledger", BooklightAppSearchSync.readLedger(app).isEmpty())
         }
 
         // 4. Official Google Play release cert: trusted in BOTH release and debug builds
@@ -849,7 +997,7 @@ class BooklightAppSearchIntegrationTest {
         )
 
         // Launch guard: BooklightAppSearchSync.resolveIncomingLaunch must reject every trash path even with a valid token
-        val secretKey = IntentGuard.token(app)
+        val secretKey = BooklightAppSearchSync.getOrCreateLaunchSecret(app)
         for (trashedPath in listOf(sysTrashed, linuxTrashed, macTrashed, fdTrashed)) {
             val tid = BooklightAppSearch.documentId(trashedPath, secretKey)
             val ttok = BooklightAppSearch.computeLaunchToken(secretKey, tid, trashedPath)
@@ -864,7 +1012,7 @@ class BooklightAppSearchIntegrationTest {
                 localFallbackPath = trashedPath,
                 revealInFolder = false,
             )
-            org.junit.Assert.assertNull(
+            assertNull(
                 "resolveIncomingLaunch must reject trashed file $trashedPath",
                 BooklightAppSearchSync.resolveIncomingLaunch(app, intent),
             )
@@ -875,23 +1023,258 @@ class BooklightAppSearchIntegrationTest {
         }
     }
 
-    @Suppress("DEPRECATION")
+    @Test
+    fun syncFailurePropagatesErrorWithoutReportingSuccessAndRemoveBatchChecksFailureCodes() {
+        assertTrue(PlatformAppSearchStore.isBenignRemoveBatchResult(isSuccess = true, failureResultCodes = emptyList()))
+        assertTrue(
+            PlatformAppSearchStore.isBenignRemoveBatchResult(
+                isSuccess = false,
+                failureResultCodes = listOf(AppSearchResult.RESULT_NOT_FOUND, AppSearchResult.RESULT_NOT_FOUND),
+            ),
+        )
+        assertFalse(
+            PlatformAppSearchStore.isBenignRemoveBatchResult(
+                isSuccess = false,
+                failureResultCodes = listOf(AppSearchResult.RESULT_NOT_FOUND, AppSearchResult.RESULT_IO_ERROR),
+            ),
+        )
+
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val playCertBytes = BooklightAppSearch.hexToSha256Bytes(BooklightAppSearch.BOOKLIGHT_PLAY_RELEASE_CERT_SHA256)!!
+        BooklightAppSearchSync.debugBuildOverride = false
+        BooklightAppSearchSync.packageCertDigestsOverride = { _, pkg ->
+            if (pkg == BooklightAppSearch.BOOKLIGHT_PACKAGE) listOf(playCertBytes) else emptyList()
+        }
+        BooklightAppSearchSync.storeFactoryOverride = {
+            object : BooklightSearchStore {
+                override suspend fun sync(documents: List<BooklightIndexedDocument>, allowedBooklightCerts: List<ByteArray>) = false
+                override suspend fun removeByIds(ids: Collection<String>) = false
+                override suspend fun clear() = false
+            }
+        }
+
+        val harness = VmHarness().also { h = it }
+        harness.dir("Documents")
+        harness.file("Documents/Report.pdf", "pdf")
+        harness.settle()
+
+        harness.vm.rebuildBooklightIndex()
+        harness.settle()
+
+        assertEquals(0, harness.s.booklightIndexedCount)
+        assertTrue(
+            "Expected failure toast when AppSearch sync returns false, got ${harness.toasts()}",
+            harness.toasts().any { it == app.getString(R.string.toast_booklight_index_failed) },
+        )
+        assertFalse(
+            "Must never show success toast when AppSearch sync fails",
+            harness.toasts().any { it.contains("Booklight index updated") },
+        )
+    }
+
+    @Test
+    fun signOutEjectTrashAndHidingSidebarSectionsPruneIndexedItemsImmediately() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val playCertBytes = BooklightAppSearch.hexToSha256Bytes(BooklightAppSearch.BOOKLIGHT_PLAY_RELEASE_CERT_SHA256)!!
+        BooklightAppSearchSync.debugBuildOverride = false
+        BooklightAppSearchSync.packageCertDigestsOverride = { _, pkg ->
+            if (pkg == BooklightAppSearch.BOOKLIGHT_PACKAGE) listOf(playCertBytes) else emptyList()
+        }
+
+        val safMount = SafMount("saf1", "Team SAF", "content://com.example.saf/tree/root")
+        Settings(app).safMounts = listOf(safMount)
+        FileRepository.schemeTestOverrides["onedrive"] = object : FileSystem {
+            override fun list(path: String) = when (FsPath.normalize(path)) {
+                "onedrive://od1" -> listOf(
+                    FileEntry("onedrive://od1/Work", "Work", true),
+                    FileEntry("onedrive://od1/Budget.xlsx", "Budget.xlsx", false, size = 100L, modified = 1_000L),
+                )
+                else -> emptyList()
+            }
+            override fun stat(path: String) = null
+            override fun mkdir(path: String) {}
+            override fun createFile(path: String) {}
+            override fun delete(path: String) {}
+            override fun rename(path: String, newName: String) = path
+            override fun openInput(path: String) = ByteArrayInputStream(ByteArray(0))
+            override fun openOutput(path: String) = ByteArrayOutputStream()
+        }
+        FileRepository.schemeTestOverrides["dropbox"] = object : FileSystem {
+            override fun list(path: String) = when (FsPath.normalize(path)) {
+                "dropbox://db1" -> listOf(
+                    FileEntry("dropbox://db1/Archive", "Archive", true),
+                    FileEntry("dropbox://db1/Specs.pdf", "Specs.pdf", false, size = 100L, modified = 1_000L),
+                )
+                else -> emptyList()
+            }
+            override fun stat(path: String) = null
+            override fun mkdir(path: String) {}
+            override fun createFile(path: String) {}
+            override fun delete(path: String) {}
+            override fun rename(path: String, newName: String) = path
+            override fun openInput(path: String) = ByteArrayInputStream(ByteArray(0))
+            override fun openOutput(path: String) = ByteArrayOutputStream()
+        }
+        FileRepository.schemeTestOverrides["saf"] = object : FileSystem {
+            override fun list(path: String) = when (FsPath.normalize(path)) {
+                "saf://saf1" -> listOf(FileEntry("saf://saf1/SlideDeck.pptx", "SlideDeck.pptx", false, size = 100L, modified = 1_000L))
+                else -> emptyList()
+            }
+            override fun stat(path: String) = null
+            override fun mkdir(path: String) {}
+            override fun createFile(path: String) {}
+            override fun delete(path: String) {}
+            override fun rename(path: String, newName: String) = path
+            override fun openInput(path: String) = ByteArrayInputStream(ByteArray(0))
+            override fun openOutput(path: String) = ByteArrayOutputStream()
+        }
+
+        OneDriveAccountStore(app).save(
+            OneDriveAccount(
+                accountId = "od1",
+                email = "od@example.com",
+                displayName = "OneDrive",
+                aliasLabel = "",
+                clientId = "client-1",
+            ),
+            OneDriveTokens("tok", "ref", Long.MAX_VALUE),
+        )
+        DropboxAccountStore(app).save(
+            DropboxAccount(
+                accountId = "db1",
+                email = "db@example.com",
+                displayName = "Dropbox",
+                aliasLabel = "",
+                appKey = "key-1",
+            ),
+            DropboxTokens("tok", "ref", Long.MAX_VALUE),
+        )
+        val harness = VmHarness().also { h = it }
+        val localFile = harness.file("Documents/Disposable.txt", "temp-note")
+        harness.vm.setBooklightSearchEnabled(true)
+        harness.settle()
+
+        // Visit all three remote roots and star/pin items inside them
+        harness.navigate("onedrive://od1")
+        harness.navigate("dropbox://db1")
+        harness.navigate("saf://saf1")
+        harness.vm.toggleStar(listOf("onedrive://od1/Budget.xlsx", "dropbox://db1/Specs.pdf", "saf://saf1/SlideDeck.pptx"))
+        harness.vm.rebuildBooklightIndex()
+        harness.settle()
+
+        val initialNames = fakeStore.documents.values.map { it.name }.toSet()
+        assertTrue("Budget.xlsx" in initialNames)
+        assertTrue("Specs.pdf" in initialNames)
+        assertTrue("SlideDeck.pptx" in initialNames)
+        assertTrue("Disposable.txt" in initialNames)
+
+        // 1. Hiding OneDrive sidebar section immediately removes even starred OneDrive items
+        harness.vm.setSidebarModuleVisible(SidebarModule.OneDrive, false)
+        harness.settle()
+        assertFalse(fakeStore.documents.values.any { it.targetPath.startsWith("onedrive://od1") })
+        harness.vm.setSidebarModuleVisible(SidebarModule.OneDrive, true)
+        harness.settle()
+        assertTrue(fakeStore.documents.values.any { it.targetPath == "onedrive://od1/Budget.xlsx" })
+
+        // 2. Signing out of OneDrive & Dropbox removes all indexed items and prunes Dropbox directoryIndex
+        harness.vm.signOutOneDrive("od1")
+        harness.vm.signOutDropbox("db1")
+        harness.settle()
+        assertFalse(fakeStore.documents.values.any { it.targetPath.startsWith("onedrive://od1") })
+        assertFalse(fakeStore.documents.values.any { it.targetPath.startsWith("dropbox://db1") })
+        assertFalse(
+            "signOutDropbox must prune directoryIndex under dropbox://db1",
+            harness.s.directoryIndex.entriesByPath.keys.any { FsPath.isWithin("dropbox://db1", it) },
+        )
+
+        // 3. Ejecting SAF mount immediately removes all SAF items
+        harness.vm.eject(Mount(path = "saf://saf1", label = "Team SAF", subtitle = null, key = "saf1", saf = true))
+        harness.settle()
+        assertFalse(fakeStore.documents.values.any { it.targetPath.startsWith("saf://saf1") })
+
+        // 4. Moving a local file to Trash immediately removes it from AppSearch
+        harness.navigate(harness.pathOf("Documents"))
+        harness.select("Documents/Disposable.txt")
+        harness.vm.requestDelete(permanent = false)
+        harness.settle()
+        assertFalse(
+            "Trashed file must be pruned from AppSearch immediately",
+            fakeStore.documents.values.any { it.targetPath == localFile.path },
+        )
+    }
+
+    @Test
+    fun api30HidesBooklightSettingsAndCommandPaletteAndBlocksEnabling() {
+        BooklightAppSearchSync.storeFactoryOverride = null
+        BooklightAppSearchSync.sdkIntOverride = 30
+        assertFalse("Booklight AppSearch must be unsupported on API 30", BooklightAppSearchSync.isSupported())
+
+        val harness = VmHarness().also { h = it }
+        harness.vm.setBooklightSearchEnabled(true)
+        harness.settle()
+        assertFalse(harness.s.booklightSearchEnabled)
+
+        val cmds = paletteCommands(harness.vm, harness.s)
+        assertFalse(
+            "Command palette must omit Booklight actions on API 30",
+            cmds.any { it.name.contains("Booklight", ignoreCase = true) },
+        )
+
+        harness.vm.showSettings(SettingsSection.Integrations)
+        rule.setContent {
+            val s by harness.vm.state.collectAsState()
+            WayfinderTheme(false) {
+                SettingsDialog(harness.vm, s, SettingsSection.Integrations)
+            }
+        }
+        rule.waitForIdle()
+        rule.onAllNodesWithText("Booklight search").assertCountEquals(0)
+    }
+
+    @Test
+    fun multiWindowStatusStaysConsistentWhenBooklightEnabledInWindowA() {
+        val playCertBytes = BooklightAppSearch.hexToSha256Bytes(BooklightAppSearch.BOOKLIGHT_PLAY_RELEASE_CERT_SHA256)!!
+        BooklightAppSearchSync.debugBuildOverride = false
+        BooklightAppSearchSync.packageCertDigestsOverride = { _, pkg ->
+            if (pkg == BooklightAppSearch.BOOKLIGHT_PACKAGE) listOf(playCertBytes) else emptyList()
+        }
+
+        val winA = VmHarness().also { h = it }
+        val winB = VmHarness()
+        try {
+            winA.dir("Documents")
+            winA.file("Documents/SharedWindowCheck.pdf", "pdf-bytes")
+            winA.settle()
+            winB.settle()
+
+            winA.vm.setBooklightSearchEnabled(true)
+            winA.settle()
+            winB.settle()
+
+            assertTrue(winB.s.booklightSearchEnabled)
+            assertEquals(winA.s.booklightIndexedCount, winB.s.booklightIndexedCount)
+            assertTrue(winB.s.booklightIndexedCount > 0)
+            assertEquals(BooklightCertStatus.Trusted, winB.s.booklightCertStatus)
+        } finally {
+            winB.close()
+        }
+    }
+
     private fun installFakePackageCert(
         app: android.app.Application,
         pkgName: String,
         rawCertBytes: ByteArray,
+        historyCertBytes: List<ByteArray> = listOf(rawCertBytes),
     ) {
-        val sig = Signature(rawCertBytes)
+        val currentSig = Signature(rawCertBytes)
+        val historySigs = historyCertBytes.map { Signature(it) }.toTypedArray()
+        val info = SigningInfo().also {
+            Shadows.shadowOf(it).setSignatures(arrayOf(currentSig))
+            Shadows.shadowOf(it).setPastSigningCertificates(historySigs)
+        }
         val pkgInfo = PackageInfo().apply {
             packageName = pkgName
-            signatures = arrayOf(sig)
-            signingInfo = Shadows.shadowOf(app.packageManager).let {
-                runCatching {
-                    val ctor = SigningInfo::class.java.getDeclaredConstructor()
-                    ctor.isAccessible = true
-                    ctor.newInstance()
-                }.getOrNull()
-            }
+            signingInfo = info
         }
         Shadows.shadowOf(app.packageManager).installPackage(pkgInfo)
     }
