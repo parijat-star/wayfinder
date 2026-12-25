@@ -7,12 +7,15 @@ import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
+import android.provider.Settings as AndroidSettings
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -30,10 +33,13 @@ import com.droid.wayfinder.data.SettingsSection
 import com.droid.wayfinder.data.SystemTrashBridge
 import com.droid.wayfinder.data.TrashManager
 import com.droid.wayfinder.ui.AppRoot
+import com.droid.wayfinder.ui.BrowserViewModel
 import com.droid.wayfinder.ui.Dialog
 import com.droid.wayfinder.ui.MenuEntry
+import com.droid.wayfinder.ui.TrashSoundEffects
 import com.droid.wayfinder.ui.backgroundMenu
 import com.droid.wayfinder.ui.paletteCommands
+import com.droid.wayfinder.ui.resolveAddress
 import com.droid.wayfinder.ui.sidebarMenu
 import com.droid.wayfinder.ui.theme.WayfinderTheme
 import org.junit.After
@@ -62,10 +68,12 @@ class TrashUnificationAndUiTest {
     @Before
     fun setUp() {
         MainActivity.hasAccessOverride = { true }
+        BrowserViewModel.extraTrashVolumeRootsForTest = emptyList()
     }
 
     @After
     fun tearDown() {
+        BrowserViewModel.extraTrashVolumeRootsForTest = emptyList()
         MainActivity.hasAccessOverride = null
         harnesses.forEach { it.close() }
         harnesses.clear()
@@ -197,6 +205,7 @@ class TrashUnificationAndUiTest {
     class FakeMediaProvider : ContentProvider() {
         companion object {
             var mode: String = "unsupported"
+            var callCount: Int = 0
             var lastMethod: String? = null
             var lastExtras: Bundle? = null
         }
@@ -209,6 +218,7 @@ class TrashUnificationAndUiTest {
         override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
 
         override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+            callCount++
             lastMethod = method
             lastExtras = extras
             return when (mode) {
@@ -244,18 +254,23 @@ class TrashUnificationAndUiTest {
             ctx.applicationInfo.targetSdkVersion >= 37,
         )
         FakeMediaProvider.mode = "unsupported"
+        FakeMediaProvider.callCount = 0
         FakeMediaProvider.lastMethod = null
         FakeMediaProvider.lastExtras = null
 
         Robolectric.buildContentProvider(FakeMediaProvider::class.java).create(MediaStore.AUTHORITY)
-        val bridge = AndroidSystemTrashBridge(ctx)
+        val unsupportedBridge = AndroidSystemTrashBridge(ctx)
 
-        // Pre-Android 17: returns null so TrashManager uses direct .trash-storage operations
-        assertNull(bridge.trashFile("/storage/emulated/0/Download/a.txt"))
+        // Pre-Android 17: returns null and caches unsupported status so bulk operations perform only 1 IPC call
+        assertNull(unsupportedBridge.trashFile("/storage/emulated/0/Download/a.txt"))
+        assertNull(unsupportedBridge.trashFile("/storage/emulated/0/Download/b.txt"))
+        assertNull(unsupportedBridge.restoreFile("/storage/emulated/0/.trash-storage/.trashed-1-a.txt", "/storage/emulated/0/Download"))
         assertEquals(AndroidSystemTrashBridge.CALL_TRASH_FILE, FakeMediaProvider.lastMethod)
+        assertEquals("Unsupported MediaProvider status must be cached after first IPC", 1, FakeMediaProvider.callCount)
 
         // Android 17+: returns MediaProvider's trashed / restored file paths
         FakeMediaProvider.mode = "supported"
+        val bridge = AndroidSystemTrashBridge(ctx)
         val trashed = bridge.trashFile("/storage/emulated/0/Download/a.txt")
         assertEquals("/storage/emulated/0/.trash-storage/.trashed-1900000000-a.txt", trashed)
         assertEquals("/storage/emulated/0/Download/a.txt", FakeMediaProvider.lastExtras?.getString(AndroidSystemTrashBridge.EXTRA_FILE_PATH))
@@ -283,6 +298,7 @@ class TrashUnificationAndUiTest {
                 root = trashRoot,
                 legacyRoot = legacyRoot,
                 clockMillis = { nowMs },
+                sdkIntProvider = { 35 },
             )
 
             val oldFile = File(sandbox, "Docs/expired.txt").apply {
@@ -304,6 +320,11 @@ class TrashUnificationAndUiTest {
 
             // Advance another 16 days (total 31 days for old items, 16 days for keep.txt)
             nowMs += 16L * 24L * 3600_000L
+            // Read-only list() must NOT destructively prune expired files as a side effect
+            assertEquals(3, trash.list().size)
+
+            // Explicit pruneExpired() removes expired items on Android 11–16
+            assertEquals(2, trash.pruneExpired(nowMs))
             val remaining = trash.list()
             assertEquals(listOf("keep.txt"), remaining.map { it.name })
             assertFalse("Expired legacy slot must be pruned", oldLegacySlot.exists())
@@ -426,12 +447,12 @@ class TrashUnificationAndUiTest {
         rule.onNodeWithText(bannerText).assertIsDisplayed()
         rule.onNodeWithText(bannerBtnLabel).assertIsDisplayed().assertIsEnabled()
 
-        // 2. Entry point A: Clicking "Empty trash" in the Trash banner opens confirmation dialog; Cancel keeps items
+        // 2. Entry point A: Clicking "Empty trash" in the Trash banner opens confirmation dialog; Cancel is focused by default and keeps items
         rule.onNodeWithText(bannerBtnLabel).performClick()
         idle(h)
         assertEquals(Dialog.EmptyTrash, h.s.dialog)
         rule.onNodeWithText(emptyDialogTitle).assertIsDisplayed()
-        rule.onNodeWithText(h.app.getString(R.string.action_cancel)).performClick()
+        rule.onNodeWithText(h.app.getString(R.string.action_cancel)).assertIsFocused().performClick()
         idle(h)
         assertNull(h.s.dialog)
         assertEquals("Cancelling Empty Trash dialog must keep items intact", 1, h.s.active.entries.size)
@@ -491,8 +512,15 @@ class TrashUnificationAndUiTest {
         h.navigate(FsPath.TRASH_ROOT)
 
         rule.setContent {
-            WayfinderTheme(false) {
-                AppRoot(h.vm)
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(
+                    density = 2f,
+                    fontScale = 2f,
+                ),
+            ) {
+                WayfinderTheme(false) {
+                    AppRoot(h.vm)
+                }
             }
         }
         idle(h)
@@ -541,6 +569,254 @@ class TrashUnificationAndUiTest {
             assertEquals(setOf(1L), plan.reloadVisibleLocalTabIds)
             assertTrue(plan.reloadVisibleRecentsTabIds.isEmpty())
             assertFalse(plan.invalidateRecentsCache)
+        }
+    }
+
+    @Test
+    fun crossVolumeTrashPreservesRemovableVolumeOnAndroid17AndPre17AndSupportsUndo() {
+        val sdCardRoot = Files.createTempDirectory("wf-sdcard-vol-").toFile()
+        try {
+            BrowserViewModel.extraTrashVolumeRootsForTest = listOf(sdCardRoot.path)
+            val h = harness()
+            val sdPhoto = File(sdCardRoot, "Photos/Vacation/beach.jpg").apply {
+                parentFile!!.mkdirs()
+                writeText("sd-photo-bytes")
+            }
+            val internalDoc = h.file("Documents/local.txt", "internal-bytes")
+
+            // 1. Pre-Android 17 direct fallback moves SD-card file into SD card's own .trash-storage, NOT primary
+            h.vm.dropOn(FsPath.TRASH_ROOT, listOf(sdPhoto.path, internalDoc.path), copy = false)
+            h.until(what = "sdPhoto trashed") { !sdPhoto.exists() && !internalDoc.exists() }
+            h.settle()
+
+            val sdTrashDir = File(sdCardRoot, TrashManager.TRASH_DIR_NAME)
+            assertTrue("SD card must receive its own .trash-storage directory", File(sdTrashDir, "Photos/Vacation").isDirectory)
+            h.navigate(FsPath.TRASH_ROOT)
+            h.settle()
+            assertEquals(setOf("beach.jpg", "local.txt"), h.s.active.entries.map { it.name }.toSet())
+            val trashedSdEntry = h.s.active.entries.single { it.name == "beach.jpg" }
+            assertTrue(h.vm.isInTrash(trashedSdEntry.path))
+            assertEquals(File(sdCardRoot, "Photos/Vacation").path, trashedSdEntry.subtitle)
+
+            // Undo (Ctrl+Z) restores each item back to its original storage volume
+            h.vm.undo()
+            h.until(what = "cross-volume undo") { sdPhoto.isFile && internalDoc.isFile }
+            h.settle()
+            assertEquals("sd-photo-bytes", sdPhoto.readText())
+            assertEquals("internal-bytes", internalDoc.readText())
+
+            // 2. Android 17+ SystemTrashBridge returning a secondary-volume .trash-storage path lists & restores cleanly
+            val primarySandbox = Files.createTempDirectory("wf-primary-vol-").toFile()
+            try {
+                val api37SdPhoto = File(sdCardRoot, "DCIM/Camera/clip.mp4").apply {
+                    parentFile!!.mkdirs()
+                    writeText("video-data")
+                }
+                val api37Bridge = object : SystemTrashBridge {
+                    override fun trashFile(path: String): String {
+                        val src = File(path)
+                        val dstDir = File(sdCardRoot, "${TrashManager.TRASH_DIR_NAME}/DCIM/Camera").apply { mkdirs() }
+                        val dst = File(dstDir, ".trashed-1900000000-${src.name}")
+                        assertTrue(src.renameTo(dst))
+                        return dst.path
+                    }
+                    override fun restoreFile(trashedPath: String, targetParentPath: String?): String {
+                        val src = File(trashedPath)
+                        val dst = File(targetParentPath!!, TrashManager.cleanTrashPrefix(src.name))
+                        dst.parentFile!!.mkdirs()
+                        assertTrue(src.renameTo(dst))
+                        return dst.path
+                    }
+                }
+                val multiVolTrash = TrashManager(
+                    root = File(primarySandbox, TrashManager.TRASH_DIR_NAME),
+                    systemBridge = api37Bridge,
+                    volumeRootsProvider = { listOf(primarySandbox.path, sdCardRoot.path) },
+                    sdkIntProvider = { 37 },
+                )
+                val moved = multiVolTrash.moveToTrash(listOf(api37SdPhoto.path)).single()
+                assertTrue(multiVolTrash.isInTrash(moved.trashed))
+                assertEquals(listOf("clip.mp4"), multiVolTrash.list().map { it.name })
+                assertEquals(api37SdPhoto.path, multiVolTrash.restore(moved.trashed))
+                assertTrue(api37SdPhoto.isFile)
+
+                // Unconfigured external volume must be refused rather than copied into primary internal storage
+                val unmountedDir = Files.createTempDirectory("wf-unmounted-vol-").toFile()
+                try {
+                    val alienFile = File(unmountedDir, "secret.txt").apply { writeText("do-not-cross-copy") }
+                    val alienErr = runCatching { multiVolTrash.moveToTrash(listOf(alienFile.path)) }.exceptionOrNull()
+                    assertTrue("Expected IOException for unconfigured volume, got $alienErr", alienErr is java.io.IOException)
+                    assertTrue("Original file on unconfigured volume must remain untouched", alienFile.isFile)
+                } finally {
+                    unmountedDir.deleteRecursively()
+                }
+            } finally {
+                primarySandbox.deleteRecursively()
+            }
+        } finally {
+            sdCardRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun caseInsensitiveTrashPathsAreBlockedAndRecognizedAcrossAllGuards() {
+        val sandbox = Files.createTempDirectory("wf-case-trash-").toFile()
+        try {
+            val trashRoot = File(sandbox, TrashManager.TRASH_DIR_NAME)
+            val trash = TrashManager(root = trashRoot)
+            val doc = File(sandbox, "Docs/note.txt").apply {
+                parentFile!!.mkdirs()
+                writeText("hello")
+            }
+            val moved = trash.moveToTrash(listOf(doc.path)).single()
+            val upperCaseVariant = moved.trashed.replace(".trash-storage", ".TRASH-STORAGE")
+
+            assertTrue(TrashManager.isTrashDirName(".TRASH-STORAGE"))
+            assertTrue(TrashManager.isTrashDirName(".Wayfinder-trash"))
+            assertTrue(trash.isInTrash(upperCaseVariant))
+            assertEquals(doc.path, trash.originalOf(upperCaseVariant))
+            assertNull(TrashManager.validOrigin("${sandbox.path}/.TRASH-STORAGE/evil.txt", trashRoot.path, listOf(sandbox.path)))
+            assertNull(TrashManager.validOrigin("${sandbox.path}/.Wayfinder-trash/evil.txt", trashRoot.path, listOf(sandbox.path)))
+
+            assertTrue(com.droid.wayfinder.data.LocalUriResolver.isTrashPath("/storage/emulated/0/.TRASH-STORAGE/a.txt"))
+            assertTrue(com.droid.wayfinder.data.LocalUriResolver.isTrashPath("/storage/emulated/0/.Wayfinder-trash/slot/a.txt"))
+            assertFalse(com.droid.wayfinder.data.AppShortcuts.isSafeLocalPathSyntax("/storage/emulated/0/.TRASH-STORAGE/Docs"))
+            assertFalse(com.droid.wayfinder.data.CollectionWidgets.isEligibleWidgetPath("/storage/emulated/0/.TRASH-STORAGE/a.jpg"))
+            assertFalse(com.droid.wayfinder.data.DirectoryIndex.isIndexablePath("/storage/emulated/0/.TRASH-STORAGE/Docs"))
+
+            val h = harness()
+            assertNull(resolveAddress("${h.root.path}/.TRASH-STORAGE", h.s))
+            assertNull(resolveAddress("${h.root.path}/.Wayfinder-trash", h.s))
+        } finally {
+            sandbox.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun emptyTrashPropagatesDeletionFailureWithoutWipingSurvivingMediaStoreRows() {
+        val sandbox = Files.createTempDirectory("wf-empty-fail-").toFile()
+        try {
+            val trashRoot = File(sandbox, TrashManager.TRASH_DIR_NAME)
+            val deletedRows = mutableListOf<String>()
+            var emptyAllCalled = false
+            val bridge = object : SystemTrashBridge {
+                override fun onPermanentDelete(trashedPath: String) {
+                    deletedRows += trashedPath
+                }
+                override fun onEmptyTrash(trashRootPath: String) {
+                    emptyAllCalled = true
+                }
+            }
+            val trash = TrashManager(root = trashRoot, systemBridge = bridge)
+            val f1 = File(sandbox, "A/ok.txt").apply { parentFile!!.mkdirs(); writeText("ok") }
+            val f2 = File(sandbox, "B/locked_dir/inner.txt").apply { parentFile!!.mkdirs(); writeText("locked") }
+            val moved = trash.moveToTrash(listOf(f1.path, f2.parentFile!!.path))
+            val lockedTrashedDir = File(moved[1].trashed)
+
+            // Make lockedTrashedDir non-writable so deleting inner.txt fails on POSIX
+            assertTrue(lockedTrashedDir.setWritable(false))
+            try {
+                if (File(lockedTrashedDir, lockedTrashedDir.list()!!.first()).delete()) {
+                    // Running as root inside container where POSIX chmod doesn't block unlink; skip POSIX failure assertion
+                    return
+                }
+                val err = runCatching { trash.empty() }.exceptionOrNull()
+                assertTrue("empty() must throw IOException when an entry cannot be deleted, got $err", err is java.io.IOException)
+                assertFalse("onEmptyTrash must NOT wipe all MediaStore rows when items remain on disk", emptyAllCalled)
+                assertEquals("onPermanentDelete must be called only for the item that actually deleted", listOf(moved[0].trashed), deletedRows)
+                assertTrue("Surviving locked item must still exist in Trash", lockedTrashedDir.exists())
+            } finally {
+                lockedTrashedDir.setWritable(true)
+            }
+        } finally {
+            sandbox.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun clockSkewApi37RetentionDotfileCollisionsSymlinkGuardAndSoundSettingsAreEnforced() {
+        val sandbox = Files.createTempDirectory("wf-edge-guards-").toFile()
+        try {
+            var wallMs = 1_750_000_000_000L
+            var elapsedMs = 10_000L
+            val trashRoot = File(sandbox, TrashManager.TRASH_DIR_NAME)
+            val legacyRoot = File(sandbox, TrashManager.LEGACY_TRASH_DIR_NAME)
+
+            // 1. Forward clock jump (wall clock jumps +45 days while monotonic elapsedRealtime advances 5s) must NOT wipe .trash-storage
+            val pre17Trash = TrashManager(
+                root = trashRoot,
+                legacyRoot = legacyRoot,
+                clockMillis = { wallMs },
+                elapsedRealtimeMillis = { elapsedMs },
+                sdkIntProvider = { 35 },
+            )
+            val precious = File(sandbox, "Photos/family.jpg").apply { parentFile!!.mkdirs(); writeText("memories") }
+            pre17Trash.moveToTrash(listOf(precious.path))
+            wallMs += 45L * 24L * 3600_000L
+            elapsedMs += 5_000L
+            assertEquals("Forward clock skew must suppress destructive auto-pruning", 0, pre17Trash.pruneExpired(wallMs))
+            assertEquals(listOf("family.jpg"), pre17Trash.list().map { it.name })
+
+            // 2. On Android 17+ (SDK 37), MediaProvider owns .trash-storage expiry; Wayfinder only prunes legacy .Wayfinder-Trash
+            val oldLegacySlot = File(legacyRoot, "${1_750_000_000_000L}_0").apply { mkdirs() }
+            File(oldLegacySlot, ".origin").writeText(File(sandbox, "Photos/old_legacy.jpg").path)
+            File(oldLegacySlot, "old_legacy.jpg").writeText("legacy")
+            val api37Trash = TrashManager(
+                root = trashRoot,
+                legacyRoot = legacyRoot,
+                clockMillis = { wallMs },
+                sdkIntProvider = { 37 },
+            )
+            assertEquals("API 37 pruneExpired must prune expired legacy slot while leaving .trash-storage to MediaProvider", 1, api37Trash.pruneExpired(wallMs))
+            assertFalse(oldLegacySlot.exists())
+            assertEquals(listOf("family.jpg"), api37Trash.list().map { it.name })
+
+            // 3. Android 17+ symlink moveToTrash refuses cleanly instead of hitting FUSE .trash-storage EPERM
+            val linkTarget = File(sandbox, "Photos/real.txt").apply { writeText("real") }
+            val symlinkPath = Files.createSymbolicLink(File(sandbox, "Photos/shortcut_link").toPath(), linkTarget.toPath()).toFile()
+            val symlinkErr = runCatching { api37Trash.moveToTrash(listOf(symlinkPath.path)) }.exceptionOrNull()
+            assertTrue("API 37 symlink moveToTrash must throw clear IOException, got $symlinkErr", symlinkErr is java.io.IOException)
+            assertTrue("Symlink target must never be trashed or modified", linkTarget.isFile)
+
+            // 4. Dotfile restore collision & 255-byte UTF-8 collision truncation
+            val dotfile = File(sandbox, "Home/.bashrc").apply { parentFile!!.mkdirs(); writeText("v1") }
+            val trashedDot = pre17Trash.moveToTrash(listOf(dotfile.path)).single()
+            dotfile.writeText("v2")
+            val restoredDot = File(pre17Trash.restore(trashedDot.trashed))
+            assertEquals(".bashrc (restored 1)", restoredDot.name)
+            assertEquals("v1", restoredDot.readText())
+            assertEquals("v2", dotfile.readText())
+
+            val longEmojiStem = "🔥".repeat(62) + ".txt" // 248 + 4 = 252 UTF-8 bytes
+            val collisionLong = TrashManager.buildRestoredCollisionName(longEmojiStem, 12)
+            assertTrue(collisionLong.toByteArray(Charsets.UTF_8).size <= FsPath.MAX_NAME_BYTES)
+            assertTrue(collisionLong.endsWith(" (restored 12).txt"))
+            assertFalse(collisionLong.last().isHighSurrogate())
+
+            // 5. TrashSoundEffects respects AudioManager ringerMode and Settings.System.SOUND_EFFECTS_ENABLED
+            val ctx = ApplicationProvider.getApplicationContext<Context>()
+            val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val prevRinger = audioManager.ringerMode
+            try {
+                audioManager.ringerMode = AudioManager.RINGER_MODE_NORMAL
+                AndroidSettings.System.putInt(ctx.contentResolver, AndroidSettings.System.SOUND_EFFECTS_ENABLED, 1)
+                assertTrue(TrashSoundEffects.shouldPlay(ctx))
+
+                audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE
+                assertFalse("Trash sound must be suppressed in vibrate mode", TrashSoundEffects.shouldPlay(ctx))
+
+                audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT
+                assertFalse("Trash sound must be suppressed in silent mode", TrashSoundEffects.shouldPlay(ctx))
+
+                audioManager.ringerMode = AudioManager.RINGER_MODE_NORMAL
+                AndroidSettings.System.putInt(ctx.contentResolver, AndroidSettings.System.SOUND_EFFECTS_ENABLED, 0)
+                assertFalse("Trash sound must be suppressed when system sound effects are disabled", TrashSoundEffects.shouldPlay(ctx))
+            } finally {
+                audioManager.ringerMode = prevRinger
+                AndroidSettings.System.putInt(ctx.contentResolver, AndroidSettings.System.SOUND_EFFECTS_ENABLED, 1)
+            }
+        } finally {
+            sandbox.deleteRecursively()
         }
     }
 }

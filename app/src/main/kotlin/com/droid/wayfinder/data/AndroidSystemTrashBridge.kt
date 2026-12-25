@@ -21,6 +21,9 @@ import java.io.IOException
 class AndroidSystemTrashBridge(context: Context) : SystemTrashBridge {
     private val appContext = context.applicationContext ?: context
 
+    @Volatile
+    private var mediaProviderPathOpUnsupported: Boolean = false
+
     override fun trashFile(path: String): String? {
         val fallbackError = "Can't move \"${File(path).name}\" to Trash"
         if (Build.VERSION.SDK_INT >= 37) {
@@ -64,6 +67,7 @@ class AndroidSystemTrashBridge(context: Context) : SystemTrashBridge {
     }
 
     private fun callMediaProviderPathOp(method: String, extras: Bundle, fallbackError: String): String? {
+        if (mediaProviderPathOpUnsupported) return null
         val resolver = runCatching { appContext.contentResolver }.getOrNull() ?: return null
         val client = runCatching { resolver.acquireUnstableContentProviderClient(MediaStore.AUTHORITY) }.getOrNull()
             ?: runCatching { resolver.acquireContentProviderClient(MediaStore.AUTHORITY) }.getOrNull()
@@ -72,7 +76,9 @@ class AndroidSystemTrashBridge(context: Context) : SystemTrashBridge {
             val res = client.call(MediaStore.AUTHORITY, method, null, extras)
             res?.getString(EXTRA_FILE_PATH)?.takeIf { it.isNotBlank() }
         } catch (_: UnsupportedOperationException) {
-            // Android 11–16 (without the Android 17 path-based Trash API): use direct .trash-storage fallback.
+            // Android 11–16 (without the Android 17 path-based Trash API): cache unsupported status to avoid
+            // repeated per-file ContentProviderClient IPC during bulk Trash operations.
+            mediaProviderPathOpUnsupported = true
             null
         } catch (e: Exception) {
             throw IOException(cleanProviderErrorMessage(e, fallbackError), e)

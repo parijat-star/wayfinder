@@ -185,6 +185,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         @androidx.annotation.VisibleForTesting
         internal var remoteFsBySchemeOverride: Map<String, RemoteFileSystem>? = null
 
+        @Volatile
+        @androidx.annotation.VisibleForTesting
+        internal var extraTrashVolumeRootsForTest: List<String> = emptyList()
+
         internal fun thumbCacheKey(raw: String): String {
             val digest = java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
             return digest.take(16).joinToString("") { "%02x".format(it) }
@@ -232,8 +236,17 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private val primary: String = Environment.getExternalStorageDirectory().path
     internal val trash = TrashManager(
         root = File(primary, TrashManager.TRASH_DIR_NAME),
+        forbiddenRoots = DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES,
         legacyRoot = File(primary, TrashManager.LEGACY_TRASH_DIR_NAME),
         systemBridge = com.droid.wayfinder.data.AndroidSystemTrashBridge(app),
+        elapsedRealtimeMillis = { android.os.SystemClock.elapsedRealtime() },
+        volumeRootsProvider = {
+            val liveRoots = runCatching { _state.value.roots }.getOrNull()
+                ?.map { it.path }
+                ?.filter { FsPath.isLocalFile(it) }
+                .orEmpty()
+            (listOf(primary) + liveRoots + extraTrashVolumeRootsForTest).distinct()
+        },
     )
     internal var trashSoundPlayer: () -> Unit = { playSystemTrashSound(app) }
     private val discovery = NetworkDiscovery(app, viewModelScope)

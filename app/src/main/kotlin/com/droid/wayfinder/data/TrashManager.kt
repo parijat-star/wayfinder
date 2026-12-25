@@ -3,8 +3,10 @@
 
 package com.droid.wayfinder.data
 
+import android.os.Build
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 
 data class Trashed(val original: String, val trashed: String)
 
@@ -22,23 +24,35 @@ interface SystemTrashBridge {
 }
 
 /**
- * Recycle bin unified with Android's `.trash-storage` directory layout (`<root>/<relParent>/.trashed-<expiresSec>-<name>`),
- * with optional read/restore/delete/prune migration support for legacy `<legacyRoot>/<slot>/<name>` entries.
+ * Recycle bin unified with Android's `.trash-storage` directory layout (`<volumeRoot>/.trash-storage/<relParent>/.trashed-<expiresSec>-<name>`),
+ * supporting per-volume `.trash-storage` across all mounted local storage volumes as well as read/restore/delete/prune
+ * migration support for legacy `<volumeRoot>/.Wayfinder-Trash/<slot>/<name>` entries.
  *
- * The bin lives on shared storage, so its contents are treated as untrusted: restored origins must resolve to a
- * safe absolute local path outside the bin and inside [allowedRoots], permanent deletion is strictly confined to
- * the bin, items older than [RETENTION_DAYS] days are pruned automatically, and symbolic links are never followed.
+ * The bin lives on case-insensitive Android shared storage, so its contents and path checks are treated as untrusted
+ * and matched case-insensitively: restored origins must resolve to a safe absolute local path outside every Trash bin
+ * and inside the allowed volume roots, permanent deletion is strictly confined to the bins, symbolic links are never
+ * followed, and automatic 30-day pruning defers `.trash-storage` expiry to `MediaProvider` on Android 17+ while
+ * guarding against forward clock skew on Android 11–16.
  */
-class TrashManager(
+class TrashManager @JvmOverloads constructor(
     private val root: File,
     private val allowedRoots: List<String> = listOfNotNull(root.parentFile?.path),
     private val forbiddenRoots: List<String> = emptyList(),
     private val legacyRoot: File? = null,
     private val systemBridge: SystemTrashBridge? = null,
     private val clockMillis: () -> Long = System::currentTimeMillis,
+    private val elapsedRealtimeMillis: (() -> Long)? = null,
+    private val volumeRootsProvider: (() -> List<String>)? = null,
+    private val sdkIntProvider: () -> Int = { Build.VERSION.SDK_INT },
 ) {
 
     data class ParsedTrashName(val expiresEpochSec: Long, val originalName: String)
+
+    private data class VolumeTrashBins(
+        val volumeRoot: String,
+        val storageBin: File,
+        val legacyBin: File?,
+    )
 
     private sealed interface TrashItemLocation {
         val binRoot: File
@@ -58,17 +72,94 @@ class TrashManager(
         ) : TrashItemLocation
     }
 
-    private fun trashRoots(): List<File> =
-        if (legacyRoot != null && FsPath.normalize(legacyRoot.path) != FsPath.normalize(root.path)) {
-            listOf(root, legacyRoot)
-        } else {
-            listOf(root)
+    private val primaryVolumeRoot: String = FsPath.normalize(root.parentFile?.path ?: "/")
+
+    @Volatile
+    private var minObservedBootWallMs: Long = Long.MIN_VALUE
+
+    private fun observeAndCheckForwardClockSkew(nowMillis: Long): Boolean {
+        val elapsed = elapsedRealtimeMillis?.invoke() ?: return false
+        if (elapsed < 0L) return false
+        val currentBootWallEstimate = nowMillis - elapsed
+        synchronized(this) {
+            val prev = minObservedBootWallMs
+            if (prev == Long.MIN_VALUE) {
+                minObservedBootWallMs = currentBootWallEstimate
+                return false
+            }
+            if (currentBootWallEstimate < prev) {
+                minObservedBootWallMs = currentBootWallEstimate
+                return false
+            }
+            return currentBootWallEstimate - prev > MAX_ALLOWED_FORWARD_CLOCK_SKEW_MS
         }
+    }
+
+    private fun activeVolumes(): List<VolumeTrashBins> {
+        val primaryLegacy = legacyRoot?.takeIf {
+            !FsPath.normalize(it.path).equals(FsPath.normalize(root.path), ignoreCase = true)
+        }
+        val out = ArrayList<VolumeTrashBins>(4)
+        val seenLower = HashSet<String>(4)
+        seenLower += primaryVolumeRoot.lowercase(Locale.ROOT)
+        out += VolumeTrashBins(
+            volumeRoot = primaryVolumeRoot,
+            storageBin = root,
+            legacyBin = primaryLegacy,
+        )
+        val extras = volumeRootsProvider?.invoke().orEmpty()
+        for (rawVol in extras) {
+            val normVol = FsPath.normalize(rawVol)
+            if (!normVol.startsWith("/") || normVol == "/") continue
+            if (normVol.split('/').any { it == "." || it == ".." || isTrashDirName(it) }) continue
+            if (FORBIDDEN_SYSTEM_ROOTS.any { isWithinIgnoreCase(it, normVol) && !isWithinIgnoreCase(it, primaryVolumeRoot) }) {
+                continue
+            }
+            if (forbiddenRoots.any { isWithinIgnoreCase(it, normVol) }) continue
+            if (!seenLower.add(normVol.lowercase(Locale.ROOT))) continue
+            out += VolumeTrashBins(
+                volumeRoot = normVol,
+                storageBin = File(normVol, TRASH_DIR_NAME),
+                legacyBin = File(normVol, LEGACY_TRASH_DIR_NAME),
+            )
+        }
+        return out
+    }
+
+    private fun storageTrashRoots(): List<File> = activeVolumes().map { it.storageBin }
+
+    private fun allTrashRoots(): List<File> {
+        val out = ArrayList<File>(6)
+        val seenLower = HashSet<String>(6)
+        for (v in activeVolumes()) {
+            val storageNorm = FsPath.normalize(v.storageBin.path).lowercase(Locale.ROOT)
+            if (seenLower.add(storageNorm)) out += v.storageBin
+            v.legacyBin?.let { leg ->
+                val legNorm = FsPath.normalize(leg.path).lowercase(Locale.ROOT)
+                if (seenLower.add(legNorm)) out += leg
+            }
+        }
+        return out
+    }
+
+    private fun effectiveAllowedRoots(): List<String> {
+        if (volumeRootsProvider == null) return allowedRoots
+        val out = ArrayList<String>(allowedRoots.size + 4)
+        val seenLower = HashSet<String>(allowedRoots.size + 4)
+        for (r in allowedRoots) {
+            val n = FsPath.normalize(r)
+            if (seenLower.add(n.lowercase(Locale.ROOT))) out += n
+        }
+        for (v in activeVolumes()) {
+            if (seenLower.add(v.volumeRoot.lowercase(Locale.ROOT))) out += v.volumeRoot
+        }
+        return out
+    }
 
     private fun matchedTrashRoot(path: String): File? {
         val outer = FsPath.zipSplit(path)?.first ?: path
         if (outer.split('/').any { it == "." || it == ".." }) return null
-        return trashRoots().firstOrNull { FsPath.isWithin(it.path, outer) }
+        return allTrashRoots().firstOrNull { isWithinIgnoreCase(it.path, outer) }
     }
 
     fun isInTrash(path: String): Boolean {
@@ -99,18 +190,27 @@ class TrashManager(
     private fun isNestedDirectoryChild(path: String): Boolean {
         if (path.split('/').any { it == "." || it == ".." }) return false
         val binRoot = matchedTrashRoot(path) ?: return false
-        val normRoot = FsPath.normalize(binRoot.path)
-        val normPath = FsPath.normalize(path)
-        if (!FsPath.isWithin(normRoot, normPath) || normPath == normRoot) return false
-        val rel = normPath.removePrefix(normRoot).trim('/').split('/').filter { it.isNotEmpty() }
+        val rel = relativeSegmentsIgnoreCase(binRoot.path, path) ?: return false
         if (rel.isEmpty() || !rel.all { FsPath.isSafeName(it) }) return false
         val firstTrashedIdx = rel.indexOfFirst { parseTrashedName(it) != null }
         if (firstTrashedIdx >= 0) {
             return firstTrashedIdx < rel.lastIndex
         }
         // Legacy `<binRoot>/<slot>/<dir>/<child>` layout (requires `.origin` marker in `<slot>`).
-        val slotOrigin = File(File(binRoot, rel[0]), ".origin")
+        val slotOrigin = File(resolveActualSubpath(binRoot, listOf(rel[0])), ".origin")
         return rel.size >= 3 && slotOrigin.isFile && !FileInfo.isSymlink(slotOrigin.path)
+    }
+
+    /**
+     * Resolves [relSegments] underneath [binRoot] using the canonical binRoot directory on disk
+     * so case-variant caller paths (`/storage/emulated/0/.TRASH-STORAGE/...`) normalize back to [binRoot].
+     */
+    private fun resolveActualSubpath(binRoot: File, relSegments: List<String>): File {
+        var cur = binRoot
+        for (seg in relSegments) {
+            cur = File(cur, seg)
+        }
+        return cur
     }
 
     /**
@@ -122,9 +222,7 @@ class TrashManager(
         if (path == FsPath.TRASH_ROOT) return listOf(trashLabel to FsPath.TRASH_ROOT)
         val binRoot = matchedTrashRoot(path) ?: return null
         val normRoot = FsPath.normalize(binRoot.path)
-        val normPath = FsPath.normalize(path)
-        if (normPath == normRoot) return listOf(trashLabel to FsPath.TRASH_ROOT)
-        val rel = normPath.removePrefix(normRoot).trim('/').split('/').filter { it.isNotEmpty() }
+        val rel = relativeSegmentsIgnoreCase(normRoot, path) ?: return null
         if (rel.isEmpty()) return listOf(trashLabel to FsPath.TRASH_ROOT)
         val out = mutableListOf(trashLabel to FsPath.TRASH_ROOT)
         val firstTrashedIdx = rel.indexOfFirst { parseTrashedName(it.removeSuffix("!")) != null }
@@ -151,10 +249,7 @@ class TrashManager(
         if (FsPath.isZip(trashedPath)) return null
         if (trashedPath.split('/').any { it == "." || it == ".." }) return null
         val binRoot = matchedTrashRoot(trashedPath) ?: return null
-        val normRoot = FsPath.normalize(binRoot.path)
-        val normPath = FsPath.normalize(trashedPath)
-        if (normPath == normRoot) return null
-        val rel = normPath.removePrefix(normRoot).trim('/').split('/').filter { it.isNotEmpty() }
+        val rel = relativeSegmentsIgnoreCase(binRoot.path, trashedPath) ?: return null
         if (rel.isEmpty() || !rel.all { FsPath.isSafeName(it) }) return null
         val firstTrashedIdx = rel.indexOfFirst { parseTrashedName(it) != null }
         if (firstTrashedIdx >= 0) {
@@ -164,7 +259,7 @@ class TrashManager(
                 binRoot = binRoot,
                 relParentSegments = rel.dropLast(1),
                 parsed = parsed,
-                file = File(normPath),
+                file = resolveActualSubpath(binRoot, rel),
             )
         }
         if (rel.size == 2 && rel[1] != ".origin") {
@@ -189,7 +284,7 @@ class TrashManager(
         while (cur != null && steps++ <= FsPath.MAX_DEPTH) {
             val curNorm = FsPath.normalize(cur.path)
             if (FileInfo.isSymlink(curNorm)) return true
-            if (curNorm == normRoot) break
+            if (curNorm.equals(normRoot, ignoreCase = true)) break
             cur = cur.parentFile
         }
         return false
@@ -244,6 +339,22 @@ class TrashManager(
         }
     }
 
+    private fun resolveRestoredDestination(parentDir: File, originalName: String, skipIfSamePath: String? = null): File {
+        var dst = File(parentDir, originalName)
+        if (dst.path == skipIfSamePath || (!dst.exists() && !FileInfo.isSymlink(dst.path))) {
+            return dst
+        }
+        var n = 1
+        while (n <= 10_000) {
+            val candidate = File(parentDir, buildRestoredCollisionName(originalName, n))
+            if (candidate.path == skipIfSamePath || (!candidate.exists() && !FileInfo.isSymlink(candidate.path))) {
+                return candidate
+            }
+            n++
+        }
+        throw IOException("Couldn't find a free restore name for $originalName")
+    }
+
     private fun restoreChildrenOnDisk(dir: File, depth: Int = 0) {
         if (depth >= FsPath.MAX_DEPTH || FileInfo.isSymlink(dir.path)) return
         val children = dir.listFiles() ?: return
@@ -251,14 +362,7 @@ class TrashManager(
             val childIsLink = FileInfo.isSymlink(child.path)
             val parsed = parseTrashedName(child.name)
             val actual = if (parsed != null) {
-                var dst = File(dir, parsed.originalName)
-                if (dst.path != child.path && (dst.exists() || FileInfo.isSymlink(dst.path))) {
-                    val base = dst.nameWithoutExtension
-                    val ext = dst.extension.let { if (it.isEmpty()) "" else ".$it" }
-                    var n = 1
-                    while (File(dir, "$base (restored $n)$ext").let { it.exists() || FileInfo.isSymlink(it.path) }) n++
-                    dst = File(dir, "$base (restored $n)$ext")
-                }
+                val dst = resolveRestoredDestination(dir, parsed.originalName, skipIfSamePath = child.path)
                 if (dst.path != child.path && child.renameTo(dst)) dst else child
             } else {
                 child
@@ -279,7 +383,7 @@ class TrashManager(
         var steps = 0
         while (cur != null && steps++ <= FsPath.MAX_DEPTH) {
             val curNorm = FsPath.normalize(cur.path)
-            if (curNorm == normRoot || !FsPath.isWithin(normRoot, curNorm)) break
+            if (curNorm.equals(normRoot, ignoreCase = true) || !isWithinIgnoreCase(normRoot, curNorm)) break
             if (FileInfo.isSymlink(curNorm) || parseTrashedName(cur.name) != null) break
             val remaining = cur.list()
             if (remaining == null || remaining.isNotEmpty()) break
@@ -289,35 +393,45 @@ class TrashManager(
     }
 
     fun moveToTrash(paths: List<String>): List<Trashed> {
+        val nowMs = clockMillis()
+        observeAndCheckForwardClockSkew(nowMs)
+        val volumes = activeVolumes()
+        val bins = allTrashRoots()
         if (FileInfo.isSymlink(root.path)) {
             throw IOException("Refusing to use symbolic link Trash folder")
         }
-        val volumeRoot = FsPath.normalize(root.parentFile?.path ?: "/")
         val out = mutableListOf<Trashed>()
         for (p in paths) {
             val src = File(FsPath.normalize(p))
-            if (isInTrash(src.path) || trashRoots().any { FsPath.isWithin(src.path, it.path) }) {
+            if (isInTrash(src.path) || bins.any { isWithinIgnoreCase(src.path, it.path) }) {
                 throw IOException("Can't move the Trash into itself")
             }
             val srcIsLink = FileInfo.isSymlink(src.path)
             if (!src.exists() && !srcIsLink) {
                 throw IOException("${src.name} no longer exists")
             }
-            if (!srcIsLink) {
+            val matchedVolume = volumes
+                .filter { isWithinIgnoreCase(it.volumeRoot, src.path) && !src.path.equals(it.volumeRoot, ignoreCase = true) }
+                .maxByOrNull { it.volumeRoot.length }
+                ?: throw IOException("Can't move ${src.name} to Trash: unsupported storage volume")
+            val targetBin = matchedVolume.storageBin
+            if (FileInfo.isSymlink(targetBin.path)) {
+                throw IOException("Refusing to use symbolic link Trash folder")
+            }
+            if (srcIsLink) {
+                if (sdkIntProvider() >= 37) {
+                    throw IOException("Symbolic links can't be moved to Trash on Android 17+; delete permanently instead")
+                }
+            } else {
                 val bridgeTrashed = systemBridge?.trashFile(src.path)
                 if (bridgeTrashed != null) {
                     out += Trashed(src.path, bridgeTrashed)
                     continue
                 }
             }
-            val relParentSegs = if (FsPath.isWithin(volumeRoot, src.path) && src.path != volumeRoot) {
-                val rel = src.path.removePrefix(if (volumeRoot == "/") "" else volumeRoot).trim('/')
-                rel.split('/').dropLast(1).filter { it.isNotEmpty() }
-            } else {
-                emptyList()
-            }
-            val dstParent = ensureSafeSubdir(root, relParentSegs)
-            var expSec = ((clockMillis() + DEFAULT_RETENTION_MS) / 1000L).coerceAtLeast(1L)
+            val relSegs = relativeSegmentsIgnoreCase(matchedVolume.volumeRoot, src.path)?.dropLast(1).orEmpty()
+            val dstParent = ensureSafeSubdir(targetBin, relSegs)
+            var expSec = ((nowMs + DEFAULT_RETENTION_MS) / 1000L).coerceAtLeast(1L)
             var attempts = 0
             var dst = File(dstParent, buildTrashedName(expSec, src.name))
             while (dst.exists() || FileInfo.isSymlink(dst.path)) {
@@ -326,11 +440,15 @@ class TrashManager(
                 dst = File(dstParent, buildTrashedName(expSec, src.name))
             }
             if (!src.renameTo(dst)) {
+                if (srcIsLink) {
+                    pruneEmptyParents(dstParent, targetBin)
+                    throw IOException("Symbolic links can't be moved to Trash; delete permanently instead")
+                }
                 try {
                     FileInfo.copyTree(src, dst)
                 } catch (e: Exception) {
                     FileInfo.deleteTree(dst)
-                    pruneEmptyParents(dstParent, root)
+                    pruneEmptyParents(dstParent, targetBin)
                     throw IOException("Couldn't move ${src.name} to Trash: ${e.message}", e)
                 }
                 if (!FileInfo.deleteTree(src)) throw IOException("Couldn't delete ${src.name}")
@@ -344,11 +462,13 @@ class TrashManager(
         return out
     }
 
+    /** Lists all top-level items across every mounted volume's `.trash-storage` and legacy `.Wayfinder-Trash` without mutating disk state. */
     fun list(): List<FileEntry> {
-        runCatching { pruneExpired() }
         val entries = ArrayList<FileEntry>()
-        collectStorageEntries(root, root, 0, entries)
-        for (bin in trashRoots()) {
+        for (storageBin in storageTrashRoots()) {
+            collectStorageEntries(storageBin, storageBin, 0, entries)
+        }
+        for (bin in allTrashRoots()) {
             collectLegacySlotEntries(bin, entries)
         }
         return entries
@@ -413,9 +533,19 @@ class TrashManager(
         }
     }
 
-    /** Deletes top-level trashed items whose 30-day retention window has elapsed; returns the count removed. */
+    /**
+     * Deletes top-level trashed items whose 30-day retention window has elapsed; returns the count removed.
+     *
+     * On Android 17+ (`SDK_INT >= 37`), `MediaProvider` owns `.trash-storage` retention, so Wayfinder only
+     * prunes legacy `.Wayfinder-Trash` slots. On Android 11–16, forward clock-skew and uninitialized-RTC
+     * guards prevent accidental bulk deletion of `.trash-storage` on date jumps.
+     */
     fun pruneExpired(nowMillis: Long = clockMillis()): Int {
+        if (nowMillis < MIN_PLAUSIBLE_WALL_CLOCK_MS) return 0
+        if (observeAndCheckForwardClockSkew(nowMillis)) return 0
+
         val nowSec = nowMillis / 1000L
+        val minPlausibleExpiresSec = MIN_PLAUSIBLE_WALL_CLOCK_MS / 1000L
         var removed = 0
 
         fun walkAndPrune(binRoot: File, dir: File, depth: Int) {
@@ -424,7 +554,8 @@ class TrashManager(
             for (child in children) {
                 val parsed = parseTrashedName(child.name)
                 if (parsed != null) {
-                    if (parsed.expiresEpochSec <= nowSec) {
+                    val plausibleExpiry = parsed.expiresEpochSec >= minPlausibleExpiresSec
+                    if (plausibleExpiry && parsed.expiresEpochSec <= nowSec) {
                         if (FileInfo.deleteTree(child)) {
                             removed++
                             systemBridge?.onPermanentDelete(child.path)
@@ -446,20 +577,24 @@ class TrashManager(
             }
         }
 
-        walkAndPrune(root, root, 0)
+        if (sdkIntProvider() < 37) {
+            for (storageBin in storageTrashRoots()) {
+                walkAndPrune(storageBin, storageBin, 0)
+            }
+        }
 
-        for (bin in trashRoots()) {
+        for (bin in allTrashRoots()) {
             if (!bin.exists() || FileInfo.isSymlink(bin.path) || !bin.isDirectory) continue
             val slotDirs = bin.listFiles { f ->
                 f.isDirectory && !FileInfo.isSymlink(f.path) && parseTrashedName(f.name) == null && File(f, ".origin").exists()
             }.orEmpty()
             for (slot in slotDirs) {
                 val stampMs = slot.name.substringBefore('_').toLongOrNull() ?: slot.lastModified()
-                if (stampMs > 0L && nowMillis - stampMs >= DEFAULT_RETENTION_MS) {
+                if (stampMs >= MIN_PLAUSIBLE_WALL_CLOCK_MS && stampMs <= nowMillis && nowMillis - stampMs >= DEFAULT_RETENTION_MS) {
                     if (FileInfo.deleteTree(slot)) removed++
                 }
             }
-            if (legacyRoot != null && bin.path == legacyRoot.path) {
+            if (bin.name.equals(LEGACY_TRASH_DIR_NAME, ignoreCase = true) && !bin.path.equals(root.path, ignoreCase = true)) {
                 val rem = bin.list()
                 if (rem != null && rem.isEmpty()) bin.delete()
             }
@@ -468,8 +603,9 @@ class TrashManager(
     }
 
     private fun validOriginForAllBins(raw: String): String? {
-        val extraForbidden = trashRoots().map { it.path } + forbiddenRoots
-        return validOrigin(raw, root.path, allowedRoots, extraForbidden)
+        val bins = allTrashRoots().map { it.path }
+        val extraForbidden = bins + forbiddenRoots
+        return validOrigin(raw, root.path, effectiveAllowedRoots(), extraForbidden)
     }
 
     /** The recorded original location for a legacy `<slot>/.origin` entry, or null when missing or invalid. */
@@ -497,10 +633,10 @@ class TrashManager(
 
     private fun hasSymlinkAncestor(file: File): Boolean {
         var cur: File? = file
-        val stopPaths = allowedRoots.map { FsPath.normalize(it) }.toSet()
+        val stopPathsLower = effectiveAllowedRoots().map { FsPath.normalize(it).lowercase(Locale.ROOT) }.toSet()
         while (cur != null) {
             if (FileInfo.isSymlink(cur.path)) return true
-            if (FsPath.normalize(cur.path) in stopPaths) break
+            if (FsPath.normalize(cur.path).lowercase(Locale.ROOT) in stopPathsLower) break
             cur = cur.parentFile
         }
         return false
@@ -526,8 +662,8 @@ class TrashManager(
         parent.mkdirs()
         if (hasSymlinkAncestor(parent)) throw IOException("Refusing to restore through symbolic link ancestor")
         val canonicalParent = runCatching { parent.canonicalPath }.getOrElse { throw IOException("Invalid destination folder", it) }
-        val canonicalTrashRoots = trashRoots().map { runCatching { it.canonicalPath }.getOrDefault(it.path) }
-        val canonicalAllowed = allowedRoots.map { runCatching { File(it).canonicalPath }.getOrDefault(it) }
+        val canonicalTrashRoots = allTrashRoots().map { runCatching { it.canonicalPath }.getOrDefault(it.path) }
+        val canonicalAllowed = effectiveAllowedRoots().map { runCatching { File(it).canonicalPath }.getOrDefault(it) }
         val canonicalForbidden = forbiddenRoots.map { runCatching { File(it).canonicalPath }.getOrDefault(it) } + canonicalTrashRoots
         if (validOrigin("$canonicalParent/${dst.name}", canonicalTrashRoots.first(), canonicalAllowed, canonicalForbidden) == null) {
             throw IOException("Destination outside allowed storage roots")
@@ -539,13 +675,7 @@ class TrashManager(
                 return bridgeRestored
             }
         }
-        if (dst.exists() || FileInfo.isSymlink(dst.path)) {
-            val base = dst.nameWithoutExtension
-            val ext = dst.extension.let { if (it.isEmpty()) "" else ".$it" }
-            var n = 1
-            while (File(dst.parentFile, "$base (restored $n)$ext").let { it.exists() || FileInfo.isSymlink(it.path) }) n++
-            dst = File(dst.parentFile, "$base (restored $n)$ext")
-        }
+        dst = resolveRestoredDestination(dst.parentFile ?: parent, dst.name)
         if (!src.renameTo(dst)) {
             try {
                 FileInfo.copyTree(src, dst)
@@ -553,7 +683,9 @@ class TrashManager(
                 FileInfo.deleteTree(dst)
                 throw IOException("Couldn't restore ${FsPath.name(src.path)}: ${e.message}", e)
             }
-            FileInfo.deleteTree(src)
+            if (!FileInfo.deleteTree(src)) {
+                throw IOException("Couldn't remove ${FsPath.name(src.path)} from Trash after restore")
+            }
         }
         when (loc) {
             is TrashItemLocation.StorageTopLevel -> {
@@ -576,7 +708,9 @@ class TrashManager(
             throw IOException("Not an item in the Trash")
         }
         val binRoot = matchedTrashRoot(trashedPath) ?: throw IOException("Not an item in the Trash")
-        val normalizedFile = File(FsPath.normalize(trashedPath))
+        val relSegs = relativeSegmentsIgnoreCase(binRoot.path, trashedPath)
+            ?: throw IOException("Not an item in the Trash")
+        val normalizedFile = resolveActualSubpath(binRoot, relSegs)
         if (hasTrashInternalSymlink(binRoot, normalizedFile)) {
             throw IOException("Refusing to delete through symbolic link in Trash")
         }
@@ -601,21 +735,96 @@ class TrashManager(
         }
     }
 
+    /**
+     * Empties every volume's `.trash-storage` and legacy `.Wayfinder-Trash` bin.
+     *
+     * Tracks deletion outcomes per entry so `MediaStore` rows are only cleared for items actually deleted
+     * from disk, and throws an [IOException] if any item could not be removed.
+     */
     fun empty() {
-        // Removes links found in the bin, never what they point to.
-        // Delete children inside `.trash-storage` individually first so emptying succeeds even when
-        // Android 17's FUSE retains the top-level `.trash-storage` directory itself.
-        for (bin in trashRoots()) {
+        val failedItems = mutableListOf<String>()
+
+        fun emptyDirectoryNode(node: File, depth: Int): Boolean {
+            if (depth > FsPath.MAX_DEPTH) {
+                failedItems += cleanTrashPrefix(node.name)
+                return false
+            }
+            val isLink = FileInfo.isSymlink(node.path)
+            val isTrashedEntry = parseTrashedName(node.name) != null
+            val isLegacySlot = !isLink && node.isDirectory && !isTrashedEntry && File(node, ".origin").exists()
+            if (isLink || !node.isDirectory || isTrashedEntry || isLegacySlot) {
+                val deleted = FileInfo.deleteTree(node)
+                if (deleted) {
+                    if (!isLink) {
+                        systemBridge?.onPermanentDelete(node.path)
+                    }
+                } else {
+                    failedItems += cleanTrashPrefix(node.name)
+                }
+                return deleted
+            }
+            val children = node.listFiles()
+            if (children == null) {
+                failedItems += node.name
+                return false
+            }
+            var allChildrenDeleted = true
+            for (child in children) {
+                if (!emptyDirectoryNode(child, depth + 1)) {
+                    allChildrenDeleted = false
+                }
+            }
+            if (allChildrenDeleted) {
+                if (!node.delete() && node.exists()) {
+                    allChildrenDeleted = false
+                    failedItems += node.name
+                }
+            }
+            return allChildrenDeleted
+        }
+
+        for (bin in allTrashRoots()) {
             val wasSymlink = FileInfo.isSymlink(bin.path)
+            if (!wasSymlink && !bin.exists()) continue
             if (!wasSymlink && bin.isDirectory) {
-                bin.listFiles()?.forEach { child -> FileInfo.deleteTree(child) }
-                runCatching { bin.delete() }
+                val children = bin.listFiles()
+                if (children == null) {
+                    failedItems += bin.name
+                    continue
+                }
+                var binAllDeleted = true
+                for (child in children) {
+                    if (!emptyDirectoryNode(child, 0)) {
+                        binAllDeleted = false
+                    }
+                }
+                if (binAllDeleted) {
+                    val remaining = bin.list()
+                    if (remaining != null && remaining.isNotEmpty()) {
+                        binAllDeleted = false
+                        remaining.forEach { failedItems += cleanTrashPrefix(it) }
+                    } else {
+                        // Top-level `.trash-storage` itself may be retained by Android 17 FUSE; ignore rmdir failure on empty root.
+                        runCatching { bin.delete() }
+                        systemBridge?.onEmptyTrash(bin.path)
+                    }
+                }
             } else if (bin.exists() || wasSymlink) {
-                FileInfo.deleteTree(bin)
+                if (!FileInfo.deleteTree(bin)) {
+                    failedItems += bin.name
+                } else if (!wasSymlink) {
+                    systemBridge?.onEmptyTrash(bin.path)
+                }
             }
-            if (!wasSymlink) {
-                systemBridge?.onEmptyTrash(bin.path)
+        }
+        if (failedItems.isNotEmpty()) {
+            val first = failedItems.first()
+            val message = if (failedItems.size == 1) {
+                "Couldn't delete $first from Trash"
+            } else {
+                "Couldn't delete ${failedItems.size} items from Trash (including $first)"
             }
+            throw IOException(message)
         }
     }
 
@@ -624,6 +833,10 @@ class TrashManager(
         const val LEGACY_TRASH_DIR_NAME = ".Wayfinder-Trash"
         const val RETENTION_DAYS = 30
         const val DEFAULT_RETENTION_MS = RETENTION_DAYS * 24L * 3600_000L
+        /** Floor (`2024-01-01T00:00:00Z`) below which the device RTC is treated as uninitialized. */
+        internal const val MIN_PLAUSIBLE_WALL_CLOCK_MS = 1_704_067_200_000L
+        /** Maximum forward wall-clock jump relative to monotonic `elapsedRealtime` before auto-pruning is suppressed. */
+        internal const val MAX_ALLOWED_FORWARD_CLOCK_SKEW_MS = 6L * 3600_000L
 
         private val TRASHED_NAME_REGEX = Regex(
             """\A\.trashed-(\d+)-(?!\.\z|\.\.\z)([^\u0000/]+)\z""",
@@ -631,7 +844,29 @@ class TrashManager(
         )
 
         fun isTrashDirName(name: String): Boolean =
-            name == TRASH_DIR_NAME || name == LEGACY_TRASH_DIR_NAME
+            name.equals(TRASH_DIR_NAME, ignoreCase = true) ||
+                name.equals(LEGACY_TRASH_DIR_NAME, ignoreCase = true)
+
+        /** Case-insensitive path containment check matching Android's case-insensitive FUSE / FAT / exFAT shared storage. */
+        fun isWithinIgnoreCase(root: String, candidate: String): Boolean {
+            val normRoot = FsPath.normalize(root)
+            val normCand = FsPath.normalize(candidate)
+            if (!normRoot.startsWith("/") || !normCand.startsWith("/")) return false
+            if (normRoot == "/") return true
+            if (normCand.equals(normRoot, ignoreCase = true)) return true
+            return normCand.length > normRoot.length &&
+                normCand[normRoot.length] == '/' &&
+                normCand.regionMatches(0, normRoot, 0, normRoot.length, ignoreCase = true)
+        }
+
+        internal fun relativeSegmentsIgnoreCase(root: String, candidate: String): List<String>? {
+            val normRoot = FsPath.normalize(root)
+            val normCand = FsPath.normalize(candidate)
+            if (!isWithinIgnoreCase(normRoot, normCand)) return null
+            if (normCand.equals(normRoot, ignoreCase = true)) return emptyList()
+            val sub = if (normRoot == "/") normCand.substring(1) else normCand.substring(normRoot.length + 1)
+            return sub.split('/').filter { it.isNotEmpty() }
+        }
 
         fun parseTrashedName(name: String): ParsedTrashName? {
             val m = TRASHED_NAME_REGEX.matchEntire(name) ?: return null
@@ -664,6 +899,43 @@ class TrashManager(
             }
         }
 
+        private fun splitNameAndExtension(safeName: String): Pair<String, String> {
+            if (safeName.endsWith(".tar.gz", ignoreCase = true) && safeName.length > 7) {
+                val stemCandidate = safeName.substring(0, safeName.length - 7)
+                if (stemCandidate != ".") {
+                    return stemCandidate to safeName.substring(safeName.length - 7)
+                }
+            }
+            val dot = safeName.lastIndexOf('.')
+            return if (dot > 0 && safeName.length - dot <= 32) {
+                safeName.substring(0, dot) to safeName.substring(dot)
+            } else {
+                safeName to ""
+            }
+        }
+
+        private fun truncateUtf8CodePoints(s: String, maxBytes: Int): String {
+            if (maxBytes <= 0 || s.isEmpty()) return ""
+            if (s.toByteArray(Charsets.UTF_8).size <= maxBytes) return s
+            val sb = StringBuilder()
+            var used = 0
+            var i = 0
+            while (i < s.length) {
+                val cp = s.codePointAt(i)
+                val cpBytes = when {
+                    cp <= 0x7F -> 1
+                    cp <= 0x7FF -> 2
+                    cp <= 0xFFFF -> 3
+                    else -> 4
+                }
+                if (used + cpBytes > maxBytes) break
+                sb.appendCodePoint(cp)
+                used += cpBytes
+                i += Character.charCount(cp)
+            }
+            return sb.toString()
+        }
+
         /**
          * Formats `.trashed-<expiresEpochSec>-<originalName>` within [FsPath.MAX_NAME_BYTES] UTF-8 bytes
          * without splitting surrogate pairs while preserving any file extension.
@@ -676,40 +948,39 @@ class TrashManager(
             val prefix = ".trashed-${expiresEpochSec.coerceAtLeast(0L)}-"
             val full = prefix + safeOrig
             if (full.toByteArray(Charsets.UTF_8).size <= FsPath.MAX_NAME_BYTES) return full
-            val ext = when {
-                safeOrig.endsWith(".tar.gz", ignoreCase = true) && safeOrig.length > 7 ->
-                    safeOrig.substring(safeOrig.length - 7)
-                else -> {
-                    val dot = safeOrig.lastIndexOf('.')
-                    if (dot > 0 && safeOrig.length - dot <= 32) safeOrig.substring(dot) else ""
-                }
-            }
-            val stem = if (ext.isNotEmpty()) safeOrig.substring(0, safeOrig.length - ext.length) else safeOrig
+            val (stem, ext) = splitNameAndExtension(safeOrig)
             val budget = (
                 FsPath.MAX_NAME_BYTES -
                     prefix.toByteArray(Charsets.UTF_8).size -
                     ext.toByteArray(Charsets.UTF_8).size
                 ).coerceAtLeast(0)
-            val sb = StringBuilder()
-            var used = 0
-            var i = 0
-            while (i < stem.length) {
-                val cp = stem.codePointAt(i)
-                val cpBytes = when {
-                    cp <= 0x7F -> 1
-                    cp <= 0x7FF -> 2
-                    cp <= 0xFFFF -> 3
-                    else -> 4
-                }
-                if (used + cpBytes > budget) break
-                sb.appendCodePoint(cp)
-                used += cpBytes
-                i += Character.charCount(cp)
-            }
-            val truncated = (sb.toString() + ext).let {
+            val truncated = (truncateUtf8CodePoints(stem, budget) + ext).let {
                 if (it.isEmpty() || it == "." || it == "..") "_" else it
             }
             return prefix + truncated
+        }
+
+        /**
+         * Formats `<stem> (restored <attempt>)<ext>` safely for dotfiles (e.g. `.bashrc` -> `.bashrc (restored 1)`)
+         * and caps the UTF-8 byte length to [FsPath.MAX_NAME_BYTES] without splitting surrogate pairs.
+         */
+        fun buildRestoredCollisionName(originalName: String, attempt: Int): String {
+            val safeOrig = scrubUnpairedSurrogates(originalName)
+                .replace('/', '_')
+                .replace('\u0000', '_')
+                .let { if (it.isEmpty() || it == "." || it == "..") "_" else it }
+            val suffix = " (restored ${attempt.coerceAtLeast(1)})"
+            val (stem, ext) = splitNameAndExtension(safeOrig)
+            val candidate = stem + suffix + ext
+            if (candidate.toByteArray(Charsets.UTF_8).size <= FsPath.MAX_NAME_BYTES) return candidate
+            val budget = (
+                FsPath.MAX_NAME_BYTES -
+                    suffix.toByteArray(Charsets.UTF_8).size -
+                    ext.toByteArray(Charsets.UTF_8).size
+                ).coerceAtLeast(0)
+            val truncatedStem = truncateUtf8CodePoints(stem, budget)
+            val result = (truncatedStem + suffix).trimStart() + ext
+            return if (result.isEmpty() || result == "." || result == "..") "_$suffix" else result
         }
 
         private val FORBIDDEN_SYSTEM_ROOTS = listOf(
@@ -743,10 +1014,10 @@ class TrashManager(
             val segs = raw.split('/').filter { it.isNotEmpty() }
             if (segs.isEmpty() || segs.any { it == "." || it == ".." || isTrashDirName(it) }) return null
             val p = "/" + segs.joinToString("/")
-            if (FsPath.isZip(p) || FsPath.isWithin(trashRoot, p)) return null
-            if (FORBIDDEN_SYSTEM_ROOTS.any { FsPath.isWithin(it, p) && !FsPath.isWithin(it, trashRoot) }) return null
-            if (forbiddenRoots.any { FsPath.isWithin(it, p) }) return null
-            if (allowedRoots.isNotEmpty() && allowedRoots.none { FsPath.isWithin(it, p) && FsPath.normalize(it) != p }) return null
+            if (FsPath.isZip(p) || isWithinIgnoreCase(trashRoot, p)) return null
+            if (FORBIDDEN_SYSTEM_ROOTS.any { isWithinIgnoreCase(it, p) && !isWithinIgnoreCase(it, trashRoot) }) return null
+            if (forbiddenRoots.any { isWithinIgnoreCase(it, p) }) return null
+            if (allowedRoots.isNotEmpty() && allowedRoots.none { isWithinIgnoreCase(it, p) && !FsPath.normalize(it).equals(p, ignoreCase = true) }) return null
             return p
         }
     }

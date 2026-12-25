@@ -202,6 +202,7 @@ class ParserFuzzTest {
         assertTrue(o.startsWith("/"))
         assertTrue(o.split('/').drop(1).all { FsPath.isSafeName(it) && !TrashManager.isTrashDirName(it) })
         assertFalse(FsPath.isWithin(trash, o))
+        assertFalse(TrashManager.isWithinIgnoreCase(trash, o))
         assertFalse("origin must already be normalised: ${k.escape(o)}", o.contains("//") || (o.length > 1 && o.endsWith("/")))
     }
 
@@ -223,6 +224,12 @@ class ParserFuzzTest {
         assertTrue("Exceeded 255 UTF-8 bytes: ${builtBytes.size}", builtBytes.size <= FsPath.MAX_NAME_BYTES)
         assertFalse("Dangling trailing high surrogate", built.last().isHighSurrogate())
         assertNotNull("Built name must parse back: ${k.escape(built)}", TrashManager.parseTrashedName(built))
+
+        val restoredCollision = TrashManager.buildRestoredCollisionName(cleanInput, 1)
+        val restoredBytes = restoredCollision.toByteArray(Charsets.UTF_8)
+        assertTrue("Restored collision exceeded 255 UTF-8 bytes: ${restoredBytes.size}", restoredBytes.size <= FsPath.MAX_NAME_BYTES)
+        assertFalse("Dangling trailing high surrogate in restored collision", restoredCollision.last().isHighSurrogate())
+        assertTrue("Restored collision must be safe name: ${k.escape(restoredCollision)}", FsPath.isSafeName(restoredCollision))
     }
 
     // ------------------------------------------------------------------ FTP

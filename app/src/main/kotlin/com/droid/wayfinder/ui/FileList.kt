@@ -312,21 +312,22 @@ internal fun TrashNoticeBanner(
         tonalElevation = 1.dp,
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val compact = maxWidth < 520.dp
-            val emptyButton: @Composable () -> Unit = {
+            val fontScale = LocalDensity.current.fontScale
+            val compact = maxWidth < 520.dp || (maxWidth < 760.dp && fontScale >= 1.35f)
+            val emptyButton: @Composable (Modifier) -> Unit = { extraMod ->
                 OutlinedButton(
                     onClick = { vm.requestEmptyTrash() },
                     enabled = hasItems,
-                    modifier = btnMod,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                    modifier = extraMod.then(btnMod),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 ) {
                     Icon(Icons.Outlined.DeleteForever, null, Modifier.size(16.dp))
                     Text(
                         text = actionLabel,
                         modifier = Modifier.padding(start = 6.dp),
                         style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        softWrap = false,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -348,10 +349,11 @@ internal fun TrashNoticeBanner(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End,
                     ) {
-                        emptyButton()
+                        emptyButton(Modifier)
                     }
                 }
             } else {
+                val maxButtonWidth = maxWidth * 0.45f
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -369,7 +371,7 @@ internal fun TrashNoticeBanner(
                             color = cs.onSurfaceVariant,
                         )
                     }
-                    emptyButton()
+                    emptyButton(Modifier.widthIn(max = maxButtonWidth))
                 }
             }
         }

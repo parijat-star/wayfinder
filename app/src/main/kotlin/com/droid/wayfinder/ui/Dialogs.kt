@@ -45,6 +45,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalContentColor
@@ -144,26 +145,9 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
             confirmButton = { TextButton({ vm.confirmDelete(d.paths) }) { Text(stringResource(R.string.action_delete)) } },
             dismissButton = { TextButton(vm::dismissDialog) { Text(stringResource(R.string.action_cancel)) } },
         )
-        Dialog.EmptyTrash -> AlertDialog(
-            onDismissRequest = vm::dismissDialog,
-            title = { Text(stringResource(R.string.dialog_empty_trash_title)) },
-            text = { Text(stringResource(R.string.dialog_empty_trash_message)) },
-            confirmButton = {
-                TextButton(
-                    onClick = vm::confirmEmptyTrash,
-                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-                ) {
-                    Text(stringResource(R.string.action_empty_trash))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = vm::dismissDialog,
-                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-                ) {
-                    Text(stringResource(R.string.action_cancel))
-                }
-            },
+        Dialog.EmptyTrash -> EmptyTrashDialog(
+            onConfirm = vm::confirmEmptyTrash,
+            onDismiss = vm::dismissDialog,
         )
         is Dialog.ConflictPrompt -> ConflictPromptDialog(d, vm)
         is Dialog.Properties -> PropertiesDialog(d, s, vm::dismissDialog) { text, what -> vm.copyValue(text, what) }
@@ -197,6 +181,40 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
             onDismiss = vm::dismissLocalNetworkRationale,
         )
     }
+}
+
+@Composable
+private fun EmptyTrashDialog(
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val cancelFocusRequester = remember { FocusRequester() }
+    val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).focusRing(RoundedCornerShape(20.dp))
+    LaunchedEffect(Unit) {
+        runCatching { cancelFocusRequester.requestFocus() }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.dialog_empty_trash_title)) },
+        text = { Text(stringResource(R.string.dialog_empty_trash_message)) },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                modifier = btnMod,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) {
+                Text(stringResource(R.string.action_empty_trash))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = btnMod.focusRequester(cancelFocusRequester),
+            ) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        },
+    )
 }
 
 @Composable

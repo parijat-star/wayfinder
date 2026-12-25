@@ -307,7 +307,7 @@ object FsPath {
                     cur = "$cur/$seg"
                     out += crumbLabel(seg) to cur
                 }
-            } else if (allSegments[trashIdx] == TrashManager.LEGACY_TRASH_DIR_NAME && allSegments.size >= trashIdx + 3) {
+            } else if (allSegments[trashIdx].equals(TrashManager.LEGACY_TRASH_DIR_NAME, ignoreCase = true) && allSegments.size >= trashIdx + 3) {
                 var cur = "/" + allSegments.take(trashIdx + 3).joinToString("/")
                 out += crumbLabel(allSegments[trashIdx + 2]) to cur
                 for (seg in allSegments.drop(trashIdx + 3)) {

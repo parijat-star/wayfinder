@@ -178,7 +178,7 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
         val additions = ArrayList<IndexedDirectory>()
         for (e in entries) {
             if (!e.isDir || e.isLink || e.isServer) continue
-            if (!FsPath.isSafeName(e.name) || e.name in SKIPPED_DIR_NAMES) continue
+            if (!FsPath.isSafeName(e.name) || e.name in SKIPPED_DIR_NAMES || TrashManager.isTrashDirName(e.name)) continue
             if (e.name.any { it < ' ' || it == '\u007f' }) continue
             val normChild = FsPath.normalize(e.path)
             if (!isIndexablePath(normChild)) continue
@@ -697,7 +697,7 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
 
         private fun shouldSkipDir(name: String, parentIsAndroidAtRoot: Boolean, includeHidden: Boolean): Boolean {
             if (!FsPath.isSafeName(name) || name.any { it < ' ' || it == '\u007f' }) return true
-            if (name in SKIPPED_DIR_NAMES) return true
+            if (name in SKIPPED_DIR_NAMES || TrashManager.isTrashDirName(name)) return true
             if (parentIsAndroidAtRoot && (name.equals("data", ignoreCase = true) || name.equals("obb", ignoreCase = true))) {
                 return true
             }
