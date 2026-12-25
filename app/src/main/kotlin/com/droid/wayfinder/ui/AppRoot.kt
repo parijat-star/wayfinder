@@ -1861,6 +1861,7 @@ internal fun openWithSystem(
     path: String,
     chooser: Boolean = false,
     preferredUri: android.net.Uri? = null,
+    addNewTaskFlag: Boolean = false,
 ) {
     val displayName = FsPath.name(path).ifEmpty { File(path).name }
     val i = buildOpenWithSystemIntent(ctx, path, preferredUri, allowSyncLookup = false)
@@ -1901,9 +1902,11 @@ internal fun openWithSystem(
             }
         }
     }
+    fun prepareFlags(target: Intent): Intent =
+        if (addNewTaskFlag) target.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) else target
     val uri = i.data ?: return
     try {
-        ctx.startActivity(selectLaunchIntent(i))
+        ctx.startActivity(prepareFlags(selectLaunchIntent(i)))
     } catch (_: SecurityException) {
         val fpFallback = if (uri.authority != "${ctx.packageName}.fileprovider") {
             buildOpenWithSystemIntent(ctx, path, preferredUri = null, forceFileProvider = true, allowSyncLookup = false)
@@ -1912,7 +1915,7 @@ internal fun openWithSystem(
         }
         if (fpFallback != null) {
             try {
-                ctx.startActivity(selectLaunchIntent(fpFallback))
+                ctx.startActivity(prepareFlags(selectLaunchIntent(fpFallback)))
                 return
             } catch (_: Exception) {}
         }
@@ -1935,7 +1938,7 @@ internal fun openWithSystem(
             val fallback = Intent(i).setDataAndType(uri, "*/*").apply {
                 clipData = ClipData.newRawUri("", uri)
             }
-            ctx.startActivity(chooserExcludingSelf(fallback))
+            ctx.startActivity(prepareFlags(chooserExcludingSelf(fallback)))
         } catch (_: Exception) {
             android.widget.Toast.makeText(ctx, ctx.getString(R.string.toast_no_app_can_open, displayName), android.widget.Toast.LENGTH_SHORT).show()
         }

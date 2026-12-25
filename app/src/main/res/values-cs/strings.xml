@@ -728,6 +728,31 @@
     <string name="file_type_ext_format">Soubor %1$s</string>
     <string name="untitled_file_default">Bez názvu</string>
     <string name="settings_integrations_intro">Vyberte, které cloudové účty, zařízení a sekce se zobrazí v postranním panelu. Skrytí sekce ponechá uložená přihlášení a připojení zachována.</string>
+
+    <!-- Booklight AppSearch & command extension integration -->
+    <string name="booklight_search_title">Vyhledávání Booklight</string>
+    <string name="booklight_search_off_subtitle">Sdílet očištěná metadata souborů a složek s Booklight na tomto zařízení</string>
+    <string name="booklight_status_syncing">Aktualizace lokálního indexu AppSearch…</string>
+    <string name="booklight_status_connected_plural">{0, plural, one {Připojeno k Booklight · # indexovaná položka} few {Připojeno k Booklight · # indexované položky} other {Připojeno k Booklight · # indexovaných položek}}</string>
+    <string name="booklight_status_waiting_plural">{0, plural, one {Index připraven · # indexovaná položka (Booklight není nainstalován)} few {Index připraven · # indexované položky (Booklight není nainstalován)} other {Index připraven · # indexovaných položek (Booklight není nainstalován)}}</string>
+    <string name="booklight_status_untrusted_signer">Nerozpoznaný podpis Booklight — nainstalujte oficiální Booklight z Google Play</string>
+    <string name="booklight_action_rebuild_index">Znovu sestavit index</string>
+    <string name="toast_booklight_index_updated_plural">{0, plural, one {Index Booklight aktualizován (# položka)} few {Index Booklight aktualizován (# položky)} other {Index Booklight aktualizován (# položek)}}</string>
+    <string name="toast_booklight_index_failed">Index vyhledávání Booklight se nepodařilo aktualizovat</string>
+    <string name="palette_enable_booklight">Povolit vyhledávání Booklight</string>
+    <string name="palette_disable_booklight">Zakázat vyhledávání Booklight</string>
+    <string name="palette_booklight_desc">Sdílet místní výsledky vyhledávání souborů a složek s Booklight</string>
+    <string name="palette_rebuild_booklight">Znovu sestavit vyhledávací index Booklight</string>
+    <string name="palette_rebuild_booklight_desc">Obnovit položky Wayfinder publikované v Android AppSearch</string>
+    <string name="booklight_scope_search">Hledat soubory</string>
+    <string name="booklight_scope_search_hint">Název souboru nebo složky…</string>
+    <string name="booklight_scope_search_keywords">soubory,files,wf</string>
+    <string name="booklight_cmd_new_window_keywords">okno,procházet,soubory</string>
+    <string name="booklight_cmd_recents_keywords">nedávné,poslední,upravené</string>
+    <string name="booklight_cmd_downloads_keywords">stažené,stahování</string>
+    <string name="booklight_cmd_documents_keywords">dokumenty,soubory</string>
+    <string name="booklight_cmd_starred_keywords">oblíbené,s hvězdičkou,záložky</string>
+
     <string name="settings_drive_connect_subtitle">Připojit účet Google nebo složku Disku</string>
     <string name="settings_accounts_connected_plural">{0, plural, one {# připojený účet} few {# připojené účty} other {# připojených účtů}}</string>
     <string name="settings_saved_servers_plural">{0, plural, one {# uložený server} few {# uložené servery} other {# uložených serverů}}</string>

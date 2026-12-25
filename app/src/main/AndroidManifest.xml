@@ -28,6 +28,7 @@
         <package android:name="com.android.mtp" />
         <package android:name="com.google.android.documentsui" />
         <package android:name="com.android.documentsui" />
+        <package android:name="com.meridian11.books.booklight" />
         <intent>
             <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
         </intent>
@@ -184,6 +185,16 @@
             </intent-filter>
         </activity>
 
+        <!-- Invisible zero-chrome trampoline for opening Booklight file hits directly in their viewer app. -->
+        <activity
+            android:name=".BooklightOpenActivity"
+            android:exported="true"
+            android:taskAffinity=""
+            android:launchMode="standard"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.Wayfinder.Trampoline" />
+
         <provider
             android:name=".WayfinderFileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -262,6 +273,10 @@
             android:noHistory="true"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.NoDisplay" />
+
+        <meta-data
+            android:name="com.meridian11.books.booklight.commands"
+            android:resource="@xml/booklight_commands" />
     </application>
 
 </manifest>

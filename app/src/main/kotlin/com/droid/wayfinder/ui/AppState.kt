@@ -277,6 +277,14 @@ data class AppState(
     val addressTabCompletable: Boolean = false,
     /** Localized display labels for virtual locations (`Recents`, `Starred`, `Trash`, `Network`, tags, Linux). */
     val localizedVirtualLabels: Map<String, String> = emptyMap(),
+    /** True when Wayfinder's opt-in on-device AppSearch index for Booklight is enabled. */
+    val booklightSearchEnabled: Boolean = false,
+    /** Number of files and folders currently published to the Booklight AppSearch index. */
+    val booklightIndexedCount: Int = 0,
+    /** Installed/paired status of Booklight (`com.meridian11.books.booklight`). */
+    val booklightCertStatus: com.droid.wayfinder.BooklightCertStatus = com.droid.wayfinder.BooklightCertStatus.NotInstalled,
+    /** True while a Booklight AppSearch sync job is running. */
+    val booklightSyncing: Boolean = false,
 ) {
     /** Tabs currently rendered in the tab strip (excludes [detachedTabId] while torn off mid-drag). */
     val visibleTabs: List<TabState>

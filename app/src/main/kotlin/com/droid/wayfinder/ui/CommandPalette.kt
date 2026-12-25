@@ -352,6 +352,26 @@ fun paletteCommands(
         }
         add(c(vm.str(R.string.action_settings), vm.str(R.string.palette_settings_desc), "Ctrl+,", Icons.Outlined.Settings) { vm.showSettings() })
         add(c(vm.str(R.string.action_customize_sidebar), vm.str(R.string.palette_customize_sidebar_desc), null, Icons.Outlined.Settings) { vm.showSettings(com.droid.wayfinder.data.SettingsSection.Integrations) })
+        if (s.picker == null && com.droid.wayfinder.BooklightAppSearchSync.isSupported()) {
+            add(
+                c(
+                    if (s.booklightSearchEnabled) vm.str(R.string.palette_disable_booklight) else vm.str(R.string.palette_enable_booklight),
+                    vm.str(R.string.palette_booklight_desc),
+                    null,
+                    Icons.Outlined.Search,
+                ) { vm.setBooklightSearchEnabled(!s.booklightSearchEnabled) },
+            )
+            if (s.booklightSearchEnabled) {
+                add(
+                    c(
+                        vm.str(R.string.palette_rebuild_booklight),
+                        vm.str(R.string.palette_rebuild_booklight_desc),
+                        null,
+                        Icons.Outlined.Refresh,
+                    ) { vm.rebuildBooklightIndex() },
+                )
+            }
+        }
         add(c(vm.str(R.string.action_default_file_handler), vm.str(R.string.palette_default_file_handler_desc), null, Icons.Outlined.AppRegistration) { vm.showDefaultHandlerDialog() })
         add(c(vm.str(R.string.action_replay_onboarding), vm.str(R.string.palette_replay_onboarding_desc), null, Icons.Outlined.Info) { vm.startOnboardingReplay() })
         add(c(vm.str(R.string.shortcut_help), vm.str(R.string.palette_shortcuts_desc), "F1", Icons.Outlined.Keyboard) { vm.showDialog(Dialog.Shortcuts) })

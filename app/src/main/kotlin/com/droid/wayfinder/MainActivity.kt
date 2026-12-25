@@ -50,6 +50,9 @@ class MainActivity : ComponentActivity() {
             finish()
             return
         }
+        if (savedInstanceState == null && BooklightDirectOpener.tryHandleFromMainActivity(this, intent)) {
+            return
+        }
         PrivilegedDocumentsAlias.sync(this)
         persistIncomingTreeGrant(intent)
         if (!prepareIntentExtras(isInitialLaunch = savedInstanceState == null)) {
@@ -166,11 +169,18 @@ class MainActivity : ComponentActivity() {
                         if (intent?.action == com.droid.wayfinder.data.AppShortcuts.ACTION_OPEN_SHORTCUT ||
                             intent?.action == com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_COLLECTION ||
                             intent?.action == com.droid.wayfinder.data.CollectionWidgets.ACTION_OPEN_WIDGET_ITEM ||
-                            intent?.action == com.droid.wayfinder.data.ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET
+                            intent?.action == com.droid.wayfinder.data.ShortcutWidgets.ACTION_OPEN_SHORTCUT_WIDGET ||
+                            intent?.action == com.droid.wayfinder.data.BooklightAppSearch.ACTION_OPEN_APPSEARCH_ITEM ||
+                            intent?.action == com.droid.wayfinder.data.BooklightAppSearch.ACTION_BOOKLIGHT_SEARCH ||
+                            intent?.action == com.droid.wayfinder.data.BooklightAppSearch.ACTION_BOOKLIGHT_COMMAND ||
+                            intent?.action == Intent.ACTION_SEARCH
                         ) {
                             intent?.removeExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB)
                             intent?.removeExtra(BrowserViewModel.EXTRA_PATH)
                             intent?.removeExtra(BrowserViewModel.EXTRA_WIDGET_OPEN_FILE)
+                            intent?.removeExtra(BrowserViewModel.EXTRA_INITIAL_SEARCH_QUERY)
+                            intent?.removeExtra(BrowserViewModel.EXTRA_OPEN_DIRECT_TARGET)
+                            intent?.removeExtra(BrowserViewModel.EXTRA_BOOKLIGHT_REVEAL)
                         }
                         val shouldAutoStartOnboarding = onboardingAutoStartOverride
                             ?: (hasAccessOverride == null ||
@@ -250,6 +260,50 @@ class MainActivity : ComponentActivity() {
                         if (targetPath != null) {
                             i.putExtra(BrowserViewModel.EXTRA_PATH, targetPath)
                             i.putExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, true)
+                            IntentGuard.sign(this, i)
+                        }
+                    }
+                }
+                com.droid.wayfinder.data.BooklightAppSearch.ACTION_OPEN_APPSEARCH_ITEM -> {
+                    if (isInitialLaunch) {
+                        val resolved = BooklightAppSearchSync.resolveIncomingLaunch(this, i)
+                        if (resolved != null) {
+                            i.putExtra(BrowserViewModel.EXTRA_PATH, resolved.path)
+                            i.putExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, true)
+                            if (resolved.revealInFolder) {
+                                i.putExtra(BrowserViewModel.EXTRA_BOOKLIGHT_REVEAL, true)
+                            } else {
+                                i.putExtra(BrowserViewModel.EXTRA_OPEN_DIRECT_TARGET, resolved.path)
+                            }
+                            IntentGuard.sign(this, i)
+                        }
+                    }
+                }
+                com.droid.wayfinder.data.BooklightAppSearch.ACTION_BOOKLIGHT_SEARCH,
+                Intent.ACTION_SEARCH -> {
+                    if (isInitialLaunch) {
+                        val rawQuery = runCatching { i.getStringExtra(com.droid.wayfinder.data.BooklightAppSearch.EXTRA_BOOKLIGHT_QUERY) }.getOrNull()
+                            ?: runCatching { i.getStringExtra(android.app.SearchManager.QUERY) }.getOrNull()
+                        val cleanQuery = com.droid.wayfinder.data.BooklightAppSearch.sanitizeQuery(rawQuery)
+                        if (cleanQuery != null) {
+                            i.putExtra(BrowserViewModel.EXTRA_INITIAL_SEARCH_QUERY, cleanQuery)
+                            IntentGuard.sign(this, i)
+                        }
+                    }
+                }
+                com.droid.wayfinder.data.BooklightAppSearch.ACTION_BOOKLIGHT_COMMAND -> {
+                    if (isInitialLaunch) {
+                        val cmdTarget = runCatching { i.getStringExtra(com.droid.wayfinder.data.BooklightAppSearch.EXTRA_BOOKLIGHT_TARGET) }.getOrNull()
+                        if (cmdTarget.equals(com.droid.wayfinder.data.BooklightAppSearch.CMD_NEW_WINDOW, ignoreCase = true)) {
+                            i.putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
+                            IntentGuard.sign(this, i)
+                        } else {
+                            val destPath = BooklightAppSearchSync.resolveBooklightCommandPath(cmdTarget)
+                            if (destPath != null) {
+                                i.putExtra(BrowserViewModel.EXTRA_PATH, destPath)
+                                i.putExtra(BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB, true)
+                                IntentGuard.sign(this, i)
+                            }
                         }
                     }
                 }
@@ -331,8 +385,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun hasAccess(): Boolean =
-        hasAccessOverride?.invoke() ?: runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
+    private fun hasAccess(): Boolean = hasAccessNow(this)
 
     /**
      * On Googlebooks and other large-screen desktop-windowing devices, first-run onboarding looks
@@ -468,6 +521,9 @@ class MainActivity : ComponentActivity() {
         internal var hasAccessOverride: (() -> Boolean)? = null
         internal var onboardingAutoStartOverride: Boolean? = null
         internal var firstRunDesktopSnapshotOverride: (() -> DesktopWindowSnapshot)? = null
+
+        internal fun hasAccessNow(context: android.content.Context): Boolean =
+            hasAccessOverride?.invoke() ?: runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
 
         private val ARCHIVE_MIMES = setOf(
             "application/zip",
@@ -650,14 +706,23 @@ class MainActivity : ComponentActivity() {
             context: android.content.Context,
             targetPath: String,
             openWidgetFile: Boolean = false,
+            openDirect: Boolean = false,
+            booklightReveal: Boolean = false,
         ): Boolean {
             val out = Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
                 .putExtra(BrowserViewModel.EXTRA_PATH, targetPath)
-            if (openWidgetFile) {
-                out.putExtra(BrowserViewModel.EXTRA_WIDGET_OPEN_FILE, true)
-            }
+                .apply {
+                    if (openWidgetFile) {
+                        putExtra(BrowserViewModel.EXTRA_WIDGET_OPEN_FILE, true)
+                    }
+                    if (openDirect) {
+                        putExtra(BrowserViewModel.EXTRA_OPEN_DIRECT_TARGET, targetPath)
+                    } else if (booklightReveal) {
+                        putExtra(BrowserViewModel.EXTRA_BOOKLIGHT_REVEAL, true)
+                    }
+                }
             IntentGuard.sign(context, out)
             return runCatching {
                 context.startActivity(out)
@@ -701,6 +766,58 @@ class MainActivity : ComponentActivity() {
                     return launchShortcutInSeparateWindow(context, item.path, openWidgetFile = item.openFile)
                 }
                 vm.openWidgetTarget(item.path, item.openFile)
+                return true
+            }
+            if (i.action == com.droid.wayfinder.data.BooklightAppSearch.ACTION_OPEN_APPSEARCH_ITEM) {
+                val resolved = runCatching { BooklightAppSearchSync.resolveIncomingLaunch(context, i) }.getOrNull() ?: return false
+                if (vm == null) return false
+                if (vm.state.value.picker != null) {
+                    return launchShortcutInSeparateWindow(
+                        context = context,
+                        targetPath = resolved.path,
+                        openDirect = !resolved.revealInFolder,
+                        booklightReveal = resolved.revealInFolder,
+                    )
+                }
+                vm.openBooklightTarget(resolved.path, revealInFolder = resolved.revealInFolder)
+                return true
+            }
+            val forwardedDirectTarget = runCatching { i.getStringExtra(BrowserViewModel.EXTRA_OPEN_DIRECT_TARGET) }.getOrNull()
+                ?.takeIf { it.isNotBlank() }
+            val forwardedReveal = runCatching { i.getBooleanExtra(BrowserViewModel.EXTRA_BOOKLIGHT_REVEAL, false) }.getOrDefault(false)
+            if (forwardedDirectTarget != null || forwardedReveal) {
+                val targetPath = forwardedDirectTarget
+                    ?: runCatching { i.getStringExtra(BrowserViewModel.EXTRA_PATH) }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: return false
+                if (vm == null) return false
+                if (vm.state.value.picker != null) {
+                    return launchShortcutInSeparateWindow(
+                        context = context,
+                        targetPath = targetPath,
+                        openDirect = !forwardedReveal,
+                        booklightReveal = forwardedReveal,
+                    )
+                }
+                vm.openBooklightTarget(targetPath, revealInFolder = forwardedReveal)
+                return true
+            }
+            if (i.action == com.droid.wayfinder.data.BooklightAppSearch.ACTION_BOOKLIGHT_SEARCH || i.action == Intent.ACTION_SEARCH) {
+                val rawQuery = runCatching { i.getStringExtra(com.droid.wayfinder.data.BooklightAppSearch.EXTRA_BOOKLIGHT_QUERY) }.getOrNull()
+                    ?: runCatching { i.getStringExtra(android.app.SearchManager.QUERY) }.getOrNull()
+                val cleanQuery = com.droid.wayfinder.data.BooklightAppSearch.sanitizeQuery(rawQuery) ?: return false
+                if (vm == null || vm.state.value.picker != null) return false
+                vm.openExternalSearch(cleanQuery)
+                return true
+            }
+            if (i.action == com.droid.wayfinder.data.BooklightAppSearch.ACTION_BOOKLIGHT_COMMAND) {
+                if (vm == null || vm.state.value.picker != null) return false
+                val cmdTarget = runCatching { i.getStringExtra(com.droid.wayfinder.data.BooklightAppSearch.EXTRA_BOOKLIGHT_TARGET) }.getOrNull()
+                if (cmdTarget.equals(com.droid.wayfinder.data.BooklightAppSearch.CMD_NEW_WINDOW, ignoreCase = true)) {
+                    vm.newWindow()
+                    return true
+                }
+                val destPath = BooklightAppSearchSync.resolveBooklightCommandPath(cmdTarget) ?: return false
+                vm.openShortcutPath(destPath)
                 return true
             }
             val tearSid = runCatching { i.getStringExtra(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID) }.getOrNull()
@@ -949,6 +1066,33 @@ class MainActivity : ComponentActivity() {
                     val item = clean?.let { runCatching { resolveIncomingShortcutWidget(this, it) }.getOrNull() }
                     if (item != null) {
                         launchShortcutInSeparateWindow(this, item.path, openWidgetFile = item.openFile)
+                    }
+                }
+                com.droid.wayfinder.data.BooklightAppSearch.ACTION_OPEN_APPSEARCH_ITEM -> {
+                    val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                    val resolved = clean?.let { runCatching { BooklightAppSearchSync.resolveIncomingLaunch(this, it) }.getOrNull() }
+                    if (resolved != null) {
+                        launchShortcutInSeparateWindow(
+                            context = this,
+                            targetPath = resolved.path,
+                            openDirect = !resolved.revealInFolder,
+                            booklightReveal = resolved.revealInFolder,
+                        )
+                    }
+                }
+                else -> {
+                    val clean = runCatching { IntentGuard.sanitize(this, intent) }.getOrNull()
+                    val directTarget = clean?.let { runCatching { it.getStringExtra(BrowserViewModel.EXTRA_OPEN_DIRECT_TARGET) }.getOrNull() }
+                        ?.takeIf { it.isNotBlank() }
+                    val reveal = clean?.let { runCatching { it.getBooleanExtra(BrowserViewModel.EXTRA_BOOKLIGHT_REVEAL, false) }.getOrDefault(false) } == true
+                    val targetPath = directTarget ?: clean?.let { runCatching { it.getStringExtra(BrowserViewModel.EXTRA_PATH) }.getOrNull() }?.takeIf { it.isNotBlank() }
+                    if ((directTarget != null || reveal) && targetPath != null) {
+                        launchShortcutInSeparateWindow(
+                            context = this,
+                            targetPath = targetPath,
+                            openDirect = !reveal,
+                            booklightReveal = reveal,
+                        )
                     }
                 }
             }

@@ -31,6 +31,9 @@ data class StandardFolderLabels(
     val dropbox: String = "Dropbox",
     val cloudStorage: String = "Cloud storage",
     val networkShare: String = "Network share",
+    val internalStorage: String = "Internal storage",
+    val linuxFiles: String = "Linux files",
+    val storage: String = "Storage",
 )
 
 /**
