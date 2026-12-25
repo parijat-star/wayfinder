@@ -3113,6 +3113,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     /** Bounds parallel downloads so scrolling a big SMB/NAS grid doesn't open dozens of streams at once. */
     private val thumbSlots = kotlinx.coroutines.sync.Semaphore(3)
     private val thumbLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+    private val missingApkIcons = android.util.LruCache<String, Boolean>(256)
 
     /** True if [e] can get an image/video thumbnail (local files, and network/cloud files such as SMB, NAS, WebDAV, FTP, SAF). */
     fun canThumbnail(e: FileEntry): Boolean {
@@ -3123,6 +3124,86 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
         if (!FsPath.isRemote(e.path) || FsPath.isZip(e.path) || FsPath.isPhone(e.path)) return false
         return e.kind == FileKind.Video || e.size <= REMOTE_THUMB_MAX_IMAGE_BYTES
+    }
+
+    /** True if [e] is an `.apk` file eligible for embedded app-icon thumbnail extraction in Grid view. */
+    fun canApkThumbnail(e: FileEntry): Boolean {
+        if (e.isDir || e.isLink || e.isServer || e.isShare) return false
+        if (!com.droid.wayfinder.data.ApkInspector.isInspectableApk(e)) return false
+        if (FsPath.isLocalFile(e.path)) {
+            return e.mode == 0 || FileInfo.typeChar(e.mode) == '-'
+        }
+        if (FsPath.isSaf(e.path) || FsPath.isDoc(e.path)) {
+            return e.size <= com.droid.wayfinder.data.ApkIconExtractor.GRID_STAGE_MAX_BYTES
+        }
+        return false
+    }
+
+    /**
+     * Extracts and caches a PNG thumbnail of [e]'s embedded APK app icon in `cacheDir/thumbs`,
+     * or returns `null` when the APK has no embedded app icon (or is unsafe/inaccessible).
+     */
+    suspend fun apkThumbnailSource(e: FileEntry): File? {
+        if (!canApkThumbnail(e)) return null
+        return withContext(Dispatchers.IO) {
+            val isLocal = FsPath.isLocalFile(e.path)
+            if (isLocal) {
+                if (!isSafeLocalRegularFile(e)) return@withContext null
+            } else if (!isLocalDocumentEntry(e)) {
+                return@withContext null
+            }
+
+            val rawKey = "apk-icon|v1|${e.path}|${e.size}|${e.modified}"
+            val dir = File(app.cacheDir, THUMBS_DIR)
+            val target = File(dir, "${cacheKeyFor(rawKey)}.png")
+            if (target.isFile && target.length() > 0L) return@withContext target
+            val knownMissing = synchronized(missingApkIcons) { missingApkIcons.get(rawKey) == true }
+            if (knownMissing) return@withContext null
+
+            val lock = thumbLocks.getOrPut(target.name) { kotlinx.coroutines.sync.Mutex() }
+            lock.withLock {
+                if (target.isFile && target.length() > 0L) return@withLock target
+                val cachedMissing = synchronized(missingApkIcons) { missingApkIcons.get(rawKey) == true }
+                if (cachedMissing) return@withLock null
+                thumbSlots.withPermit {
+                    try {
+                        val bmp = if (isLocal) {
+                            com.droid.wayfinder.data.ApkIconExtractor.extractIconBitmap(app, File(e.path))
+                        } else {
+                            com.droid.wayfinder.data.ApkIconExtractor.extractStagedStreamIconBitmap(
+                                context = app,
+                                openInput = { repo.fs(e.path).openInput(e.path) },
+                                maxBytes = com.droid.wayfinder.data.ApkIconExtractor.GRID_STAGE_MAX_BYTES,
+                            )
+                        }
+                        currentCoroutineContext().ensureActive()
+                        if (bmp == null) {
+                            synchronized(missingApkIcons) { missingApkIcons.put(rawKey, true) }
+                            return@withPermit null
+                        }
+                        dir.mkdirs()
+                        val tmp = File(dir, "${target.name}.part")
+                        try {
+                            val compressed = tmp.outputStream().use { out ->
+                                bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                            }
+                            if (compressed && tmp.length() > 0L && tmp.renameTo(target)) {
+                                target
+                            } else {
+                                null
+                            }
+                        } finally {
+                            if (!bmp.isRecycled) bmp.recycle()
+                            tmp.delete()
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+            }
+        }
     }
 
     /**
