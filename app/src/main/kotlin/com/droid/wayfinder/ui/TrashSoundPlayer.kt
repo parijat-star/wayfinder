@@ -6,26 +6,30 @@ package com.droid.wayfinder.ui
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioManager
-import android.media.SoundPool
-import android.provider.Settings
+import android.media.MediaPlayer
+import androidx.annotation.VisibleForTesting
 import com.droid.wayfinder.R
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 /**
  * Plays the system Files (`DocumentsUI`) trash sound effect (`R.raw.trash`) off the main thread using a
- * single-stream [SoundPool], respecting the device's ringer mode (`RINGER_MODE_NORMAL`) and the user's
- * system sound-effects preference ([Settings.System.SOUND_EFFECTS_ENABLED]).
+ * serialized single-slot [MediaPlayer], respecting the device's ringer mode (`RINGER_MODE_NORMAL`) while
+ * letting Wayfinder's own "Play sound when moving to Trash" preference control playback independent of
+ * Android's global screen-tap "Touch sounds" setting (`SOUND_EFFECTS_ENABLED`, which defaults to off on
+ * Pixel and Android Desktop devices).
  */
 internal object TrashSoundEffects {
-    private val soundExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
+    private val defaultExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "wayfinder-trash-sound").apply { isDaemon = true }
     }
 
-    private var soundPool: SoundPool? = null
-    private var trashSoundId: Int = 0
-    private var soundLoaded: Boolean = false
-    private var playOnLoad: Boolean = false
+    @Volatile
+    @VisibleForTesting
+    internal var executorOverride: Executor? = null
+
+    private val lock = Any()
+    private var activePlayer: MediaPlayer? = null
 
     fun shouldPlay(context: Context): Boolean {
         val appCtx = context.applicationContext ?: context
@@ -33,53 +37,63 @@ internal object TrashSoundEffects {
         if (audioManager != null && audioManager.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
             return false
         }
-        val systemSoundsEnabled = runCatching {
-            Settings.System.getInt(appCtx.contentResolver, Settings.System.SOUND_EFFECTS_ENABLED, 1) != 0
-        }.getOrDefault(true)
-        return systemSoundsEnabled
+        return true
     }
 
     fun playAsync(context: Context) {
         val appCtx = context.applicationContext ?: context
-        soundExecutor.execute {
-            runCatching {
-                if (!shouldPlay(appCtx)) return@execute
-                val pool = soundPool ?: createPool().also { created ->
-                    soundPool = created
-                    playOnLoad = true
-                    trashSoundId = created.load(appCtx, R.raw.trash, 1)
-                }
-                if (soundLoaded && trashSoundId != 0) {
-                    pool.play(trashSoundId, 1f, 1f, 1, 0, 1f)
-                } else {
-                    playOnLoad = true
-                }
-            }
+        (executorOverride ?: defaultExecutor).execute {
+            playNow(appCtx)
         }
     }
 
-    private fun createPool(): SoundPool {
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build()
-        return SoundPool.Builder()
-            .setMaxStreams(1)
-            .setAudioAttributes(attrs)
-            .build()
-            .apply {
-                setOnLoadCompleteListener { pool, sampleId, status ->
-                    if (status == 0 && sampleId == trashSoundId) {
-                        soundLoaded = true
-                        if (playOnLoad) {
-                            playOnLoad = false
-                            runCatching { pool.play(sampleId, 1f, 1f, 1, 0, 1f) }
-                        }
-                    } else {
-                        playOnLoad = false
-                    }
-                }
+    @VisibleForTesting
+    internal fun playNow(
+        context: Context,
+        playerFactory: (Context, AudioAttributes) -> MediaPlayer? = { appCtx, attrs ->
+            MediaPlayer.create(appCtx, R.raw.trash, attrs, 0)
+        },
+    ): Boolean {
+        val appCtx = context.applicationContext ?: context
+        if (!shouldPlay(appCtx)) return false
+        return runCatching {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val previous = synchronized(lock) {
+                activePlayer.also { activePlayer = null }
             }
+            previous?.let { old ->
+                runCatching { old.stop() }
+                runCatching { old.release() }
+            }
+            val player = playerFactory(appCtx, attrs) ?: return false
+            synchronized(lock) {
+                activePlayer = player
+            }
+            player.setOnCompletionListener { mp ->
+                releaseIfCurrent(mp)
+            }
+            player.setOnErrorListener { mp, _, _ ->
+                releaseIfCurrent(mp)
+                true
+            }
+            player.start()
+            true
+        }.getOrDefault(false)
+    }
+
+    @VisibleForTesting
+    internal fun hasActivePlayerForTest(): Boolean = synchronized(lock) { activePlayer != null }
+
+    private fun releaseIfCurrent(mp: MediaPlayer) {
+        synchronized(lock) {
+            if (activePlayer === mp) {
+                activePlayer = null
+            }
+        }
+        runCatching { mp.release() }
     }
 }
 

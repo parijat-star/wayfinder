@@ -8,6 +8,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.media.AudioManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
@@ -793,24 +794,55 @@ class TrashUnificationAndUiTest {
             assertTrue(collisionLong.endsWith(" (restored 12).txt"))
             assertFalse(collisionLong.last().isHighSurrogate())
 
-            // 5. TrashSoundEffects respects AudioManager ringerMode and Settings.System.SOUND_EFFECTS_ENABLED
+            // 5. TrashSoundEffects respects AudioManager ringerMode (silent/vibrate), plays even when
+            // Android's global screen-tap "Touch sounds" (SOUND_EFFECTS_ENABLED) is off (default 0 on Pixel/Desktop),
+            // and bounds concurrent MediaPlayer instances to at most 1.
             val ctx = ApplicationProvider.getApplicationContext<Context>()
             val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val prevRinger = audioManager.ringerMode
             try {
                 audioManager.ringerMode = AudioManager.RINGER_MODE_NORMAL
-                AndroidSettings.System.putInt(ctx.contentResolver, AndroidSettings.System.SOUND_EFFECTS_ENABLED, 1)
-                assertTrue(TrashSoundEffects.shouldPlay(ctx))
+                AndroidSettings.System.putInt(ctx.contentResolver, AndroidSettings.System.SOUND_EFFECTS_ENABLED, 0)
+                assertTrue(
+                    "Trash sound must still play when OS Touch sounds (SOUND_EFFECTS_ENABLED) is 0 and Wayfinder's own setting is enabled",
+                    TrashSoundEffects.shouldPlay(ctx),
+                )
+
+                val createdPlayers = mutableListOf<MediaPlayer>()
+                val releasedPlayers = mutableListOf<MediaPlayer>()
+                val factory: (Context, android.media.AudioAttributes) -> MediaPlayer = { _, _ ->
+                    object : MediaPlayer() {
+                        override fun start() {}
+                        override fun stop() {}
+                        override fun release() {
+                            releasedPlayers += this
+                            super.release()
+                        }
+                    }.also { createdPlayers += it }
+                }
+
+                assertTrue(TrashSoundEffects.playNow(ctx, factory))
+                assertEquals(1, createdPlayers.size)
+                assertEquals(0, releasedPlayers.size)
+                assertTrue(TrashSoundEffects.hasActivePlayerForTest())
+
+                // Rapid second trash sound stops and releases the first player before starting the second
+                assertTrue(TrashSoundEffects.playNow(ctx, factory))
+                assertEquals(2, createdPlayers.size)
+                assertEquals("Previous in-flight MediaPlayer must be released on rapid consecutive playback", listOf(createdPlayers[0]), releasedPlayers)
 
                 audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE
                 assertFalse("Trash sound must be suppressed in vibrate mode", TrashSoundEffects.shouldPlay(ctx))
+                assertFalse(TrashSoundEffects.playNow(ctx, factory))
 
                 audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT
                 assertFalse("Trash sound must be suppressed in silent mode", TrashSoundEffects.shouldPlay(ctx))
+                assertFalse(TrashSoundEffects.playNow(ctx, factory))
 
+                // Clean up test player
                 audioManager.ringerMode = AudioManager.RINGER_MODE_NORMAL
-                AndroidSettings.System.putInt(ctx.contentResolver, AndroidSettings.System.SOUND_EFFECTS_ENABLED, 0)
-                assertFalse("Trash sound must be suppressed when system sound effects are disabled", TrashSoundEffects.shouldPlay(ctx))
+                TrashSoundEffects.playNow(ctx) { _, _ -> null }
+                assertFalse(TrashSoundEffects.hasActivePlayerForTest())
             } finally {
                 audioManager.ringerMode = prevRinger
                 AndroidSettings.System.putInt(ctx.contentResolver, AndroidSettings.System.SOUND_EFFECTS_ENABLED, 1)
