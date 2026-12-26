@@ -1219,4 +1219,15 @@
     <string name="root_error_refused">L\'accès root a été refusé ou n\'est pas disponible</string>
     <string name="root_error_lost">L\'accès root a été perdu</string>
     <string name="root_error_incomplete">« %1$s » n\'a pas pu être copié entièrement, l\'original a donc été conservé</string>
+    <string name="tooltip_paste">Coller (Ctrl+V)</string>
+    <string name="tooltip_new_folder">Nouveau dossier (Ctrl+Maj+N)</string>
+    <string name="tooltip_select_all">Tout sélectionner (Ctrl+A)</string>
+    <string name="tooltip_new_text_file">Nouveau fichier texte (Ctrl+Maj+M)</string>
+    <string name="tooltip_duplicate">Dupliquer (Ctrl+D)</string>
+    <string name="tooltip_copy_path">Copier le chemin (Ctrl+Maj+C)</string>
+    <string name="settings_file_ops_title">Boutons d’opérations sur les fichiers</string>
+    <string name="settings_file_ops_subtitle">Affiche Couper, Copier, Supprimer, Renommer et d’autres actions au-dessus de la liste des fichiers. Auto les affiche uniquement sur les écrans tactiles étroits.</string>
+    <string name="settings_file_ops_auto">Auto</string>
+    <string name="settings_file_ops_on">Activé</string>
+    <string name="settings_file_ops_off">Désactivé</string>
 </resources>

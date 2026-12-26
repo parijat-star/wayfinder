@@ -47,6 +47,7 @@ class VmHarness(private val startExtras: Map<String, Any?> = emptyMap()) {
         SharedUi.setHideStatusBar(false)
         com.droid.wayfinder.data.Settings(app).apply {
             statusBarVisible = true
+            fileOpsBar = com.droid.wayfinder.data.FileOpsBarMode.Auto
             touchHold = com.droid.wayfinder.data.TouchHold.Auto
         }
         val factory = object : ViewModelProvider.Factory {

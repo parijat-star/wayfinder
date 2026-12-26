@@ -71,6 +71,9 @@ import java.util.zip.ZipOutputStream
  * - Trash & trashed subfolders: delegates to `TrashManager.isInTrash`, guards compression, and surfaces
  *   Restore + Delete permanently instead of disabled Cut/Copy/Compress/Share buttons.
  * - Accessibility & localization: `Icon` `contentDescription` uses plain localized labels without shortcut hints.
+ *
+ * On phones (< 600.dp) the file operations row replaces the compact bar by default, so those tests switch
+ * the row off; the row itself is covered by [FileOpsBarUiTest].
  */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -80,6 +83,8 @@ class SelectionToolbarUiTest {
     private lateinit var h: VmHarness
 
     @After fun tearDown() { if (::h.isInitialized) h.close() }
+
+    private fun harnessWithoutRow() = VmHarness().also { it.vm.setFileOpsBar(com.droid.wayfinder.data.FileOpsBarMode.Off) }
 
     private val viewButtonDescs = listOf(
         "Details view",
@@ -482,7 +487,7 @@ class SelectionToolbarUiTest {
 
     @Test
     fun portraitPhone360dpLongPressEntersSelectionModeWithoutContextMenuAndMoreOpensFullMenu() {
-        h = VmHarness()
+        h = harnessWithoutRow()
         h.file("a.txt", "a")
         h.file("b.txt", "b")
         h.file("c.txt", "c")
@@ -644,7 +649,7 @@ class SelectionToolbarUiTest {
 
     @Test
     fun portraitPhoneSearchResultsKeepSearchBarAndLongPressOpensContextMenu() {
-        h = VmHarness()
+        h = harnessWithoutRow()
         h.file("alpha.txt", "a")
         h.file("beta.txt", "b")
         h.navigate(h.root.path)

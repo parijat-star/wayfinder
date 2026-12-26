@@ -18,6 +18,7 @@ data class SelectionToolbarState(
     val canShare: Boolean = false,
     val canRestore: Boolean = false,
     val canDelete: Boolean = false,
+    val canRename: Boolean = false,
 )
 
 /**
@@ -48,5 +49,6 @@ fun selectionToolbarState(
         canShare = !isTrash && actionable.any { !it.isDir && FsPath.isLocalFile(it.path) },
         canRestore = isTrash && tabPath == FsPath.TRASH_ROOT,
         canDelete = !anyZip,
+        canRename = !isTrash && !anyZip && actionable.size == 1 && selectedEntries.size == 1,
     )
 }

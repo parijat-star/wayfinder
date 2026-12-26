@@ -1219,4 +1219,15 @@
     <string name="root_error_refused">Prístup k rootu bol zamietnutý alebo nie je k dispozícii</string>
     <string name="root_error_lost">Prístup k rootu sa stratil</string>
     <string name="root_error_incomplete">„%1$s“ sa nepodarilo skopírovať celé, takže originál zostal zachovaný</string>
+    <string name="tooltip_paste">Vložiť (Ctrl+V)</string>
+    <string name="tooltip_new_folder">Nový priečinok (Ctrl+Shift+N)</string>
+    <string name="tooltip_select_all">Vybrať všetko (Ctrl+A)</string>
+    <string name="tooltip_new_text_file">Nový textový súbor (Ctrl+Shift+M)</string>
+    <string name="tooltip_duplicate">Duplikovať (Ctrl+D)</string>
+    <string name="tooltip_copy_path">Kopírovať cestu (Ctrl+Shift+C)</string>
+    <string name="settings_file_ops_title">Tlačidlá operácií so súbormi</string>
+    <string name="settings_file_ops_subtitle">Zobrazí Vystrihnúť, Kopírovať, Odstrániť, Premenovať a ďalšie akcie v riadku nad zoznamom súborov. Automaticky ich zobrazí len na úzkych dotykových obrazovkách.</string>
+    <string name="settings_file_ops_auto">Automaticky</string>
+    <string name="settings_file_ops_on">Zapnuté</string>
+    <string name="settings_file_ops_off">Vypnuté</string>
 </resources>

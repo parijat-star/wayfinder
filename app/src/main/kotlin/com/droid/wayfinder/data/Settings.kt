@@ -69,6 +69,11 @@ class Settings(context: Context) {
     var rootAccess: Boolean
         get() = p.getBoolean("rootAccess", false)
         set(v) = p.edit().putBoolean("rootAccess", v).apply()
+    /** When the file operations row (Cut, Copy, Paste, ...) shows above the file list. */
+    var fileOpsBar: FileOpsBarMode
+        get() = runCatching { FileOpsBarMode.valueOf(p.getString("fileOpsBar", null) ?: "") }.getOrDefault(FileOpsBarMode.Auto)
+        set(v) = p.edit().putString("fileOpsBar", v.name).apply()
+
     var touchHold: TouchHold
         get() = runCatching { TouchHold.valueOf(p.getString("touchHold", null) ?: "") }.getOrDefault(TouchHold.Auto)
         set(v) = p.edit().putString("touchHold", v.name).apply()

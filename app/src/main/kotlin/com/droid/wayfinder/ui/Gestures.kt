@@ -118,7 +118,7 @@ fun PointerInputChange.isPrecise(): Boolean = type == PointerType.Mouse || Point
 
 /**
  * When true, touch long-press on a file or folder only selects it instead of opening the floating
- * context menu (still reachable via the selection bar's `More` menu). Set from the "Tap and hold"
+ * context menu (still reachable via the `More` menu of the selection bar or file operations row). Set from the "Tap and hold"
  * setting; Auto means compact (`< 600.dp`) viewports without a desktop caption bar.
  */
 internal val LocalTouchLongPressSelectsOnly = staticCompositionLocalOf { false }

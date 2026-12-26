@@ -1219,4 +1219,15 @@
     <string name="root_error_refused">रूट एक्सेस अस्वीकार कर दिया गया या उपलब्ध नहीं है</string>
     <string name="root_error_lost">रूट एक्सेस खो गया</string>
     <string name="root_error_incomplete">“%1$s” पूरी तरह कॉपी नहीं हो सका, इसलिए मूल रखा गया</string>
+    <string name="tooltip_paste">पेस्ट करें (Ctrl+V)</string>
+    <string name="tooltip_new_folder">नया फ़ोल्डर (Ctrl+Shift+N)</string>
+    <string name="tooltip_select_all">सभी चुनें (Ctrl+A)</string>
+    <string name="tooltip_new_text_file">नई टेक्स्ट फ़ाइल (Ctrl+Shift+M)</string>
+    <string name="tooltip_duplicate">डुप्लिकेट करें (Ctrl+D)</string>
+    <string name="tooltip_copy_path">पाथ कॉपी करें (Ctrl+Shift+C)</string>
+    <string name="settings_file_ops_title">फ़ाइल ऑपरेशन बटन</string>
+    <string name="settings_file_ops_subtitle">फ़ाइल सूची के ऊपर एक पंक्ति में काटें, कॉपी करें, मिटाएं, नाम बदलें और अन्य कार्रवाइयां दिखाता है। अपने-आप: सिर्फ़ संकरी टच स्क्रीन पर दिखाता है।</string>
+    <string name="settings_file_ops_auto">अपने-आप</string>
+    <string name="settings_file_ops_on">चालू</string>
+    <string name="settings_file_ops_off">बंद</string>
 </resources>

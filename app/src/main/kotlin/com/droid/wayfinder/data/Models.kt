@@ -51,6 +51,9 @@ enum class ThemeMode(val label: String) { System("System"), Light("Light"), Dark
 /** What a touch tap-and-hold on a file does. Auto: select on compact (< 600.dp) screens, open the menu elsewhere. */
 enum class TouchHold(val label: String) { Auto("Auto"), Menu("Menu"), Select("Select") }
 
+/** When the file operations row shows. Auto: only on compact (< 600.dp) screens without a desktop caption bar. */
+enum class FileOpsBarMode { Auto, On, Off }
+
 enum class SidebarModule {
     GoogleDrive,
     OneDrive,

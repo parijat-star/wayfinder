@@ -183,6 +183,30 @@ class SelectionActionsTest {
     }
 
     @Test
+    fun renameNeedsExactlyOneRenamableItem() {
+        val dl = "/storage/emulated/0/Download"
+        assertTrue(selectionToolbarState(dl, listOf(entry("$dl/a.txt"))).canRename)
+        assertFalse(selectionToolbarState(dl, listOf(entry("$dl/a.txt"), entry("$dl/b.txt"))).canRename)
+        assertFalse(
+            selectionToolbarState(
+                "/storage/emulated/0/backup.zip!",
+                listOf(entry("/storage/emulated/0/backup.zip!/readme.txt")),
+            ).canRename,
+        )
+        assertFalse(
+            selectionToolbarState(
+                FsPath.TRASH_ROOT,
+                listOf(entry("/storage/emulated/0/.Wayfinder-Trash/123_0/old.txt")),
+                inTrash = true,
+            ).canRename,
+        )
+        assertFalse(
+            "A server mixed into the selection makes it not a single renamable item",
+            selectionToolbarState(dl, listOf(entry("$dl/a.txt"), entry("smb://nas.local", isDir = true, isServer = true))).canRename,
+        )
+    }
+
+    @Test
     fun serverShareAndVirtualEntriesDoNotShowFileActionToolbar() {
         val serverState = selectionToolbarState(
             tabPath = FsPath.SMB_ROOT,
