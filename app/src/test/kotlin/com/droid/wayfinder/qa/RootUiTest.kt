@@ -75,7 +75,7 @@ class RootUiTest {
         RootFileSystem.instance = RootFileSystem { throw RootException(RootError.Unavailable) }
         rule.onNodeWithText(text(R.string.settings_root_title)).performScrollTo().performClick()
         rule.onNodeWithText(text(R.string.dialog_root_confirm)).performClick()
-        rule.waitUntil(5_000) { t.s.rootError != null }
+        t.until(what = "refusal") { t.s.rootError != null }; rule.waitForIdle()
         rule.onNodeWithText(t.s.rootError!!).assertIsDisplayed().assertIsOff()
     }
 
