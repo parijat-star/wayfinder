@@ -672,6 +672,16 @@ fun AppRoot(vm: BrowserViewModel) {
                 }
             }
             val cols = if (tab.viewMode == ViewMode.Grid) st.gridColumns else 1
+            if (ctrl && !alt && !shift && k == Key.C) {
+                val qlEntry = (tab.searchResults ?: tab.entries).firstOrNull { it.path == st.quickLook }
+                if (qlEntry != null && com.droid.wayfinder.data.ImageClipboard.isClipboardImage(qlEntry)) {
+                    vm.copyEntry(qlEntry)
+                    return true
+                }
+                if (qlEntry != null && !qlEntry.isDir) {
+                    return false
+                }
+            }
             when (k) {
                 Key.Spacebar, Key.Escape, Key.Back -> vm.closeQuickLook()
                 Key.Enter, Key.NumPadEnter -> { vm.closeQuickLook(); vm.openSelection() }

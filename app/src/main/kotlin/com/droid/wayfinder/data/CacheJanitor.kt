@@ -126,6 +126,17 @@ object CacheJanitor {
                     }
                     continue
                 }
+                if (sub == "remote-open" && entry.name == "clipboard" && entry.isDirectory) {
+                    entry.listFiles()?.forEach { child ->
+                        if (nowMillis - freshestModifiedMillis(child) > ttlMillis) {
+                            if (FileInfo.deleteTree(child)) removed++
+                        }
+                    }
+                    if (entry.listFiles().isNullOrEmpty() && nowMillis - entry.lastModified() > ttlMillis) {
+                        entry.delete()
+                    }
+                    continue
+                }
                 if (sub == "zip-stage" && entry.name in activeSessions && entry.isDirectory) {
                     entry.listFiles()?.forEach { child ->
                         if (nowMillis - freshestModifiedMillis(child) > ttlMillis) {
