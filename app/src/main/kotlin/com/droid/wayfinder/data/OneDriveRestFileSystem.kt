@@ -67,7 +67,7 @@ class OneDriveRestFileSystem(
         /** Parses `onedrive://<accountId>[/<relPath>]` into `(accountId, segments)`, rejecting traversal or NUL segments. */
         fun parsePath(path: String): Pair<String, List<String>> {
             val prefix = "${RemoteUri.ONEDRIVE_SCHEME}://"
-            if (!path.startsWith(prefix)) throw IOException("Not a OneDrive path: $path")
+            if (!path.startsWith(prefix)) throw IOException("Not a OneDrive path")
             val rest = path.removePrefix(prefix).trim('/')
             val slash = rest.indexOf('/')
             val rawAccount = if (slash >= 0) rest.substring(0, slash) else rest
