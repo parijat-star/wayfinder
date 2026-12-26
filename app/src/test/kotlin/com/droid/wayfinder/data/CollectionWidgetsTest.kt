@@ -244,6 +244,11 @@ class CollectionWidgetsTest {
         assertEquals("Folder · Internal storage", CollectionWidgets.formatSubtitle(sorted[0], "Internal storage", ""))
         assertEquals("500 B · a", CollectionWidgets.formatSubtitle(sorted[2], "a", "500 B"))
         assertFalse(CollectionWidgets.isEligibleWidgetPath("/storage/emulated/0/../etc/passwd", null))
+        assertFalse(CollectionWidgets.isEligibleWidgetPath("/storage/emulated/0/Android/data/com.foo/a.txt", null))
+        assertFalse(CollectionWidgets.isEligibleWidgetPath("/storage/emulated/0/Android/obb/com.foo/main.obb", null))
+        assertFalse(CollectionWidgets.isEligibleWidgetPath("/storage/emulated/0/Android/data/com.foo/archive.zip!/x.txt", null))
+        assertFalse(AppShortcuts.isSafeLocalPathSyntax("/storage/emulated/0/Android/data/com.foo", null))
+        assertFalse(AppShortcuts.isSafeLocalPathSyntax("/storage/emulated/0/Android/obb/com.foo", null))
         assertFalse(CollectionWidgets.isEligibleWidgetPath("starred://", null))
         assertTrue(CollectionWidgets.isEligibleWidgetPath("/storage/emulated/0/Documents/a.pdf", "/storage/emulated/0/.Wayfinder-Trash"))
     }

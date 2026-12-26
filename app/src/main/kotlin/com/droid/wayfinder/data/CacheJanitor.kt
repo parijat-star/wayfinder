@@ -21,7 +21,7 @@ object CacheJanitor {
     private val ENCRYPTED_SUBDIRS = listOf("zip-open/enc", "picker/enc")
     private val SESSION_SCOPED_SUBDIRS = listOf("zip-open/enc", "zip-stage")
     private val ENCRYPTED_WIPE_SUBDIRS = listOf("zip-open/enc", "picker/enc", "zip-stage")
-    private val CLOUD_TEMP_PREFIXES = listOf("wf-gdrive", "wf-onedrive", "wf-dropbox")
+    private val CLOUD_TEMP_PREFIXES = listOf("wf-gdrive", "wf-onedrive", "wf-dropbox", "wf-dav")
     private const val CLOUD_TEMP_SUFFIX = ".part"
 
     private val lastSweepMillis = AtomicLong(0L)

@@ -192,7 +192,12 @@ object AppShortcuts {
         if (rawPath.split('/').any { it == "." || it == ".." }) return false
         val norm = FsPath.normalize(rawPath)
         if (!FsPath.isLocalFile(norm)) return false
-        if (trashRoot != null && FsPath.isWithin(trashRoot, norm)) return false
+        if (DirectoryIndex.hasRestrictedAndroidAppSegment(norm)) return false
+        if ((trashRoot != null && TrashManager.isWithinIgnoreCase(trashRoot, norm)) ||
+            TrashManager.isTrashSegmentPath(norm)
+        ) {
+            return false
+        }
         return true
     }
 
@@ -222,7 +227,11 @@ object AppShortcuts {
             val norm = FsPath.normalize(raw)
             if (FsPath.isVirtual(norm) || FsPath.isZip(norm)) continue
             if (FsPath.isLocal(norm) && !isSafeLocalPathSyntax(raw, trashRoot)) continue
-            if (trashRoot != null && FsPath.isWithin(trashRoot, norm)) continue
+            if ((trashRoot != null && TrashManager.isWithinIgnoreCase(trashRoot, norm)) ||
+                TrashManager.isTrashSegmentPath(norm)
+            ) {
+                continue
+            }
             if (!seen.add(norm)) continue
             if (!isPinEligible(norm)) continue
             eligible += norm

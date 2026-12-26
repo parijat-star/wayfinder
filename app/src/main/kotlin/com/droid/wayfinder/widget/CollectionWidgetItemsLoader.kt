@@ -26,18 +26,21 @@ import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.ColorTag
 import com.droid.wayfinder.data.CollectionWidgets
+import com.droid.wayfinder.data.DirectoryIndex
 import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FileKind
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.Marks
 import com.droid.wayfinder.data.RemoteUri
 import com.droid.wayfinder.data.Settings
+import com.droid.wayfinder.data.TrashManager
 import com.droid.wayfinder.data.WidgetCollection
 import com.droid.wayfinder.data.WidgetFileItem
+import com.droid.wayfinder.data.ZipCrypto
+import com.droid.wayfinder.data.ZipFileSystem
 import com.droid.wayfinder.ui.BrowserViewModel
 import java.io.File
 import java.util.Locale
-import java.util.zip.ZipFile
 import kotlin.math.max
 import kotlin.math.min
 
@@ -98,6 +101,7 @@ object CollectionWidgetItemsLoader {
         if (!CollectionWidgets.isEligibleWidgetPath(rawPath, trash)) return false
         val norm = FsPath.normalize(rawPath)
         if (!FsPath.isLocalFile(norm)) return false
+        if (DirectoryIndex.hasRestrictedAndroidAppSegment(norm)) return false
         if (MainActivity.isPrivateAppPath(context, norm)) return false
         val matchedRoot = allowedRoots.firstOrNull { FsPath.isWithin(it, norm) } ?: return false
         if (AppShortcutSync.hasSymlinkSegment(matchedRoot, norm)) return false
@@ -107,9 +111,15 @@ object CollectionWidgetItemsLoader {
         val canonicalTarget = runCatching { file.canonicalPath }.getOrNull() ?: return false
         val canonicalRoot = runCatching { File(matchedRoot).canonicalPath }.getOrNull() ?: return false
         if (!FsPath.isWithin(canonicalRoot, canonicalTarget)) return false
+        if (DirectoryIndex.hasRestrictedAndroidAppSegment(canonicalTarget)) return false
         if (MainActivity.isPrivateAppPath(context, canonicalTarget)) return false
+        if (TrashManager.isTrashSegmentPath(canonicalTarget) || TrashManager.isTrashSegmentPath(norm)) return false
         val canonicalTrash = runCatching { File(trash).canonicalPath }.getOrDefault(trash)
-        if (FsPath.isWithin(canonicalTrash, canonicalTarget)) return false
+        if (TrashManager.isWithinIgnoreCase(canonicalTrash, canonicalTarget) ||
+            TrashManager.isWithinIgnoreCase(trash, canonicalTarget)
+        ) {
+            return false
+        }
         return true
     }
 
@@ -250,15 +260,23 @@ object CollectionWidgetItemsLoader {
                     ),
                 )
             } else if (FsPath.isRemote(norm)) {
-                val cleanName = CollectionWidgets.sanitizeDisplayName(FsPath.name(norm)).ifEmpty { FsPath.name(norm) }
                 val rel = RemoteUri.relOf(norm)
+                val providerLabel = remoteProviderLabel(context, norm, rootLabels)
+                val rawName = FsPath.name(norm)
+                val sanitizedName = CollectionWidgets.sanitizeDisplayName(rawName).ifEmpty { rawName }
+                val isScrubbedRemoteRoot = (rel.isEmpty() && (
+                    FsPath.isGdrive(norm) ||
+                        FsPath.isOneDrive(norm) ||
+                        FsPath.isDropbox(norm) ||
+                        RemoteUri.protocolOf(norm) != null
+                    )) || (FsPath.isGdrive(norm) && rel.equals("root", ignoreCase = true))
+                val cleanName = if (isScrubbedRemoteRoot) providerLabel else sanitizedName
                 val isDir = when {
                     rel.isEmpty() -> true
                     norm in dirHints -> dirHints.getValue(norm)
                     else -> CollectionWidgets.inferNonLocalIsDir(cleanName)
                 }
                 val kind = if (isDir) FileKind.Folder else FileKind.fromName(cleanName)
-                val providerLabel = remoteProviderLabel(context, norm, rootLabels)
                 val cachedThumb = if (!isDir && CollectionWidgets.isDecodableThumbnailName(cleanName, isDir = false)) {
                     findCachedRemoteThumbFile(context, norm)
                 } else {
@@ -294,21 +312,31 @@ object CollectionWidgetItemsLoader {
     /** Reads `(isDir, size, modifiedMs)` from a local `.zip` central directory without extracting entries. */
     private fun inspectZipInnerEntry(archivePath: String, innerPath: String): Triple<Boolean, Long, Long>? =
         runCatching {
-            ZipFile(archivePath).use { zf ->
+            val file = File(archivePath)
+            if (!FileInfo.isRegularFileNoFollow(archivePath)) return@runCatching null
+            ZipCrypto.openZipFile(file).use { zf ->
                 val clean = innerPath.trim('/')
                 val direct = zf.getEntry(clean)
-                if (direct != null) {
+                if (direct != null && ZipCrypto.isSafeZipEntry(direct)) {
                     return@use Triple(direct.isDirectory, direct.size.coerceAtLeast(0L), direct.time.coerceAtLeast(0L))
                 }
                 val slashEntry = zf.getEntry("$clean/")
-                if (slashEntry != null) {
+                if (slashEntry != null && ZipCrypto.isSafeZipEntry(slashEntry)) {
                     return@use Triple(true, 0L, slashEntry.time.coerceAtLeast(0L))
                 }
                 val prefix = "$clean/"
-                val entries = zf.entries()
+                val entries = zf.entries
+                var scanned = 0
                 while (entries.hasMoreElements()) {
-                    if (entries.nextElement().name.startsWith(prefix)) {
-                        return@use Triple(true, 0L, 0L)
+                    if (++scanned > ZipFileSystem.MAX_ENTRIES) return@use null
+                    val ze = entries.nextElement()
+                    if (!ZipCrypto.isSafeZipEntry(ze)) continue
+                    val decoded = ZipCrypto.decodeEntryName(ze)
+                    if (decoded == clean) {
+                        return@use Triple(ze.isDirectory, ze.size.coerceAtLeast(0L), ze.time.coerceAtLeast(0L))
+                    }
+                    if (decoded == prefix || decoded.startsWith(prefix)) {
+                        return@use Triple(true, 0L, ze.time.coerceAtLeast(0L))
                     }
                 }
                 null

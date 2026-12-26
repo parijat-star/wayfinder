@@ -13,6 +13,7 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.droid.wayfinder.data.AppShortcutSpec
 import com.droid.wayfinder.data.AppShortcuts
+import com.droid.wayfinder.data.DirectoryIndex
 import com.droid.wayfinder.data.DropboxAccountStore
 import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FsPath
@@ -23,6 +24,7 @@ import com.droid.wayfinder.data.ServerStore
 import com.droid.wayfinder.data.Settings
 import com.droid.wayfinder.data.ShortcutIconKind
 import com.droid.wayfinder.data.StandardFolderLabels
+import com.droid.wayfinder.data.TrashManager
 import java.io.File
 import java.util.Collections
 
@@ -266,6 +268,7 @@ object AppShortcutSync {
     ): Boolean {
         if (!AppShortcuts.isSafeLocalPathSyntax(path, trashRoot)) return false
         val norm = FsPath.normalize(path)
+        if (DirectoryIndex.hasRestrictedAndroidAppSegment(norm)) return false
         if (MainActivity.isPrivateAppPath(context, norm)) return false
         val matchedRoot = allowedRoots.firstOrNull { FsPath.isWithin(it, norm) } ?: return false
         if (hasSymlinkSegment(matchedRoot, norm)) return false
@@ -274,10 +277,16 @@ object AppShortcutSync {
         val canonicalTarget = runCatching { file.canonicalPath }.getOrNull() ?: return false
         val canonicalRoot = runCatching { File(matchedRoot).canonicalPath }.getOrNull() ?: return false
         if (!FsPath.isWithin(canonicalRoot, canonicalTarget)) return false
+        if (DirectoryIndex.hasRestrictedAndroidAppSegment(canonicalTarget)) return false
         if (MainActivity.isPrivateAppPath(context, canonicalTarget)) return false
+        if (TrashManager.isTrashSegmentPath(canonicalTarget) || TrashManager.isTrashSegmentPath(norm)) return false
         if (trashRoot != null) {
             val canonicalTrash = runCatching { File(trashRoot).canonicalPath }.getOrDefault(trashRoot)
-            if (FsPath.isWithin(canonicalTrash, canonicalTarget)) return false
+            if (TrashManager.isWithinIgnoreCase(canonicalTrash, canonicalTarget) ||
+                TrashManager.isWithinIgnoreCase(trashRoot, canonicalTarget)
+            ) {
+                return false
+            }
         }
         return true
     }
@@ -304,7 +313,18 @@ object AppShortcutSync {
                 val email = norm.removePrefix("${RemoteUri.GDRIVE_SCHEME}://").substringBefore('/')
                 email.isNotBlank() && email.contains('@')
             }
-            FsPath.isDoc(norm) -> norm.removePrefix("${RemoteUri.DOC_SCHEME}://").contains('/')
+            FsPath.isDoc(norm) -> {
+                val rest = norm.removePrefix("${RemoteUri.DOC_SCHEME}://")
+                val slash = rest.indexOf('/')
+                if (slash <= 0 || slash >= rest.lastIndex) {
+                    false
+                } else {
+                    val auth = rest.substring(0, slash)
+                    val docId = rest.substring(slash + 1)
+                    auth.isNotBlank() && docId.isNotBlank() &&
+                        docId.split('/').none { it == "." || it == ".." }
+                }
+            }
             RemoteUri.protocolOf(norm) != null -> {
                 val credKey = RemoteUri.credKeyOf(norm)
                 credKey != null && ServerStore(context).saved().any { it.key == credKey && it.mounted }

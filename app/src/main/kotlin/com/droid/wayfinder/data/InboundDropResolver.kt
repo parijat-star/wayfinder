@@ -57,6 +57,23 @@ object InboundDropResolver {
     internal const val DOCS_UI_OP_COPY = 1
     internal const val DOCS_UI_OP_MOVE = 4
 
+    internal var uriGrantCheckOverride: ((Context, Uri, Int) -> Boolean)? = null
+
+    /** True when [uri] points at Wayfinder's own FileProvider (stripping any multi-user `<userId>@` prefix). */
+    internal fun isOwnFileProvider(ctx: Context, uri: Uri): Boolean {
+        val rawAuth = uri.authority?.takeIf { it.isNotBlank() } ?: return false
+        return rawAuth.substringAfterLast('@').equals("${ctx.packageName}.fileprovider", ignoreCase = true)
+    }
+
+    internal fun hasUriPermission(ctx: Context, uri: Uri, modeFlags: Int): Boolean {
+        uriGrantCheckOverride?.let { return it(ctx, uri, modeFlags) }
+        if (android.os.Build.FINGERPRINT == "robolectric") return true
+        return runCatching {
+            ctx.checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(), modeFlags) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+    }
+
     /**
      * Returns true when [path] can accept an inbound cross-app drop from an external application:
      * writable local/remote/SAF directories and the Phone Quick Share root (`phone://`), while
@@ -69,7 +86,19 @@ object InboundDropResolver {
         if (norm == FsPath.PHONE_ROOT) return true
         if (norm.endsWith("://")) return false
         if (FsPath.isVirtual(norm) || FsPath.isZip(norm) || FsPath.isReadOnly(norm)) return false
-        if (LocalUriResolver.isTrashPath(norm)) return false
+        if (TrashManager.isTrashSegmentPath(norm)) return false
+        if (FsPath.isLocal(norm)) {
+            val segs = norm.split('/').filter { it.isNotEmpty() }
+            if (segs.any { it == "." || it == ".." }) return false
+            if (DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { TrashManager.isWithinIgnoreCase(it, norm) }) return false
+            if (DirectoryIndex.hasRestrictedAndroidAppSegment(norm)) return false
+            if (TrashManager.isWithinIgnoreCase("/data", norm)) return false
+            for (i in 0 until segs.lastIndex) {
+                if (segs[i].equals("cache", ignoreCase = true) && segs[i + 1].equals("view-archive", ignoreCase = true)) {
+                    return false
+                }
+            }
+        }
         if (FsPath.isSmb(norm) && FsPath.parseSmb(norm).share.isNullOrBlank()) return false
         return true
     }
@@ -99,7 +128,6 @@ object InboundDropResolver {
     ): InboundDropPlan {
         if (uris.isEmpty()) return InboundDropPlan.ContentImport(emptyList())
 
-        val ownFileProvider = "${ctx.packageName}.fileprovider"
         val items = ArrayList<InboundContentItem>(uris.size)
         var allResolvedLocal = true
         var allMovableSources = true
@@ -108,7 +136,7 @@ object InboundDropResolver {
             val uri = uris[i]
             val importable = uri.scheme.equals("content", ignoreCase = true) &&
                 !uri.authority.isNullOrBlank() &&
-                uri.authority != ownFileProvider
+                !isOwnFileProvider(ctx, uri)
 
             if (!importable) {
                 allResolvedLocal = false
@@ -122,6 +150,12 @@ object InboundDropResolver {
                     isDirectory = false,
                     localPath = null,
                 )
+                continue
+            }
+
+            if (!hasUriPermission(ctx, uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)) {
+                allResolvedLocal = false
+                allMovableSources = false
                 continue
             }
 
@@ -288,19 +322,21 @@ object InboundDropResolver {
         uri: Uri,
         primaryStorageRoot: String,
     ): LocalResolution? {
+        if (!hasUriPermission(ctx, uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)) return null
+        val hasWriteGrant = hasUriPermission(ctx, uri, android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         if (isMediaAuthority(uri)) {
             val path = resolveMediaStoreLocalPath(ctx, uri, primaryStorageRoot) ?: return null
             return LocalResolution(
                 path = path,
-                movableSource = isMediaStoreFilesUri(uri),
+                movableSource = isMediaStoreFilesUri(uri) && hasWriteGrant,
             )
         }
-        if (uri.authority == SystemDocumentsBridge.EXTERNAL_STORAGE_AUTHORITY) {
+        if (uri.authority?.substringAfterLast('@') == SystemDocumentsBridge.EXTERNAL_STORAGE_AUTHORITY) {
             val mapped = SystemDocumentsBridge.toWayfinderPath(uri, primaryStorageRoot) ?: return null
             val valid = validateLocalSharedPath(ctx, mapped, primaryStorageRoot) ?: return null
             return LocalResolution(
                 path = valid,
-                movableSource = true,
+                movableSource = hasWriteGrant,
             )
         }
         return null
@@ -317,7 +353,7 @@ object InboundDropResolver {
         if (ctrlPressed) return false
         val opType = runCatching { clipDescription?.extras?.getInt(CLIPPER_OP_TYPE_EXTRA, -1) ?: -1 }.getOrDefault(-1)
         if (opType == DOCS_UI_OP_COPY) return false
-        if (!allMovableSources && opType != DOCS_UI_OP_MOVE) return false
+        if (!allMovableSources) return false
         if (localPaths.any { FsPath.isZip(it) }) return false
 
         if (destDir == FsPath.TRASH_ROOT) return true

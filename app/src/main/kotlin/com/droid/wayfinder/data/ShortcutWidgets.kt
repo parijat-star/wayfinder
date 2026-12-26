@@ -13,12 +13,11 @@ data class ShortcutWidgetConfig(
     val label: String,
     val isDir: Boolean,
 ) {
-    /** Display label falling back to the sanitized file/folder basename if blank. */
+    /** Display label falling back to a neutral provider or sanitized file/folder basename if blank. */
     fun resolvedLabel(): String {
         val clean = CollectionWidgets.sanitizeDisplayName(label).trim()
         if (clean.isNotEmpty()) return clean
-        val base = CollectionWidgets.sanitizeDisplayName(FsPath.name(FsPath.normalize(path))).trim()
-        return base.ifEmpty { path }
+        return ShortcutWidgets.defaultLabelForPath(FsPath.normalize(path))
     }
 
     /** Escaped pipe-delimited serialization preserving arbitrary filenames (including `|`, `\`, and newlines). */
@@ -78,7 +77,7 @@ data class ShortcutWidgetConfig(
             if (!CollectionWidgets.isEligibleWidgetPath(path)) return null
             val normPath = FsPath.normalize(path)
             val label = sanitizeLabel(unescapeField(parts[2])).ifEmpty {
-                sanitizeLabel(FsPath.name(normPath))
+                sanitizeLabel(ShortcutWidgets.defaultLabelForPath(normPath))
             }
             return ShortcutWidgetConfig(path = normPath, label = label, isDir = isDir)
         }
@@ -108,6 +107,34 @@ object ShortcutWidgets {
 
     private const val MAC_HEX_LEN = 64
     private const val MAX_PATH_LEN = 4096
+
+    /** True when [normPath] names a cloud storage account root or network server root whose authority may carry PII/hostnames. */
+    internal fun isScrubbedRemoteRoot(normPath: String): Boolean {
+        val rel = RemoteUri.relOf(normPath)
+        return (FsPath.isGdrive(normPath) && (rel.isEmpty() || rel.equals("root", ignoreCase = true))) ||
+            (FsPath.isOneDrive(normPath) && rel.isEmpty()) ||
+            (FsPath.isDropbox(normPath) && rel.isEmpty()) ||
+            (RemoteUri.protocolOf(normPath) != null && rel.isEmpty())
+    }
+
+    /**
+     * Default display label for [path], returning a neutral provider name for cloud account roots
+     * (`gdrive://<email>[/root]`, `onedrive://<email>`, `dropbox://<id>`) and network server roots
+     * (`smb://`, `dav://`, `davs://`, `ftp://`, `ftps://`) so raw account identifiers or internal
+     * server hostnames/IPs never leak into home-screen widget labels or `contentDescription`.
+     */
+    fun defaultLabelForPath(path: String): String {
+        val norm = FsPath.normalize(path)
+        val rel = RemoteUri.relOf(norm)
+        when {
+            FsPath.isGdrive(norm) && (rel.isEmpty() || rel.equals("root", ignoreCase = true)) -> return "Google Drive"
+            FsPath.isOneDrive(norm) && rel.isEmpty() -> return "OneDrive"
+            FsPath.isDropbox(norm) && rel.isEmpty() -> return "Dropbox"
+            RemoteUri.protocolOf(norm) != null && rel.isEmpty() -> return "Network share"
+        }
+        val base = CollectionWidgets.sanitizeDisplayName(FsPath.name(norm)).trim()
+        return base.ifEmpty { norm }
+    }
 
     /** Domain-separated HMAC-SHA256 authenticating a 1×1 file/folder shortcut widget launch intent. */
     fun computeWidgetMac(secretKey: String, appWidgetId: Int, targetPath: String): String =

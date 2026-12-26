@@ -104,6 +104,57 @@ class FileSystemSecurityTest {
     }
 
     @Test
+    fun fileOperationsNeverDereferencesSymlinksAtAnyDepth() = runBlocking {
+        val symFile = link(File(work, "top_sym_file.txt"), File(victim, "precious.txt"))
+        val symDir = link(File(work, "top_sym_dir"), victim)
+        val out = File(sandbox, "symlink_out").apply { mkdirs() }
+        val existing = File(out, "top_sym_file.txt").apply { writeText("keep-existing") }
+
+        // Top-level symlink files and directories are rejected by transfer (copy, move, replace) and duplicate.
+        for (srcPath in listOf(symFile.path, symDir.path)) {
+            for (move in listOf(false, true)) {
+                for (conflict in listOf(com.droid.wayfinder.data.Conflict.KeepBoth, com.droid.wayfinder.data.Conflict.Replace)) {
+                    try {
+                        ops.transfer(listOf(srcPath), out.path, move = move, conflict = conflict) {}
+                        fail("transfer(move=$move, conflict=$conflict) should have rejected top-level symlink $srcPath")
+                    } catch (_: IOException) {}
+                }
+            }
+            try {
+                ops.duplicate(listOf(srcPath)) {}
+                fail("duplicate() should have rejected top-level symlink $srcPath")
+            } catch (_: IOException) {}
+        }
+        assertEquals("keep-existing", existing.readText())
+        assertTrue(FileInfo.isSymlink(symFile.path))
+        assertTrue(FileInfo.isSymlink(symDir.path))
+        assertVictimIntact()
+
+        // Nested symlink files and directories are skipped during copyTree, duplicate, and skipAllLinks measure.
+        val nestedSrc = File(work, "nested_src").apply {
+            mkdirs()
+            File(this, "regular.txt").writeText("ok")
+        }
+        link(File(nestedSrc, "nested_sym_file.txt"), File(victim, "precious.txt"))
+        link(File(nestedSrc, "nested_sym_dir"), victim)
+
+        val (measuredBytes, measuredItems) = ops.measure(listOf(nestedSrc.path), skipAllLinks = true)
+        assertEquals(2L, measuredBytes)
+        assertEquals(1, measuredItems)
+
+        ops.transfer(listOf(nestedSrc.path), out.path, move = false, conflict = com.droid.wayfinder.data.Conflict.KeepBoth) {}
+        assertEquals("ok", File(out, "nested_src/regular.txt").readText())
+        assertFalse("Nested symlink file must not be dereferenced/copied", File(out, "nested_src/nested_sym_file.txt").exists())
+        assertFalse("Nested symlink dir must not be dereferenced/copied", File(out, "nested_src/nested_sym_dir").exists())
+
+        val dupPath = ops.duplicate(listOf(nestedSrc.path)) {}.single()
+        assertEquals("ok", File(dupPath, "regular.txt").readText())
+        assertFalse("duplicate must skip nested symlink file", File(dupPath, "nested_sym_file.txt").exists())
+        assertFalse("duplicate must skip nested symlink dir", File(dupPath, "nested_sym_dir").exists())
+        assertVictimIntact()
+    }
+
+    @Test
     fun compressSkipsItsOwnOutputAndNestedLinks() = runBlocking {
         val dir = File(work, "dir").apply { mkdirs(); File(this, "a.txt").writeText("a") }
         link(File(dir, "victim"), victim)
@@ -232,6 +283,96 @@ class FileSystemSecurityTest {
             fail("restored through a symlink parent")
         } catch (_: IOException) {}
         assertVictimIntact()
+    }
+
+    @Test
+    fun trashRefusesOriginNameCollisionAndCapsAncestorDepth() {
+        val t = trash()
+        for (name in listOf(".origin", ".ORIGIN")) {
+            val f = File(work, name).apply { writeText("metadata") }
+            try {
+                t.moveToTrash(listOf(f.path))
+                fail("Expected .origin collision to throw IOException for $name")
+            } catch (e: IOException) {
+                assertTrue(e.message!!.contains(".origin"))
+            }
+            assertTrue("$name must remain untouched when moveToTrash refuses", f.exists())
+            f.delete()
+        }
+        assertTrue("No trash slot should be created on rejected .origin", t.list().isEmpty())
+
+        val hasSym = TrashManager::class.java.getDeclaredMethod("hasSymlinkAncestor", File::class.java).apply {
+            isAccessible = true
+        }
+        val deepTail = (1..(FsPath.MAX_DEPTH + 10)).joinToString("/") { "d$it" }
+        assertTrue(
+            "TrashManager.hasSymlinkAncestor must fail closed above FsPath.MAX_DEPTH",
+            hasSym.invoke(t, File(work, deepTail)) as Boolean,
+        )
+    }
+
+    @Test
+    fun trashRejectsCaseAliasSymlinkRootAndInvalidMoveToTrashPaths() {
+        val trashDir = File(sandbox, ".Wayfinder-Trash").apply { mkdirs() }
+        val t = TrashManager(trashDir, allowedRoots = listOf(sandbox.path))
+
+        // Case-alias symlink pointing to outside victim directory: `.wayfinder-trash -> victim`.
+        val victimSlot = File(victim, "100_0").apply { mkdirs() }
+        File(victimSlot, ".origin").writeText(File(work, "hijacked.txt").path)
+        val victimTop = File(victimSlot, "top.txt").apply { writeText("do not touch top") }
+        val victimNestedDir = File(victimSlot, "nested").apply { mkdirs() }
+        val victimNested = File(victimNestedDir, "deep.txt").apply { writeText("do not touch deep") }
+        val caseAliasTrash = link(File(sandbox, ".wayfinder-trash"), victim)
+
+        val aliasTopPath = File(File(caseAliasTrash, "100_0"), "top.txt").path
+        val aliasNestedPath = File(File(File(caseAliasTrash, "100_0"), "nested"), "deep.txt").path
+
+        assertNull("originalOf must reject case-alias symlink Trash root", t.originalOf(aliasTopPath))
+        try {
+            t.restore(aliasTopPath)
+            fail("restore must reject case-alias symlink Trash root")
+        } catch (_: IOException) {}
+        try {
+            t.deletePermanently(aliasTopPath)
+            fail("deletePermanently must reject top-level item via case-alias symlink Trash root")
+        } catch (_: IOException) {}
+        try {
+            t.deletePermanently(aliasNestedPath)
+            fail("deletePermanently must reject nested item via case-alias symlink Trash root")
+        } catch (_: IOException) {}
+        assertTrue("Victim top file must stay intact", victimTop.exists())
+        assertTrue("Victim nested file must stay intact", victimNested.exists())
+        assertFalse("Hijacked restore destination must not be created", File(work, "hijacked.txt").exists())
+
+        // Legitimate nested deletion inside the real Trash root still works.
+        val realFolder = File(work, "folder_to_trash").apply {
+            mkdirs()
+            File(this, "keep.txt").writeText("keep")
+            File(this, "drop.txt").writeText("drop")
+        }
+        val trashedFolder = t.moveToTrash(listOf(realFolder.path)).single()
+        val trashedDrop = File(trashedFolder.trashed, "drop.txt")
+        val trashedKeep = File(trashedFolder.trashed, "keep.txt")
+        t.deletePermanently(trashedDrop.path)
+        assertFalse(trashedDrop.exists())
+        assertTrue(trashedKeep.exists())
+
+        // moveToTrash rejects NUL, dot/dot-dot segments, root path, and ancestors of Trash.
+        val okFile = File(work, "ok.txt").apply { writeText("ok") }
+        for (bad in listOf(
+            "${work.path}/ok\u0000.txt",
+            "${work.path}/sub/../ok.txt",
+            "${work.path}/./ok.txt",
+            "/",
+            sandbox.path,
+            trashDir.path,
+        )) {
+            try {
+                t.moveToTrash(listOf(bad))
+                fail("moveToTrash should have rejected '$bad'")
+            } catch (_: IOException) {}
+        }
+        assertTrue(okFile.exists())
     }
 
     @Test
