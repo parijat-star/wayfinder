@@ -169,4 +169,44 @@ class DropboxSecurityTest {
         assertTrue(File(root, "PRIVACY.md").readText().contains("Dropbox"))
         assertTrue(File(root, "docs/privacy.html").readText().contains("Dropbox"))
     }
+
+    @Test
+    fun accountKeyDerivationIsolatesHostileOversizedAndBlankAccountIds() {
+        val samples = listOf(
+            "dbid:../etc/passwd",
+            "dbid:a/b\u0000c",
+            "dbid:" + "A".repeat(250),
+            "dbid:" + "a".repeat(250),
+            "dbid:X" + "A".repeat(249),
+        )
+        val keys = samples.map { DropboxAccountStore.accountKeyForDropboxId(it) }
+        assertEquals(samples.size, keys.toSet().size)
+        for (key in keys) {
+            assertEquals(69, key.length)
+            assertTrue(key.startsWith("dbid-"))
+            assertTrue(DropboxAccountStore.isValidAccountKey(key))
+            assertFalse(key.contains(".."))
+            assertFalse(key.contains('/'))
+            assertFalse(key.contains('\u0000'))
+            assertEquals(key, key.lowercase(java.util.Locale.ROOT))
+            val (parsedAcc, segs) = DropboxRestFileSystem.parsePath("dropbox://$key/Docs")
+            assertEquals(key, parsedAcc)
+            assertEquals(listOf("Docs"), segs)
+        }
+        for (blank in listOf("", "   ", "\t\n")) {
+            try {
+                DropboxAccountStore.accountKeyForDropboxId(blank)
+                fail("Expected IllegalArgumentException for blank account_id")
+            } catch (_: IllegalArgumentException) {}
+        }
+        val store = DropboxAccountStore(ctx, cipher = TestCipher)
+        try {
+            store.save(
+                DropboxAccount(accountId = "", email = "fallback@example.com"),
+                DropboxTokens("AT", "RT", 999L),
+            )
+            fail("Expected IllegalArgumentException when saving blank accountId")
+        } catch (_: IllegalArgumentException) {}
+        assertTrue(store.accounts().isEmpty())
+    }
 }

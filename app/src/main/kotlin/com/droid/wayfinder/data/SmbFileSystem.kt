@@ -30,8 +30,11 @@ import java.util.EnumSet
 import java.util.concurrent.TimeUnit
 
 /** Thrown when a server needs (other) credentials; [host] is the credential key (see [ServerAddress.credKey]). */
-open class RemoteAuthException(val host: String, cause: Throwable? = null) :
-    IOException("Sign in required for $host", cause)
+open class RemoteAuthException(
+    val host: String,
+    cause: Throwable? = null,
+    message: String = "Sign in required for $host",
+) : IOException(message, cause)
 
 class SmbAuthException(host: String, cause: Throwable? = null) : RemoteAuthException(host, cause)
 

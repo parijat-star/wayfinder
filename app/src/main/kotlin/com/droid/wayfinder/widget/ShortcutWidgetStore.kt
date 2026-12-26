@@ -56,7 +56,7 @@ class ShortcutWidgetStore(context: Context) {
      * Remaps stored shortcut widget paths when files or folders are renamed or moved inside Wayfinder.
      * Preserves custom labels, while automatically updating labels that matched the previous filename.
      */
-    fun remapPaths(pairs: List<Pair<String, String>>): Boolean {
+    fun remapPaths(pairs: List<Pair<String, String>>, preserveLabels: Boolean = false): Boolean {
         if (pairs.isEmpty()) return false
         val allEntries = prefs.all
         if (allEntries.isEmpty()) return false
@@ -72,11 +72,15 @@ class ShortcutWidgetStore(context: Context) {
                     when {
                         from == to -> cfg
                         curPath == from -> {
-                            val defaultOldName = ShortcutWidgetConfig.sanitizeLabel(FsPath.name(from))
-                            val newLabel = if (cfg.label == defaultOldName) {
-                                ShortcutWidgetConfig.sanitizeLabel(FsPath.name(to)).ifEmpty { cfg.label }
-                            } else {
+                            val newLabel = if (preserveLabels) {
                                 cfg.label
+                            } else {
+                                val defaultOldName = ShortcutWidgetConfig.sanitizeLabel(FsPath.name(from))
+                                if (cfg.label == defaultOldName) {
+                                    ShortcutWidgetConfig.sanitizeLabel(FsPath.name(to)).ifEmpty { cfg.label }
+                                } else {
+                                    cfg.label
+                                }
                             }
                             cfg.copy(path = to, label = newLabel)
                         }
