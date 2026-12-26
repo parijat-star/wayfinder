@@ -20,6 +20,7 @@ import java.util.zip.Deflater
 import java.util.zip.Inflater
 import javax.crypto.Cipher
 import javax.crypto.Mac
+import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
 import org.apache.commons.compress.archivers.zip.ZipFile
@@ -102,18 +103,18 @@ sealed interface ZipEntryEncryption {
 }
 
 /**
- * WinZip AES-CTR keystream generator using standard `AES/ECB/NoPadding`.
+ * WinZip AES-CTR keystream generator using single-block `AES/CTR/NoPadding`.
  *
  * Per the WinZip AES specification, the 16-byte counter is **little-endian** and starts at `1`
- * (`[1, 0, ..., 0]`), unlike standard NIST big-endian CTR mode. Counter blocks are generated in
- * 4 KiB batches for high throughput without extra library dependencies.
+ * (`[1, 0, ..., 0]`), unlike standard NIST big-endian CTR mode. Each 16-byte block is therefore
+ * encrypted under its little-endian counter via `AES/CTR/NoPadding` (zero plaintext -> `AES_K(ctr)`)
+ * to avoid `AES/ECB/NoPadding` without changing the WinZip AE-1/AE-2 wire format.
  */
 internal class WinZipAesCtrCipher(key: ByteArray) {
-    private val cipher: Cipher = Cipher.getInstance("AES/ECB/NoPadding").apply {
-        init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"))
-    }
+    private val keySpec = SecretKeySpec(key, "AES")
+    private val cipher: Cipher = Cipher.getInstance("AES/CTR/NoPadding")
     private val counter = ByteArray(BLOCK_SIZE).apply { this[0] = 1 }
-    private val counterBatch = ByteArray(BATCH_BYTES)
+    private val zeroBlock = ByteArray(BLOCK_SIZE)
     private val keystream = ByteArray(BATCH_BYTES)
     private var ksPos = BATCH_BYTES
 
@@ -137,11 +138,11 @@ internal class WinZipAesCtrCipher(key: ByteArray) {
     private fun refill() {
         var pos = 0
         while (pos < BATCH_BYTES) {
-            System.arraycopy(counter, 0, counterBatch, pos, BLOCK_SIZE)
+            cipher.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(counter))
+            cipher.doFinal(zeroBlock, 0, BLOCK_SIZE, keystream, pos)
             incrementCounterLe()
             pos += BLOCK_SIZE
         }
-        cipher.update(counterBatch, 0, BATCH_BYTES, keystream, 0)
         ksPos = 0
     }
 
@@ -155,7 +156,6 @@ internal class WinZipAesCtrCipher(key: ByteArray) {
 
     fun clear() {
         counter.fill(0)
-        counterBatch.fill(0)
         keystream.fill(0)
         ksPos = BATCH_BYTES
     }

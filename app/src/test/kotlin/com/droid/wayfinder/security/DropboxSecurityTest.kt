@@ -17,8 +17,11 @@ import com.droid.wayfinder.data.DropboxRestFileSystem
 import com.droid.wayfinder.data.DropboxTokens
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.TokenCipher
-import com.sun.net.httpserver.HttpServer
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,14 +35,14 @@ import org.robolectric.Robolectric
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.IOException
-import java.net.InetSocketAddress
+import java.net.InetAddress
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35])
 class DropboxSecurityTest {
 
     private lateinit var ctx: Context
-    private var server: HttpServer? = null
+    private var server: MockWebServer? = null
 
     private object TestCipher : TokenCipher {
         override fun encrypt(plain: String): String = "ENC:$plain"
@@ -54,39 +57,46 @@ class DropboxSecurityTest {
 
     @After
     fun tearDown() {
-        server?.stop(0)
+        runCatching { server?.shutdown() }
         server = null
     }
 
     @Test
     fun hostileEntriesDeletedTagsTraversalSegmentsAndDownloadRedirectsAreBlocked() {
-        val srv = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val srv = MockWebServer()
         server = srv
-        srv.createContext("/2/files/list_folder") { ex ->
-            val json = """
-                {
-                  "entries": [
-                    {".tag": "file", "name": "..", "size": 10},
-                    {".tag": "file", "name": ".", "size": 10},
-                    {".tag": "file", "name": "evil/../../etc/passwd", "size": 10},
-                    {".tag": "file", "name": "bad\u0000name.txt", "size": 10},
-                    {".tag": "deleted", "name": "removed.txt"},
-                    {".tag": "file", "name": "Clean Spec (2026).pdf", "size": 8192}
-                  ],
-                  "has_more": false
+        srv.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                when (request.requestUrl?.encodedPath) {
+                    "/2/files/list_folder" -> {
+                        val json = """
+                            {
+                              "entries": [
+                                {".tag": "file", "name": "..", "size": 10},
+                                {".tag": "file", "name": ".", "size": 10},
+                                {".tag": "file", "name": "evil/../../etc/passwd", "size": 10},
+                                {".tag": "file", "name": "bad\u0000name.txt", "size": 10},
+                                {".tag": "deleted", "name": "removed.txt"},
+                                {".tag": "file", "name": "Clean Spec (2026).pdf", "size": 8192}
+                              ],
+                              "has_more": false
+                            }
+                        """.trimIndent()
+                        MockResponse()
+                            .setResponseCode(200)
+                            .setHeader("Content-Type", "application/json")
+                            .setBody(json)
+                    }
+                    "/2/files/download" -> {
+                        MockResponse()
+                            .setResponseCode(302)
+                            .setHeader("Location", "http://evil.attacker.example/steal-token")
+                    }
+                    else -> MockResponse().setResponseCode(404)
                 }
-            """.trimIndent().toByteArray()
-            ex.responseHeaders.add("Content-Type", "application/json")
-            ex.sendResponseHeaders(200, json.size.toLong())
-            ex.responseBody.use { it.write(json) }
         }
-        srv.createContext("/2/files/download") { ex ->
-            ex.responseHeaders.add("Location", "http://evil.attacker.example/steal-token")
-            ex.sendResponseHeaders(302, -1)
-            ex.close()
-        }
-        srv.start()
-        val base = "http://127.0.0.1:${srv.address.port}"
+        srv.start(InetAddress.getByName("127.0.0.1"), 0)
+        val base = "http://127.0.0.1:${srv.port}"
 
         val store = DropboxAccountStore(ctx, cipher = TestCipher)
         store.save(

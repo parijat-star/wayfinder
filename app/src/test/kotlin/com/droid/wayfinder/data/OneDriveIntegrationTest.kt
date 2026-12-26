@@ -6,10 +6,13 @@ package com.droid.wayfinder.data
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -27,7 +30,7 @@ import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.net.InetSocketAddress
+import java.net.InetAddress
 import java.net.URLDecoder
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -50,7 +53,7 @@ class OneDriveIntegrationTest {
     }
 
     private lateinit var ctx: Context
-    private lateinit var server: HttpServer
+    private lateinit var server: MockWebServer
     private lateinit var baseUrl: String
     private lateinit var store: OneDriveAccountStore
     private lateinit var auth: OneDriveAuthManager
@@ -79,67 +82,64 @@ class OneDriveIntegrationTest {
         nodes["Notes.txt"] = FakeNode("ID_NOTES", "", "Notes.txt", isDir = false, bytes = "Hello OneDrive!".toByteArray())
         nodes["Photo.jpg"] = FakeNode("ID_PHOTO", "", "Photo.jpg", isDir = false, bytes = ByteArray(1024) { (it % 251).toByte() })
 
-        server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        baseUrl = "http://127.0.0.1:${server.address.port}"
-
-        server.createContext("/common/oauth2/v2.0/token") { ex ->
-            sendJson(ex, 200, """{"access_token":"AT_FRESH","refresh_token":"RT_1","expires_in":3600}""")
-        }
-        server.createContext("/cdn/download/") { ex ->
-            cdnAuthHeadersSeen += ex.requestHeaders.getFirst("Authorization")
-            val rel = URLDecoder.decode(ex.requestURI.rawPath.removePrefix("/cdn/download/"), "UTF-8")
-            val node = nodes[rel]
-            if (node == null) {
-                sendJson(ex, 404, """{"error":{"message":"not found"}}""")
-            } else {
-                ex.sendResponseHeaders(200, node.bytes.size.toLong())
-                ex.responseBody.use { it.write(node.bytes) }
+        server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl?.encodedPath.orEmpty()
+                return when {
+                    path == "/common/oauth2/v2.0/token" ->
+                        jsonResponse(200, """{"access_token":"AT_FRESH","refresh_token":"RT_1","expires_in":3600}""")
+                    path.startsWith("/cdn/download/") -> {
+                        cdnAuthHeadersSeen += request.getHeader("Authorization")
+                        val rel = URLDecoder.decode(path.removePrefix("/cdn/download/"), "UTF-8")
+                        val node = nodes[rel]
+                        if (node == null) {
+                            jsonResponse(404, """{"error":{"message":"not found"}}""")
+                        } else {
+                            MockResponse().setResponseCode(200).setBody(Buffer().write(node.bytes))
+                        }
+                    }
+                    path.startsWith("/cdn/thumb/") -> {
+                        cdnAuthHeadersSeen += request.getHeader("Authorization")
+                        val thumbBytes = "JPEG_THUMB_PREVIEW_BYTES".toByteArray()
+                        MockResponse().setResponseCode(200).setBody(Buffer().write(thumbBytes))
+                    }
+                    path.startsWith("/upload-session/") -> {
+                        uploadSessionAuthHeadersSeen += request.getHeader("Authorization")
+                        val sessionKey = URLDecoder.decode(path.removePrefix("/upload-session/"), "UTF-8")
+                        if (request.method == "DELETE") {
+                            uploadBuffers.remove(sessionKey)
+                            return MockResponse().setResponseCode(204)
+                        }
+                        val rangeHeader = request.getHeader("Content-Range").orEmpty()
+                        // format: bytes start-end/total
+                        val m = Regex("""bytes (\d+)-(\d+)/(\d+)""").matchEntire(rangeHeader)
+                            ?: return jsonResponse(400, """{"error":{"message":"Missing Content-Range"}}""")
+                        val end = m.groupValues[2].toLong()
+                        val total = m.groupValues[3].toLong()
+                        val chunk = request.body.readByteArray()
+                        val buf = uploadBuffers.computeIfAbsent(sessionKey) { ByteArrayOutputStream() }
+                        buf.write(chunk)
+                        uploadChunksSeen.incrementAndGet()
+                        if (end + 1 >= total) {
+                            val data = buf.toByteArray()
+                            uploadBuffers.remove(sessionKey)
+                            val parent = sessionKey.substringBeforeLast('/', "")
+                            val name = sessionKey.substringAfterLast('/')
+                            val node = FakeNode("ID_${nextId.incrementAndGet()}", parent, name, isDir = false, bytes = data)
+                            nodes[sessionKey] = node
+                            jsonResponse(201, nodeJson(node).toString())
+                        } else {
+                            jsonResponse(202, """{"nextExpectedRanges":["${end + 1}-"]}""")
+                        }
+                    }
+                    path.startsWith("/v1.0/me/drive") -> handleGraphDrive(request)
+                    else -> jsonResponse(404, """{"error":{"message":"Unhandled path=$path"}}""")
+                }
             }
         }
-        server.createContext("/cdn/thumb/") { ex ->
-            cdnAuthHeadersSeen += ex.requestHeaders.getFirst("Authorization")
-            val thumbBytes = "JPEG_THUMB_PREVIEW_BYTES".toByteArray()
-            ex.sendResponseHeaders(200, thumbBytes.size.toLong())
-            ex.responseBody.use { it.write(thumbBytes) }
-        }
-        server.createContext("/upload-session/") { ex ->
-            uploadSessionAuthHeadersSeen += ex.requestHeaders.getFirst("Authorization")
-            val sessionKey = URLDecoder.decode(ex.requestURI.rawPath.removePrefix("/upload-session/"), "UTF-8")
-            if (ex.requestMethod == "DELETE") {
-                uploadBuffers.remove(sessionKey)
-                ex.sendResponseHeaders(204, -1)
-                ex.close()
-                return@createContext
-            }
-            val rangeHeader = ex.requestHeaders.getFirst("Content-Range").orEmpty()
-            // format: bytes start-end/total
-            val m = Regex("""bytes (\d+)-(\d+)/(\d+)""").matchEntire(rangeHeader)
-            if (m == null) {
-                sendJson(ex, 400, """{"error":{"message":"Missing Content-Range"}}""")
-                return@createContext
-            }
-            val end = m.groupValues[2].toLong()
-            val total = m.groupValues[3].toLong()
-            val chunk = ex.requestBody.readBytes()
-            val buf = uploadBuffers.computeIfAbsent(sessionKey) { ByteArrayOutputStream() }
-            buf.write(chunk)
-            uploadChunksSeen.incrementAndGet()
-            if (end + 1 >= total) {
-                val data = buf.toByteArray()
-                uploadBuffers.remove(sessionKey)
-                val parent = sessionKey.substringBeforeLast('/', "")
-                val name = sessionKey.substringAfterLast('/')
-                val node = FakeNode("ID_${nextId.incrementAndGet()}", parent, name, isDir = false, bytes = data)
-                nodes[sessionKey] = node
-                sendJson(ex, 201, nodeJson(node).toString())
-            } else {
-                sendJson(ex, 202, """{"nextExpectedRanges":["${end + 1}-"]}""")
-            }
-        }
-        server.createContext("/v1.0/me/drive") { ex ->
-            handleGraphDrive(ex)
-        }
-        server.start()
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        baseUrl = "http://127.0.0.1:${server.port}"
 
         store = OneDriveAccountStore(ctx, cipher = PlainTestCipher())
         store.save(
@@ -173,18 +173,18 @@ class OneDriveIntegrationTest {
 
     @After
     fun tearDown() {
-        server.stop(0)
+        runCatching { server.shutdown() }
     }
 
-    private fun handleGraphDrive(ex: HttpExchange) {
-        val authHeader = ex.requestHeaders.getFirst("Authorization").orEmpty()
+    private fun handleGraphDrive(request: RecordedRequest): MockResponse {
+        val authHeader = request.getHeader("Authorization").orEmpty()
         if (simulateFirst401.compareAndSet(true, false) || !authHeader.startsWith("Bearer AT_")) {
-            sendJson(ex, 401, """{"error":{"code":"InvalidAuthenticationToken","message":"Expired"}}""")
-            return
+            return jsonResponse(401, """{"error":{"code":"InvalidAuthenticationToken","message":"Expired"}}""")
         }
-        val rawPath = ex.requestURI.rawPath.removePrefix("/v1.0/me/drive")
-        val query = ex.requestURI.rawQuery.orEmpty()
-        val method = ex.requestMethod
+        val url = request.requestUrl!!
+        val rawPath = url.encodedPath.removePrefix("/v1.0/me/drive")
+        val query = url.encodedQuery.orEmpty()
+        val method = request.method.orEmpty()
 
         // 1. Root metadata: GET /root
         if (method == "GET" && rawPath == "/root") {
@@ -194,31 +194,21 @@ class OneDriveIntegrationTest {
                 .put("size", 0L)
                 .put("webUrl", "https://onedrive.live.com/?id=root")
                 .put("folder", JSONObject().put("childCount", nodes.values.count { it.parentPath.isEmpty() }))
-            sendJson(ex, 200, obj.toString())
-            return
+            return jsonResponse(200, obj.toString())
         }
 
         // 2. Root children: GET/POST /root/children
         if (rawPath == "/root/children") {
-            if (method == "GET") {
-                sendChildrenPage(ex, parentRel = "", query = query)
-                return
-            }
-            if (method == "POST") {
-                createFolderIn(ex, parentRel = "")
-                return
-            }
+            if (method == "GET") return childrenPageResponse(parentRel = "", query = query)
+            if (method == "POST") return createFolderResponse(request, parentRel = "")
         }
 
         // 3. Item by ID: PATCH /items/{id}
         if (rawPath.startsWith("/items/") && method == "PATCH") {
             val itemId = URLDecoder.decode(rawPath.removePrefix("/items/"), "UTF-8")
             val node = nodes.values.firstOrNull { it.id == itemId }
-            if (node == null) {
-                sendJson(ex, 404, """{"error":{"message":"Item $itemId not found"}}""")
-                return
-            }
-            val body = JSONObject(ex.requestBody.bufferedReader().readText())
+                ?: return jsonResponse(404, """{"error":{"message":"Item $itemId not found"}}""")
+            val body = JSONObject(request.body.readUtf8())
             val oldKey = node.fullRelPath
             val newName = body.optString("name", node.name)
             val newParent = body.optJSONObject("parentReference")?.optString("id")?.let { pid ->
@@ -226,8 +216,7 @@ class OneDriveIntegrationTest {
             } ?: node.parentPath
             val targetKey = if (newParent.isEmpty()) newName else "$newParent/$newName"
             if (targetKey != oldKey && nodes.containsKey(targetKey)) {
-                sendJson(ex, 409, """{"error":{"code":"nameAlreadyExists","message":"Conflict"}}""")
-                return
+                return jsonResponse(409, """{"error":{"code":"nameAlreadyExists","message":"Conflict"}}""")
             }
             nodes.remove(oldKey)
             // Update descendant paths if moving/renaming a folder
@@ -242,8 +231,7 @@ class OneDriveIntegrationTest {
             node.name = newName
             node.parentPath = newParent
             nodes[node.fullRelPath] = node
-            sendJson(ex, 200, nodeJson(node).toString())
-            return
+            return jsonResponse(200, nodeJson(node).toString())
         }
 
         // 4. Path-addressed endpoints: /root:/{encodedRel}...
@@ -254,14 +242,14 @@ class OneDriveIntegrationTest {
             val suffix = if (colonIdx >= 0) afterPrefix.substring(colonIdx + 1) else ""
             val rel = encodedRel.split('/').joinToString("/") { URLDecoder.decode(it, "UTF-8") }
 
-            when {
+            return when {
                 suffix.isEmpty() && method == "GET" -> {
-                    val node = nodes[rel] ?: return sendJson(ex, 404, """{"error":{"message":"Not found"}}""")
-                    sendJson(ex, 200, nodeJson(node).toString())
+                    val node = nodes[rel] ?: return jsonResponse(404, """{"error":{"message":"Not found"}}""")
+                    jsonResponse(200, nodeJson(node).toString())
                 }
                 suffix.isEmpty() && method == "PATCH" -> {
-                    val node = nodes[rel] ?: return sendJson(ex, 404, """{"error":{"message":"Not found"}}""")
-                    val body = JSONObject(ex.requestBody.bufferedReader().readText())
+                    val node = nodes[rel] ?: return jsonResponse(404, """{"error":{"message":"Not found"}}""")
+                    val body = JSONObject(request.body.readUtf8())
                     val oldKey = node.fullRelPath
                     val newName = body.optString("name", node.name)
                     val newParent = body.optJSONObject("parentReference")?.optString("path")?.takeIf { it.isNotBlank() }?.let { pRef ->
@@ -274,7 +262,7 @@ class OneDriveIntegrationTest {
                     } ?: node.parentPath
                     val targetKey = if (newParent.isEmpty()) newName else "$newParent/$newName"
                     if (targetKey != oldKey && nodes.containsKey(targetKey)) {
-                        return sendJson(ex, 409, """{"error":{"code":"nameAlreadyExists","message":"Conflict"}}""")
+                        return jsonResponse(409, """{"error":{"code":"nameAlreadyExists","message":"Conflict"}}""")
                     }
                     nodes.remove(oldKey)
                     if (node.isDir) {
@@ -288,53 +276,51 @@ class OneDriveIntegrationTest {
                     node.name = newName
                     node.parentPath = newParent
                     nodes[node.fullRelPath] = node
-                    sendJson(ex, 200, nodeJson(node).toString())
+                    jsonResponse(200, nodeJson(node).toString())
                 }
                 suffix.isEmpty() && method == "DELETE" -> {
-                    val removed = nodes.remove(rel) ?: return sendJson(ex, 404, """{"error":{"message":"Not found"}}""")
+                    val removed = nodes.remove(rel) ?: return jsonResponse(404, """{"error":{"message":"Not found"}}""")
                     if (removed.isDir) {
                         nodes.keys.filter { it.startsWith("$rel/") }.forEach { nodes.remove(it) }
                     }
-                    ex.sendResponseHeaders(204, -1)
-                    ex.close()
+                    MockResponse().setResponseCode(204)
                 }
                 suffix == "/children" && method == "GET" -> {
-                    if (!nodes.containsKey(rel)) return sendJson(ex, 404, """{"error":{"message":"Not found"}}""")
-                    sendChildrenPage(ex, parentRel = rel, query = query)
+                    if (!nodes.containsKey(rel)) return jsonResponse(404, """{"error":{"message":"Not found"}}""")
+                    childrenPageResponse(parentRel = rel, query = query)
                 }
                 suffix == "/children" && method == "POST" -> {
-                    createFolderIn(ex, parentRel = rel)
+                    createFolderResponse(request, parentRel = rel)
                 }
                 suffix == "/content" && method == "GET" -> {
-                    val node = nodes[rel] ?: return sendJson(ex, 404, """{"error":{"message":"Not found"}}""")
-                    ex.responseHeaders.add("Location", "$baseUrl/cdn/download/${OneDriveRestFileSystem.encodeGraphPath(rel)}")
-                    ex.sendResponseHeaders(302, -1)
-                    ex.close()
+                    nodes[rel] ?: return jsonResponse(404, """{"error":{"message":"Not found"}}""")
+                    MockResponse()
+                        .setResponseCode(302)
+                        .setHeader("Location", "$baseUrl/cdn/download/${OneDriveRestFileSystem.encodeGraphPath(rel)}")
                 }
                 suffix == "/content" && method == "PUT" -> {
                     if (query.contains("conflictBehavior=fail") && nodes.containsKey(rel)) {
-                        return sendJson(ex, 409, """{"error":{"code":"nameAlreadyExists","message":"Already exists"}}""")
+                        return jsonResponse(409, """{"error":{"code":"nameAlreadyExists","message":"Already exists"}}""")
                     }
-                    val data = ex.requestBody.readBytes()
+                    val data = request.body.readByteArray()
                     val parent = rel.substringBeforeLast('/', "")
                     val name = rel.substringAfterLast('/')
                     val node = FakeNode("ID_${nextId.incrementAndGet()}", parent, name, isDir = false, bytes = data)
                     nodes[rel] = node
-                    sendJson(ex, 201, nodeJson(node).toString())
+                    jsonResponse(201, nodeJson(node).toString())
                 }
                 suffix == "/createUploadSession" && method == "POST" -> {
                     val uploadUrl = "$baseUrl/upload-session/${OneDriveRestFileSystem.encodeGraphPath(rel)}"
-                    sendJson(ex, 200, JSONObject().put("uploadUrl", uploadUrl).toString())
+                    jsonResponse(200, JSONObject().put("uploadUrl", uploadUrl).toString())
                 }
-                else -> sendJson(ex, 404, """{"error":{"message":"Unhandled suffix=$suffix method=$method"}}""")
+                else -> jsonResponse(404, """{"error":{"message":"Unhandled suffix=$suffix method=$method"}}""")
             }
-            return
         }
 
-        sendJson(ex, 404, """{"error":{"message":"Unhandled path=$rawPath"}}""")
+        return jsonResponse(404, """{"error":{"message":"Unhandled path=$rawPath"}}""")
     }
 
-    private fun sendChildrenPage(ex: HttpExchange, parentRel: String, query: String) {
+    private fun childrenPageResponse(parentRel: String, query: String): MockResponse {
         val all = nodes.values.filter { it.parentPath == parentRel }.sortedBy { it.name }
         val skip = Regex("""skip=(\d+)""").find(query)?.groupValues?.get(1)?.toIntOrNull() ?: 0
         val pageSize = 2
@@ -350,20 +336,19 @@ class OneDriveIntegrationTest {
             }
             resp.put("@odata.nextLink", nextPath)
         }
-        sendJson(ex, 200, resp.toString())
+        return jsonResponse(200, resp.toString())
     }
 
-    private fun createFolderIn(ex: HttpExchange, parentRel: String) {
-        val body = JSONObject(ex.requestBody.bufferedReader().readText())
+    private fun createFolderResponse(request: RecordedRequest, parentRel: String): MockResponse {
+        val body = JSONObject(request.body.readUtf8())
         val name = body.getString("name")
         val full = if (parentRel.isEmpty()) name else "$parentRel/$name"
         if (nodes.containsKey(full)) {
-            sendJson(ex, 409, """{"error":{"code":"nameAlreadyExists","message":"Folder exists"}}""")
-            return
+            return jsonResponse(409, """{"error":{"code":"nameAlreadyExists","message":"Folder exists"}}""")
         }
         val created = FakeNode("ID_${nextId.incrementAndGet()}", parentRel, name, isDir = true)
         nodes[full] = created
-        sendJson(ex, 201, nodeJson(created).toString())
+        return jsonResponse(201, nodeJson(created).toString())
     }
 
     private fun nodeJson(n: FakeNode): JSONObject {
@@ -388,12 +373,11 @@ class OneDriveIntegrationTest {
         return obj
     }
 
-    private fun sendJson(ex: HttpExchange, code: Int, json: String) {
-        val bytes = json.toByteArray(Charsets.UTF_8)
-        ex.responseHeaders.add("Content-Type", "application/json")
-        ex.sendResponseHeaders(code, bytes.size.toLong())
-        ex.responseBody.use { it.write(bytes) }
-    }
+    private fun jsonResponse(code: Int, json: String): MockResponse =
+        MockResponse()
+            .setResponseCode(code)
+            .setHeader("Content-Type", "application/json")
+            .setBody(json)
 
     @Test
     fun listPaginationThumbnailsWebUrlAndTokenRefreshRetry() {
