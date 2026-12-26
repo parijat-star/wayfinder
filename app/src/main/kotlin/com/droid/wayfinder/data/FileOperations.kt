@@ -151,7 +151,7 @@ class FileOperations(
         if (skipAllLinks && st.isLink) return 0L to 0
         if (excludeHidden && isHiddenEntry(path, st)) return 0L to 0
         if (!st.isDir) return st.size.coerceAtLeast(0L) to 1
-        if (depth > 0 && st.isLink) return 0L to 1 // linked folders are not followed below the top level
+        if (st.isLink && (depth > 0 || fs.isPrivileged(path))) return 0L to 1 // linked folders are not followed below the top level
         if (depth >= FsPath.MAX_DEPTH) throw IOException("Folders are nested too deeply")
         var bytes = 0L
         var items = 0
@@ -218,7 +218,7 @@ class FileOperations(
             var done = false
             if (move && repo.fs(src) === destFs) {
                 if (replaceExisting) {
-                    if (FsPath.isLocal(target) && FileRepository.localTestOverride == null && File(src).isFile && File(target).isFile && !FileInfo.isSymlink(target)) {
+                    if (isPlainLocal(target) && isPlainLocal(src) && File(src).isFile && File(target).isFile && !FileInfo.isSymlink(target)) {
                         Files.move(File(src).toPath(), File(target).toPath(), StandardCopyOption.REPLACE_EXISTING)
                         done = true
                     } else if (!usesInPlaceFileReplace(target)) {
@@ -285,13 +285,31 @@ class FileOperations(
                 } else {
                     state = copyTree(src, target, state, onProgress)
                 }
-                if (move) repo.fs(src).delete(src)
+                if (move) {
+                    if (repo.fs(src).isPrivileged(src) || destFs.isPrivileged(target)) checkCopied(src, target)
+                    repo.fs(src).delete(src)
+                }
             }
             state = state.copy(doneItems = state.doneItems + if (done) 1 else 0)
             results += Transfer(src, target)
             onProgress(state)
         }
         return results
+    }
+
+    /** A local path the app handles itself with `java.io.File`, not through root. */
+    private fun isPlainLocal(path: String): Boolean =
+        FsPath.isLocal(path) && FileRepository.localTestOverride == null && !repo.fs(path).isPrivileged(path)
+
+    /** Before a root move deletes its source: every item must have arrived whole. Links never do, since they aren't copied. */
+    private suspend fun checkCopied(src: String, dst: String) {
+        check()
+        val from = repo.fs(src).stat(src)
+        val to = repo.fs(dst).stat(dst)
+        if (from == null || to == null || from.isLink || from.isDir != to.isDir || (!from.isDir && from.size != to.size)) {
+            throw RootException(RootError.Incomplete, FsPath.name(src))
+        }
+        if (from.isDir) for (c in repo.fs(src).list(src)) checkCopied(c.path, FsPath.child(dst, c.name))
     }
 
     /**
@@ -364,7 +382,7 @@ class FileOperations(
         val sfs = repo.fs(src)
         val st = sfs.stat(src) ?: throw IOException("${FsPath.name(src)} no longer exists")
         if (st.isDir) {
-            if (depth > 0 && st.isLink) return state
+            if (depth > 0 && st.isLink || skipsLink(sfs, st, depth)) return state
             if (depth >= FsPath.MAX_DEPTH) throw IOException("Folders are nested too deeply")
             dstFile.mkdirs()
             for (c in sfs.list(src)) {
@@ -373,6 +391,7 @@ class FileOperations(
             }
             return state
         }
+        if (skipsLink(sfs, st, depth)) return state
         dstFile.parentFile?.mkdirs()
         sfs.openInput(src).use { input ->
             dstFile.outputStream().buffered(256 * 1024).use { output ->
@@ -428,7 +447,7 @@ class FileOperations(
         srcIsDir: Boolean,
         targetIsDir: Boolean,
     ) {
-        if (FsPath.isLocal(target) && FileRepository.localTestOverride == null) {
+        if (isPlainLocal(target)) {
             val stagedFile = File(stagedTarget)
             val targetFile = File(target)
             if (stagedFile.isFile && targetFile.isFile && !FileInfo.isSymlink(targetFile.path)) {
@@ -489,6 +508,16 @@ class FileOperations(
         }
     }
 
+    /**
+     * Root could read whatever another app points a link at, and the copy may land where that app can read it. So a link
+     * inside a copied folder is left out, and one the user picked is an error.
+     */
+    private fun skipsLink(fs: FileSystem, entry: FileEntry, depth: Int): Boolean {
+        if (!entry.isLink || !fs.isPrivileged(entry.path)) return false
+        if (depth == 0) throw RootException(RootError.Link, entry.name)
+        return true
+    }
+
     private suspend fun copyTree(src: String, dst: String, start: Progress, onProgress: (Progress) -> Unit, depth: Int = 0): Progress {
         check()
         var state = start
@@ -497,7 +526,7 @@ class FileOperations(
         val st = sfs.stat(src) ?: throw IOException("${FsPath.name(src)} no longer exists")
         if (st.isDir) {
             // Linked folders are only followed when selected directly: nested links could loop or escape the tree.
-            if (depth > 0 && st.isLink) return state
+            if (depth > 0 && st.isLink || skipsLink(sfs, st, depth)) return state
             if (depth >= FsPath.MAX_DEPTH) throw IOException("Folders are nested too deeply")
             dfs.mkdir(dst)
             for (c in sfs.list(src)) {
@@ -507,6 +536,7 @@ class FileOperations(
             }
             return state
         }
+        if (skipsLink(sfs, st, depth)) return state
         sfs.openInput(src).use { input ->
             try {
                 dfs.openOutput(dst).useCommit { output ->

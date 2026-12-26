@@ -70,6 +70,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
@@ -93,7 +94,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
@@ -373,12 +376,13 @@ private fun SettingsToggleRow(
     badge: String? = null,
     checked: Boolean,
     leading: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val rowShape = RoundedCornerShape(12.dp)
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .focusRing(rowShape)
@@ -799,6 +803,26 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
             checked = s.showHidden,
             onCheckedChange = { if (s.showHidden != it) vm.toggleHidden() },
         )
+        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+        var confirmRoot by rememberSaveable { mutableStateOf(false) }
+        SettingsToggleRow(
+            title = stringResource(R.string.settings_root_title),
+            subtitle = s.rootError?.takeUnless { s.rootAccess }
+                ?: stringResource(if (s.rootStarting) R.string.settings_root_waiting else R.string.settings_root_subtitle),
+            checked = s.rootAccess || s.rootStarting,
+            // Read out when the wait begins and ends, and why it failed.
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            onCheckedChange = { if (it) confirmRoot = true else vm.setRootAccess(false) },
+        )
+        if (confirmRoot) {
+            AlertDialog(
+                onDismissRequest = { confirmRoot = false },
+                title = { Text(stringResource(R.string.dialog_root_title)) },
+                text = { Text(stringResource(R.string.dialog_root_message)) },
+                confirmButton = { TextButton({ confirmRoot = false; vm.setRootAccess(true) }) { Text(stringResource(R.string.dialog_root_confirm)) } },
+                dismissButton = { TextButton({ confirmRoot = false }) { Text(stringResource(R.string.action_cancel)) } },
+            )
+        }
     }
 
     val gridSizeA11y = stringResource(R.string.settings_grid_size_a11y)

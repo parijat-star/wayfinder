@@ -17,7 +17,7 @@ object CacheJanitor {
     const val PICKER_ENC_TTL_MS: Long = 15L * 60_000L
     const val SWEEP_INTERVAL_MS: Long = 30L * 60_000L
 
-    private val STAGED_SUBDIRS = listOf("remote-open", "zip-open", "picker", "view-archive", "thumbs", "apk-inspect", "zip-stage")
+    private val STAGED_SUBDIRS = listOf("remote-open", "root-open", "zip-open", "picker", "view-archive", "thumbs", "apk-inspect", "zip-stage")
     private val ENCRYPTED_SUBDIRS = listOf("zip-open/enc", "picker/enc")
     private val SESSION_SCOPED_SUBDIRS = listOf("zip-open/enc", "zip-stage")
     private val ENCRYPTED_WIPE_SUBDIRS = listOf("zip-open/enc", "picker/enc", "zip-stage")

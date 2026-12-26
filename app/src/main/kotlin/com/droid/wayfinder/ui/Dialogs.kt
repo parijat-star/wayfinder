@@ -135,13 +135,26 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
         ) { vm.createItem(it, d.folder) }
         is Dialog.Compress -> CompressDialog(d, onDismiss = vm::dismissDialog) { name, options -> vm.compress(d.sources, name, options) }
         is Dialog.ZipPassword -> ZipPasswordDialog(d, onDismiss = vm::dismissDialog) { pw -> vm.submitZipPassword(d.archivePath, pw) }
-        is Dialog.Delete -> AlertDialog(
+        is Dialog.Delete -> if (d.root) RootConfirmDialog(
+            title = stringResource(R.string.dialog_root_delete_title),
+            message = stringResource(R.string.dialog_root_delete_message),
+            paths = d.paths,
+            action = stringResource(R.string.action_delete),
+            onDismiss = vm::dismissDialog,
+        ) { vm.confirmDelete(d.paths) } else AlertDialog(
             onDismissRequest = vm::dismissDialog,
             title = { Text(stringResource(R.string.dialog_delete_permanent_title)) },
             text = { Text(if (d.paths.size == 1) stringResource(R.string.dialog_delete_single_message, FsPath.name(d.paths[0])) else icuStringResource(R.string.dialog_delete_many_plural, d.paths.size)) },
             confirmButton = { TextButton({ vm.confirmDelete(d.paths) }) { Text(stringResource(R.string.action_delete)) } },
             dismissButton = { TextButton(vm::dismissDialog) { Text(stringResource(R.string.action_cancel)) } },
         )
+        is Dialog.RootTransfer -> RootConfirmDialog(
+            title = stringResource(if (d.move) R.string.dialog_root_move_title else R.string.dialog_root_copy_title),
+            message = stringResource(R.string.dialog_root_transfer_message, d.dest),
+            paths = d.sources,
+            action = stringResource(if (d.move) R.string.action_move else R.string.action_copy),
+            onDismiss = vm::dismissDialog,
+        ) { vm.confirmRootTransfer(d) }
         is Dialog.ConflictPrompt -> ConflictPromptDialog(d, vm)
         is Dialog.Properties -> PropertiesDialog(d, s, vm::dismissDialog) { text, what -> vm.copyValue(text, what) }
         is Dialog.Connect -> ConnectDialog(vm, d.initial, s.savedServers, vm::dismissDialog)
@@ -627,6 +640,25 @@ private fun DialogSecureFlag(enabled: Boolean) {
     }
 }
 
+/** Asks before a root operation, naming every item by its full path. */
+@Composable
+private fun RootConfirmDialog(title: String, message: String, paths: List<String>, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(message)
+                LazyColumn(Modifier.heightIn(max = 240.dp)) {
+                    items(paths) { Text(it, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onConfirm) { Text(action) } },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.action_cancel)) } },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () -> Unit, onCopy: (text: String, what: String) -> Unit) {
@@ -691,6 +723,7 @@ private fun PropertiesDialog(d: Dialog.Properties, s: AppState, onDismiss: () ->
                                 Modifier.fillMaxWidth().verticalScroll(propScroll).padding(bottom = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                if (d.root) Text(stringResource(R.string.root_properties_limited), style = MaterialTheme.typography.bodySmall)
                                 if (e.size == 1) {
                                     Row2(stringResource(R.string.properties_name_label), e[0].name)
                                     Row2(stringResource(R.string.properties_kind_label), e[0].localizedTypeLabel())

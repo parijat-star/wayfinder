@@ -56,7 +56,10 @@ data class OpStatus(
 sealed interface Dialog {
     data class Rename(val path: String, val name: String) : Dialog
     data class NewItem(val folder: Boolean) : Dialog
-    data class Delete(val paths: List<String>) : Dialog
+    /** [root]: deleted with root access, so the dialog lists the paths. */
+    data class Delete(val paths: List<String>, val root: Boolean = false) : Dialog
+    /** Items dropped into or out of a folder that needs root access. */
+    data class RootTransfer(val sources: List<String>, val dest: String, val move: Boolean) : Dialog
     /**
      * [posix]/[space] are filled for local items; [checksums] (SHA-256 + CRC32) for a single regular file,
      * with [hashProgress] shown while they are being computed; [mediaInfo] for a single audio/video file;
@@ -69,6 +72,7 @@ sealed interface Dialog {
         val mediaInfo: MediaInfo? = null, val mediaLoading: Boolean = false, val mediaError: String? = null,
         val imageInfo: ImageInfo? = null, val imageLoading: Boolean = false, val imageError: String? = null,
         val apkInfo: ApkInfo? = null, val apkLoading: Boolean = false, val apkError: String? = null,
+        val root: Boolean = false,
     ) : Dialog
     data class ConflictPrompt(val sources: List<String>, val dest: String, val move: Boolean, val names: List<String>) : Dialog
     data class Compress(val sources: List<String>, val suggested: String) : Dialog
@@ -119,7 +123,7 @@ sealed interface UiEvent {
     data class CopyText(val text: String, val what: String = "Path") : UiEvent
     data object Finish : UiEvent
     /** Open an independent window, optionally at [path] and/or on [targetDisplayId]. */
-    data class NewWindow(val path: String?, val targetDisplayId: Int? = null) : UiEvent
+    data class NewWindow(val path: String?, val targetDisplayId: Int? = null, val external: Boolean = false) : UiEvent
     /** Spawn a new window adopting a torn/moved tab stored in [com.droid.wayfinder.data.TabTransferRegistry]. */
     data class LaunchTransferredTabWindow(
         val sessionId: String,
@@ -196,6 +200,11 @@ data class AppState(
     /** Interface zoom factor (0.7–1.6). */
     val zoom: Float = 1f,
     val theme: ThemeMode = ThemeMode.System,
+    val rootAccess: Boolean = false,
+    /** Waiting for the root manager to allow root access. */
+    val rootStarting: Boolean = false,
+    /** Why root access couldn't be turned on; Settings shows it, because its dialog covers the toasts. */
+    val rootError: String? = null,
     val touchHold: TouchHold = TouchHold.Auto,
     /** Optional Details-view columns. */
     val modifiedColumn: Boolean = true,

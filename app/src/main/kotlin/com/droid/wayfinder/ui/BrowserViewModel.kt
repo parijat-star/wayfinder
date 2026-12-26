@@ -50,6 +50,12 @@ import com.droid.wayfinder.data.InboundContentItem
 import com.droid.wayfinder.data.InboundDropPlan
 import com.droid.wayfinder.data.InboundDropResolver
 import com.droid.wayfinder.data.LocalFileSystem
+import com.droid.wayfinder.data.RootAwareFileSystem
+import com.droid.wayfinder.data.RootError
+import com.droid.wayfinder.data.RootException
+import com.droid.wayfinder.data.RootFileSystem
+import com.droid.wayfinder.data.RootRoute
+import com.droid.wayfinder.data.rootRoute
 import com.droid.wayfinder.data.LocalUriResolver
 import com.droid.wayfinder.data.NetworkDiscovery
 import com.droid.wayfinder.data.DropboxAccount
@@ -147,6 +153,8 @@ private sealed interface Undo {
 class BrowserViewModel(private val app: Application, private val handle: SavedStateHandle) : AndroidViewModel(app) {
     companion object {
         const val EXTRA_PATH = "com.droid.wayfinder.extra.PATH"
+        /** [EXTRA_PATH] is a folder the user picked in Wayfinder, not one another app, shortcut or widget asked for. */
+        const val EXTRA_USER_PATH = "com.droid.wayfinder.extra.USER_PATH"
         const val EXTRA_NEW_WINDOW = "com.droid.wayfinder.extra.NEW_WINDOW"
         const val EXTRA_OPEN_IN_NEW_TAB = "com.droid.wayfinder.extra.OPEN_IN_NEW_TAB"
         const val EXTRA_WIDGET_OPEN_FILE = "com.droid.wayfinder.extra.WIDGET_OPEN_FILE"
@@ -156,6 +164,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         const val EXTRA_PICKER_MODE = "com.droid.wayfinder.extra.PICKER_MODE"
         const val EXTRA_PICKER_TITLE = "com.droid.wayfinder.extra.PICKER_TITLE"
         private const val STATE_SECONDARY_TABS = "com.droid.wayfinder.state.SECONDARY_TABS"
+        private const val STATE_EXTERNAL_TABS = "com.droid.wayfinder.state.EXTERNAL_TABS"
         private const val RECENT_DAYS = 30
         internal const val RECENTS_CACHE_TTL_MS = 60_000L
         private const val MAX_PENDING_RECENTS_DIRS_PER_TAB = 16
@@ -217,7 +226,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private val trash = TrashManager(File(primary, ".Wayfinder-Trash"))
     private val discovery = NetworkDiscovery(app, viewModelScope)
     private val repo = FileRepository(
-        LocalFileSystem(), smb, trash, networkRoot = { networkEntries() },
+        RootAwareFileSystem(LocalFileSystem(), root = { RootFileSystem.shared(app) }, route = ::routeOf),
+        smb, trash, networkRoot = { networkEntries() },
         byScheme = mapOf(
             "dav" to dav, "davs" to dav, "ftp" to ftp, "ftps" to ftp,
             RemoteUri.SAF_SCHEME to saf, RemoteUri.GDRIVE_SCHEME to gdrive,
@@ -292,15 +302,17 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private val liveListedParents = LinkedHashSet<String>()
     internal var remoteAddressDebounceMs: Long = 200L
     internal var remoteAddressTimeoutMs: Long = 4_000L
-    private val privateLocalDataDirs: List<String> by lazy {
+    /** Wayfinder's own internal and device-protected storage (saved servers, settings). */
+    private val ownDataDirs: List<String> by lazy {
         buildList {
-            app.applicationInfo?.dataDir?.takeIf { it.isNotBlank() }?.let { add(FsPath.normalize(it)) }
-            app.applicationInfo?.deviceProtectedDataDir?.takeIf { it.isNotBlank() }?.let { add(FsPath.normalize(it)) }
+            addAll(RootFileSystem.privateStorage(app))
             runCatching { app.createDeviceProtectedStorageContext().dataDir?.path }
                 .getOrNull()?.takeIf { it.isNotBlank() }?.let { add(FsPath.normalize(it)) }
-            addAll(DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES)
         }.distinct()
     }
+    /** Folders Wayfinder may always use without root. */
+    private val ownFolders: List<String> by lazy { ownDataDirs + "$primary/Android/data/${app.packageName}" }
+    private val privateLocalDataDirs: List<String> by lazy { (ownDataDirs + DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES).distinct() }
     private var storageVolumeCallback: Any? = null
     private var pendingMountAccount: String? = null
     private var pendingMountInitialRootId: String? = null
@@ -346,17 +358,24 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val pins = settings.pins ?: defaultPins(roots)
         // Clear one-shot launch extras immediately so process-death recreation never re-consumes stale start paths.
         handle.remove<Any>(EXTRA_PATH)
+        val userPickedStart = handle.remove<Any>(EXTRA_USER_PATH) == true
         handle.remove<Any>(EXTRA_WIDGET_OPEN_FILE)
         handle.remove<Any>(com.droid.wayfinder.data.EXTRA_TEAR_SESSION_ID)
         handle.remove<Any>(com.droid.wayfinder.data.EXTRA_TEAR_LAUNCH_SECRET)
 
+        val savedExternal = if (secondaryWindow) {
+            (handle.get<Any>(STATE_EXTERNAL_TABS) as? List<*>)?.filterIsInstance<String>().orEmpty()
+        } else {
+            settings.externalTabs
+        }
         val validSavedPath: (String) -> Boolean = {
             FsPath.isVirtual(it) ||
                 (FsPath.isRemote(it) &&
                     (!FsPath.isSaf(it) || safMounts.any { m -> FsPath.isWithin(m.path, it) }) &&
                     (!FsPath.isOneDrive(it) || oneDriveStore.getAccount(it.removePrefix("onedrive://").substringBefore('/')) != null) &&
                     (!FsPath.isDropbox(it) || dropboxStore.getAccount(it.removePrefix("dropbox://").substringBefore('/')) != null)) ||
-                File(it).isDirectory || FsPath.zipSplit(it)?.let { z -> File(z.first).isFile } == true
+                File(it).isDirectory || FsPath.zipSplit(it)?.let { z -> File(z.first).isFile } == true ||
+                (needsRoot(it) && !FsPath.isZip(it) && it !in savedExternal)
         }
         val savedTabs = settings.tabs.filter(validSavedPath)
         val savedSecondaryTabs = (handle.get<Any>(STATE_SECONDARY_TABS) as? List<*>)
@@ -410,7 +429,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val tabs = if (claimedTransfer != null) {
             listOf(tabStateFromTransfer(claimedTransfer))
         } else {
-            startPaths.map { newTabState(it) }
+            startPaths.map { newTabState(it, external = if (it == start) !userPickedStart else it in savedExternal) }
         }
         val initialActiveIdx = when {
             claimedTransfer != null || secondaryWindow || picker != null -> 0
@@ -441,6 +460,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             columnOrder = settings.columnOrder,
             columnWidths = settings.columnWidths,
             statusBarVisible = settings.statusBarVisible,
+            rootAccess = rootMode,
             touchHold = settings.touchHold,
             hideStatusBar = SharedUi.hideStatusBar.value,
             secondaryWindow = secondaryWindow,
@@ -472,9 +492,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             }
         } else {
             if (openStartInNewTab && start != null && picker == null && !secondaryWindow) persist()
-            if (secondaryWindow && picker == null) {
-                handle[STATE_SECONDARY_TABS] = ArrayList(tabs.map { it.path })
-            }
+            if (secondaryWindow) persist()
             tabs.forEachIndexed { i, t -> load(t.id, select = startFile?.second?.takeIf { i == initialActiveIdx }) }
             if (openStartAsWidgetFile && startNorm != null && picker == null && !FsPath.isVirtual(startNorm)) {
                 openFile(startNorm, displayName = FsPath.name(startNorm))
@@ -505,6 +523,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         viewModelScope.launch { SharedUi.theme.collect { t -> _state.update { it.copy(theme = t) } } }
         viewModelScope.launch { SharedUi.hideStatusBar.collect { h -> _state.update { it.copy(hideStatusBar = h) } } }
         viewModelScope.launch { SharedUi.sidebarVisibility.collect { vis -> onSidebarVisibilityUpdated(vis) } }
+        viewModelScope.launch { SharedUi.rootAccess.collect { onRootAccessChanged() } }
 
         if (initialVisibility.phone) {
             PhoneDetector.warmConnectedClassicProfiles(app) {
@@ -1157,8 +1176,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             .map { File(base, it) }.filter { it.isDirectory }.map { it.path }
     }
 
-    private fun newTabState(path: String) = TabState(
-        id = nextTabId++, path = FsPath.normalize(path),
+    private fun newTabState(path: String, external: Boolean = false) = TabState(
+        id = nextTabId++, path = FsPath.normalize(path), external = external,
         viewMode = settings.viewMode, sortKey = settings.sortKey, sortAsc = settings.sortAsc,
         recentsNowMs = System.currentTimeMillis(),
     )
@@ -1172,6 +1191,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         return TabState(
             id = nextTabId++,
             path = FsPath.normalize(transferred.path),
+            external = transferred.external,
             back = transferred.back,
             forward = transferred.forward,
             entries = transferred.entries,
@@ -1444,7 +1464,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (picker != null) return
         secondaryWindow = true
         handle[EXTRA_NEW_WINDOW] = true
-        handle[STATE_SECONDARY_TABS] = ArrayList(_state.value.tabs.map { it.path })
+        persist()
         if (!_state.value.secondaryWindow) {
             _state.update { it.copy(secondaryWindow = true) }
         }
@@ -1461,11 +1481,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private fun persist() {
         if (picker != null) return
         val s = _state.value
+        val external = s.tabs.filter { it.external }.map { it.path }
         if (secondaryWindow) {
             handle[STATE_SECONDARY_TABS] = ArrayList(s.tabs.map { it.path })
+            handle[STATE_EXTERNAL_TABS] = ArrayList(external)
             return
         }
         settings.tabs = s.tabs.map { it.path }
+        settings.externalTabs = external
         settings.activeTab = s.tabs.indexOfFirst { it.id == s.activeId }.coerceAtLeast(0)
     }
 
@@ -1479,7 +1502,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         recordRecent: Boolean = false,
         silent: Boolean = false,
     ) {
-        val path = _state.value.tabById(id)?.path ?: return
+        val (path, external) = _state.value.tabById(id)?.let { it.path to it.external } ?: return
         loadJobs[id]?.cancel()
         pendingSilentReloadAfterExplicit.remove(id)
         clearQueuedSilentRecentsDirs(id)
@@ -1505,10 +1528,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         loadJobs[id] = viewModelScope.launch {
             try {
                 val list = withContext(Dispatchers.IO) {
-                    if (FsPath.isLocal(path) && isUnsafeLocalLoadTarget(path, allKnownRootPaths())) {
-                        throw java.io.IOException("Access denied")
+                    if (FsPath.isLocal(path) && isUnsafeLocalLoadTarget(path, allKnownRootPaths(), external)) {
+                        throw java.io.IOException(if (!external && needsRoot(path)) str(com.droid.wayfinder.R.string.root_error_own_files) else "Access denied")
                     }
-                    listAny(path)
+                    if (external && needsRoot(path)) LocalFileSystem().list(path) else listAny(path)
                 }
                 if (FsPath.isLocalFile(path)) {
                     liveWatcher.ensureWatchingIfDesired(path)
@@ -2208,7 +2231,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val srcIdx = s.tabs.indexOfFirst { it.id == id }
         if (srcIdx < 0) return
         val src = s.tabs[srcIdx]
-        val dup = newTabState(src.path).copy(
+        val dup = newTabState(src.path, src.external).copy(
             back = src.back,
             forward = src.forward,
             viewMode = src.viewMode,
@@ -2432,6 +2455,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val effectiveDrain = willDrainWindow && !(s.dualPane && s.secondary != null) && s.secondary?.id != id
         return com.droid.wayfinder.data.TransferredTab(
             path = t.path,
+            external = t.external,
             back = t.back,
             forward = t.forward,
             entries = t.entries,
@@ -2664,7 +2688,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             revealInTree(tab.path)
             return
         }
-        val sec = s.secondary ?: newTabState(s.mainTab.path).also { _state.update { st -> st.copy(secondary = it) } }
+        val sec = s.secondary ?: newTabState(s.mainTab.path, s.mainTab.external).also { _state.update { st -> st.copy(secondary = it) } }
         _state.update { it.copy(dualPane = true) }
         load(sec.id, keepSelection = true)
     }
@@ -2693,9 +2717,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     // ---------------------------------------------------------------- navigation
 
-    fun navigate(path: String, id: Long = tab.id, select: String? = null) {
-        var p = localizeDocPath(FsPath.normalize(path))
-        if (FsPath.isLocal(p) && !isStagedViewArchiveZip(p) && isLexicalPrivateLocalPath(FsPath.zipSplit(p)?.first ?: p)) {
+    /** [external]: another app asked for the location, so root mode never serves this tab from now on. */
+    fun navigate(path: String, id: Long = tab.id, select: String? = null, external: Boolean = false) {
+        var p = storageName(localizeDocPath(FsPath.normalize(path)))
+        if (refuseRootArchive(FsPath.zipSplit(p)?.first)) return
+        val rootOpens = !external && needsRoot(p)
+        // The user goes on from a tab another app opened to a folder that needs root: that gets a tab of its own.
+        if (rootOpens && _state.value.tabById(id)?.external == true) { newTab(p); return }
+        if (!rootOpens && FsPath.isLocal(p) && !isStagedViewArchiveZip(p) && isLexicalPrivateLocalPath(FsPath.zipSplit(p)?.first ?: p)) {
             toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
             cancelAddressAutocomplete()
             _state.update { it.copy(addressEditing = false, addressTabCompletable = false) }
@@ -2706,7 +2735,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         // Asked to open a file (e.g. an .apk): open the folder that contains it, with the file selected.
         fileTarget(p)?.let { (folder, file) -> p = folder; sel = file; requestedFile = file }
             ?: archiveTarget(p)?.let { p = it }
-        if (FsPath.isLocal(p) && !isStagedViewArchiveZip(p) && isLexicalPrivateLocalPath(FsPath.zipSplit(p)?.first ?: p)) {
+        if (!rootOpens && FsPath.isLocal(p) && !isStagedViewArchiveZip(p) && isLexicalPrivateLocalPath(FsPath.zipSplit(p)?.first ?: p)) {
             toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
             cancelAddressAutocomplete()
             _state.update { it.copy(addressEditing = false, addressTabCompletable = false) }
@@ -2723,7 +2752,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             discovery.start()
             if (p == FsPath.SMB_ROOT) discovery.scan(force = true)
         }
-        updateTab(id) { it.navigatedTo(p) }
+        updateTab(id) { it.navigatedTo(p).copy(external = it.external || external) }
         load(id, select = sel, recordRecent = true); persist()
         if (id == tab.id) revealInTree(p)
         cancelAddressAutocomplete()
@@ -2746,7 +2775,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     /** Opens a location requested by another app (folder, archive, or a file such as an .apk) in the active tab. */
     fun openExternalPath(path: String) {
         if (path.isBlank() || path.contains('\u0000')) return
-        navigate(path)
+        // In root mode the current tab may have root folders in its history, so the request gets its own tab.
+        if (rootMode) openShortcutPath(path) else navigate(path, external = true)
     }
 
     /** Opens a taskbar / launcher app shortcut folder in a new active tab in this window. */
@@ -2765,7 +2795,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val tabDir = fileHit?.first ?: archiveTarget(target) ?: target
         val selectFile = fileHit?.second
         revealHiddenFor(tabDir, selectFile)
-        val t = newTabState(tabDir)
+        val t = newTabState(tabDir, external = true)
         _state.update { s ->
             val idx = s.tabs.indexOfFirst { it.id == s.activeId } + 1
             s.copy(
@@ -2928,6 +2958,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         when {
             entry.isDir && newTab -> newTab(entry.path, activate = false)
             entry.isDir -> navigate(entry.path)
+            isBrowsableArchive(entry) && refuseRootArchive(entry.path) -> {}
             isBrowsableArchive(entry) && newTab -> newTab(FsPath.zipRoot(entry.path), activate = false)
             isBrowsableArchive(entry) -> navigate(FsPath.zipRoot(entry.path))
             // APKs found via Recents / Starred / tags / search open their containing folder, with the APK selected.
@@ -2943,6 +2974,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (e.isDir || !FsPath.isLocalFile(e.path)) return false
         val n = e.name.lowercase()
         return n.endsWith(".zip") || n.endsWith(".tar.gz") || n.endsWith(".tgz") || n.endsWith(".tar")
+    }
+
+    /** Archives are read with plain file access, which root folders don't allow. Says so and returns true for those. */
+    private fun refuseRootArchive(path: String?): Boolean {
+        if (path == null || !needsRoot(path)) return false
+        toast(str(com.droid.wayfinder.R.string.toast_root_archive))
+        return true
     }
 
     fun isBrowsableZip(e: FileEntry) = isBrowsableArchive(e)
@@ -2992,6 +3030,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             return
         }
         if (FsPath.isLocalFile(path)) {
+            // Other apps can't read root-only files, so they open a cached copy. The root process refuses links and Wayfinder's own files.
+            if (needsRoot(path)) { stageAndOpenFile(path, chooser, displayName); return }
             if (isUnsafeToExpose(path)) { toast(str(com.droid.wayfinder.R.string.toast_file_cannot_be_opened)); return }
             // APKs always use a read-only WayfinderFileProvider URI rather than MediaStore or
             // persisted ExternalStorageProvider SAF trees so Android's PackageInstaller receives
@@ -3073,6 +3113,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 val subdir = when {
                     zip && isEncryptedZipEntry -> "zip-open/enc/$vmSessionId"
                     zip -> "zip-open"
+                    needsRoot(path) -> "root-open"
                     else -> "remote-open"
                 }
                 val dir = File(app.cacheDir, "$subdir/${cacheKeyFor(path)}").apply { mkdirs() }
@@ -3740,6 +3781,50 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     fun setTouchHold(mode: TouchHold) { settings.touchHold = mode; _state.update { it.copy(touchHold = mode) } }
 
+    private var rootStart: Job? = null
+
+    /** Turning root on starts the helper first (the root manager may ask), and stays off if that fails. */
+    fun setRootAccess(on: Boolean) {
+        if (!on) {
+            SharedUi.setRootAccess(false)
+            // Also gives up a request the root manager is still asking about.
+            rootStart?.cancel()
+            _state.update { it.copy(rootStarting = false, rootError = null) }
+            RootFileSystem.instance?.disconnect()
+            viewModelScope.launch(Dispatchers.IO) { File(app.cacheDir, "root-open").deleteRecursively() }
+            return
+        }
+        if (_state.value.rootStarting) return
+        _state.update { it.copy(rootStarting = true, rootError = null) }
+        val root = RootFileSystem.shared(app).apply { allow() }
+        rootStart = viewModelScope.launch {
+            val error = withContext(Dispatchers.IO) { runCatching { root.start() }.exceptionOrNull() }
+            _state.update { it.copy(rootStarting = false) }
+            when {
+                error == null -> { SharedUi.setRootAccess(true); toast(str(com.droid.wayfinder.R.string.toast_root_on)) }
+                (error as? RootException)?.error != RootError.Off ->
+                    _state.update { it.copy(rootError = error.message ?: str(com.droid.wayfinder.R.string.root_error_unavailable)) }
+            }
+        }
+    }
+
+    /** Runs in every window, whichever one changed the setting. */
+    private fun onRootAccessChanged() {
+        if (_state.value.rootAccess == rootMode) return
+        _state.update { it.copy(rootAccess = rootMode) }
+        reloadLocalTree()
+        val s = _state.value
+        (s.tabs + listOfNotNull(s.secondary)).distinctBy { it.id }
+            .filter { FsPath.isLocal(it.path) && rootRoute(it.path, ownFolders, allKnownRootPaths()) != RootRoute.Local }
+            .forEach { load(it.id, keepSelection = true) }
+    }
+
+    /** Root access changes which local folders can be listed, so the sidebar tree lists them again. */
+    private fun reloadLocalTree() {
+        _state.update { it.copy(tree = it.tree.copy(children = it.tree.children.filterKeys { k -> !FsPath.isLocal(k) })) }
+        _state.value.tree.expanded.filter(FsPath::isLocal).forEach { ensureChildren(it) }
+    }
+
     fun setThemeMode(mode: ThemeMode) {
         if (_state.value.theme == mode) return
         SharedUi.setTheme(mode)
@@ -3890,7 +3975,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     /** Ctrl+N / "Open in new window". */
     fun newWindow(path: String? = null, targetDisplayId: Int? = null) =
-        emit(UiEvent.NewWindow(path ?: FsPath.RECENTS_ROOT, targetDisplayId))
+        emit(UiEvent.NewWindow(path ?: FsPath.RECENTS_ROOT, targetDisplayId, external = _state.value.tabs.any { it.external && it.path == path }))
 
     // ---------------------------------------------------------------- stars & color tags
 
@@ -4069,6 +4154,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         searchTabId = id
         val root = tab.path
         val filter = tab.searchFilter
+        val external = tab.external
         // "Everywhere" walks every storage volume; "This folder" walks the current folder (not virtual views).
         val starts = when {
             filter.scope == SearchScope.Everywhere -> roots().map { it.path }
@@ -4100,7 +4186,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 while (queue.isNotEmpty() && found.size < 5000 && dirs < 200_000 && isActive) {
                     val dir = queue.removeFirst()
                     dirs++
-                    val list = try { repo.fs(dir).list(dir) } catch (_: Exception) { continue }
+                    val fs = if (external && needsRoot(dir)) LocalFileSystem() else repo.fs(dir)
+                    val list = try { fs.list(dir) } catch (_: Exception) { continue }
                     for (e in list) {
                         // Linked folders are not followed (symlink loops would make the walk endless).
                         if (e.isDir && !e.isLink && (hidden || !e.isHidden) && seen.add(e.path)) queue.add(e.path)
@@ -4141,7 +4228,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private fun ensureChildren(path: String, force: Boolean = false) {
         val t = _state.value.tree
         if ((!force && path in t.children) || path in t.loading) return
-        if (FsPath.isLocal(path) && isLexicalPrivateLocalPath(path)) return
+        // Root mode also expands blocked folders and the sidebar's Root tree outside the known storage.
+        val viaRoot = needsRoot(path)
+        if (FsPath.isLocal(path) && !viaRoot && isLexicalPrivateLocalPath(path)) return
         _state.update { it.copy(tree = it.tree.copy(loading = it.tree.loading + path)) }
         viewModelScope.launch {
             var accessDenied = false
@@ -4156,13 +4245,16 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 }
                 _state.update {
                     val knownRoots = allKnownRootPaths(it)
-                    if (!isWithinKnownRoots(path, knownRoots)) {
-                        it.copy(tree = it.tree.copy(expanded = it.tree.expanded - path, loading = it.tree.loading - path))
-                    } else {
+                    if (isWithinKnownRoots(path, knownRoots)) {
                         it.copy(
                             tree = it.tree.copy(children = it.tree.children + (path to dirs), loading = it.tree.loading - path),
                             directoryIndex = it.directoryIndex.withChildDirectories(path, dirs, knownRoots),
                         )
+                    } else if (viaRoot) {
+                        // Root tree: shown, but kept out of the address bar's autocomplete index.
+                        it.copy(tree = it.tree.copy(children = it.tree.children + (path to dirs), loading = it.tree.loading - path))
+                    } else {
+                        it.copy(tree = it.tree.copy(expanded = it.tree.expanded - path, loading = it.tree.loading - path))
                     }
                 }
             } catch (e: CancellationException) {
@@ -4470,7 +4562,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             toast(str(com.droid.wayfinder.R.string.toast_tagged_color, str(t.labelRes()))); return
         }
         if (targetDir == FsPath.TRASH_ROOT) {
-            val local = paths.filter { !FsPath.isRemote(it) && !trash.isInTrash(it) }
+            if (paths.any(::needsRoot)) toast(str(com.droid.wayfinder.R.string.toast_root_no_trash))
+            val local = paths.filter { !FsPath.isRemote(it) && !trash.isInTrash(it) && !needsRoot(it) }
             if (local.isNotEmpty()) moveToTrash(local)
             return
         }
@@ -4481,7 +4574,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (FsPath.isZip(dest)) { toast(str(com.droid.wayfinder.R.string.toast_archives_read_only)); return }
         if (real.isEmpty() || FsPath.isVirtual(dest) || trash.isInTrash(dest)) return
         // Items dragged out of an archive or Trash are always copied so slots/archives stay intact.
-        transferWithPrompt(real, dest, move = !copy && real.none { FsPath.isZip(it) || trash.isInTrash(it) })
+        val move = !copy && real.none { FsPath.isZip(it) || trash.isInTrash(it) }
+        if (needsRoot(dest) || real.any(::needsRoot)) showDialog(Dialog.RootTransfer(real, dest, move)) else transferWithPrompt(real, dest, move)
+    }
+
+    fun confirmRootTransfer(d: Dialog.RootTransfer) {
+        dismissDialog()
+        transferWithPrompt(d.sources, d.dest, d.move)
     }
 
     private fun transferWithPrompt(sources: List<String>, dest: String, move: Boolean) {
@@ -4571,7 +4670,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val p = tab.path
         // Network and provider items can't go to the local Trash.
         val mustBePermanent = permanent || FsPath.isRemote(p) || paths.any { FsPath.isRemote(it) } || trash.isInTrash(p) || paths.any { trash.isInTrash(it) }
-        if (mustBePermanent) showDialog(Dialog.Delete(paths)) else moveToTrash(paths)
+        // Root items can't either; anything else selected with them still does.
+        val (root, others) = paths.partition(::needsRoot)
+        if (!mustBePermanent && others.isNotEmpty()) moveToTrash(others)
+        if (mustBePermanent) showDialog(Dialog.Delete(paths, root = root.isNotEmpty()))
+        else if (root.isNotEmpty()) showDialog(Dialog.Delete(root, root = true))
     }
 
     private fun moveToTrash(paths: List<String>) {
@@ -4599,6 +4702,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         launchOp(str(com.droid.wayfinder.R.string.op_deleting), { report ->
             paths.forEach { p -> if (trash.isInTrash(p)) trash.deletePermanently(p) else ops.deletePermanently(listOf(p), report) }
         }) {
+            if (undoStack.removeAll { it is Undo.Created && paths.containsAll(it.paths) }) syncUndo()
             pruneDeletedPins(paths + originals)
             _state.update { s ->
                 s.copy(directoryIndex = paths.fold(s.directoryIndex) { idx, p -> idx.removedWithin(p) })
@@ -4608,6 +4712,20 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
 
     fun isInTrash(path: String): Boolean = trash.isInTrash(path)
+
+    /** Never in file pickers: what they return goes to another app. */
+    private val rootMode: Boolean get() = settings.rootAccess && picker == null
+
+    private fun routeOf(path: String): RootRoute =
+        if (rootMode && FsPath.isLocal(path)) rootRoute(path, ownFolders, allKnownRootPaths()) else RootRoute.Local
+
+    /** Root mode serves this path: no Trash or previews, and other apps get copies. */
+    internal fun needsRoot(path: String): Boolean = routeOf(path) != RootRoute.Local
+
+    /** Android's other names for the primary storage, by the name Wayfinder knows it. */
+    private fun storageName(path: String): String =
+        listOf("/sdcard", "/storage/self/primary").firstOrNull { FsPath.isWithin(it, path) }?.let { primary + path.removePrefix(it) } ?: path
+
     fun canRestoreFromTrash(path: String): Boolean = trash.originalOf(path) != null
     internal fun trashBreadcrumbs(path: String): List<Pair<String, String>>? =
         trash.breadcrumbsOf(path, str(com.droid.wayfinder.R.string.nav_trash))
@@ -4774,6 +4892,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun extractSelection() {
         val z = tab.selectedEntries(hidden).filter { isBrowsableArchive(it) }
         if (z.isEmpty() || FsPath.isReadOnly(tab.path) || trash.isInTrash(tab.path) || z.any { trash.isInTrash(it.path) }) return
+        if (z.any { refuseRootArchive(it.path) }) return
         extractArchives(z, tab.path, emptyList())
     }
 
@@ -4864,7 +4983,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun share() {
         val files = tab.selectedEntries(hidden).filter { !it.isDir && FsPath.isLocalFile(it.path) }.map { it.path }
         if (files.isEmpty()) { toast(str(com.droid.wayfinder.R.string.toast_select_local_files_share)); return }
-        if (files.any { isUnsafeToExpose(it) }) { toast(str(com.droid.wayfinder.R.string.toast_file_cannot_be_shared)); return }
+        val (root, plain) = files.partition(::needsRoot)
+        if (plain.any { isUnsafeToExpose(it) }) { toast(str(com.droid.wayfinder.R.string.toast_file_cannot_be_shared)); return }
+        if (root.isNotEmpty()) { stageAndShareFiles(emptyList(), files, emptyMap()); return }
         if (!com.droid.wayfinder.data.LocalUriResolver.anyMayResolveExternalLocalUri(app, files)) {
             val (direct, needsStaging) = files.partition { isDirectlyServableByFileProvider(it) }
             if (needsStaging.isEmpty()) {
@@ -4903,7 +5024,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         needsStaging: List<String>,
         preferredUris: Map<String, Uri>,
     ) {
-        val base = File(app.cacheDir, "remote-open")
+        val base = File(app.cacheDir, if (needsStaging.any(::needsRoot)) "root-open" else "remote-open")
         val now = System.currentTimeMillis()
         val dir = File(base, "share-$now").apply { mkdirs() }
         launchOp(str(com.droid.wayfinder.R.string.op_preparing_share), { report ->
@@ -4949,7 +5070,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 listOfNotNull(withContext(Dispatchers.IO) { try { repo.fs(tab.path).stat(tab.path) } catch (_: Exception) { null } })
             }
             if (entries.isEmpty()) return@launch
-            showDialog(Dialog.Properties(entries))
+            val root = entries.any { needsRoot(it.path) }
+            showDialog(Dialog.Properties(entries, root = root))
             fun patch(f: (Dialog.Properties) -> Dialog.Properties) =
                 _state.update { s -> (s.dialog as? Dialog.Properties)?.takeIf { it.entries == entries }?.let { s.copy(dialog = f(it)) } ?: s }
             val single = entries.singleOrNull()
@@ -4960,7 +5082,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 val space = withContext(Dispatchers.IO) { FileInfo.space(entries.first().path) }
                 patch { it.copy(space = space) }
             }
-            if (single != null && !single.isDir && !single.isServer && !single.isShare) {
+            if (single != null && !root && !single.isDir && !single.isServer && !single.isShare) {
                 if (single.kind == FileKind.Video || single.kind == FileKind.Audio) {
                     patch { it.copy(mediaLoading = true, mediaError = null) }
                     mediaJob?.cancel()
@@ -5269,6 +5391,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 is InboundDropPlan.ContentImport -> {
                     if (plan.items.isEmpty()) {
                         onDone()
+                        return@launch
+                    }
+                    // Other apps' content doesn't go into a root folder on a mere drop; pasting it there works.
+                    if (needsRoot(dest)) {
+                        onDone()
+                        toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
                         return@launch
                     }
                     importContentItems(plan.items, dest, onDone)
@@ -5618,7 +5746,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         syncUndo()
     }
 
-    fun undo() = replay(undoStack, redoStack, str(com.droid.wayfinder.R.string.op_undoing))
+    fun undo() {
+        // Undoing a copy into a root folder deletes it for good, so that asks first.
+        val copied = (undoStack.lastOrNull() as? Undo.Created)?.paths.orEmpty()
+        if (copied.any(::needsRoot)) showDialog(Dialog.Delete(copied, root = true)) else undoLast()
+    }
+
+    private fun undoLast() = replay(undoStack, redoStack, str(com.droid.wayfinder.R.string.op_undoing))
     fun redo() = replay(redoStack, undoStack, str(com.droid.wayfinder.R.string.op_redoing))
 
     private fun replay(from: ArrayDeque<Undo>, to: ArrayDeque<Undo>, title: String) {
@@ -5660,7 +5794,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         )
         is Undo.Created -> {
             // Local items go to the Trash so the step can be redone; network items are deleted.
-            val (remote, local) = u.paths.partition { FsPath.isRemote(it) }
+            val (remote, local) = u.paths.partition(FsPath::isRemote)
             if (remote.isNotEmpty()) ops.deletePermanently(remote, report)
             if (local.isEmpty()) null else Undo.TrashOp(
                 trash.moveToTrash(local).also { trashed -> scanLocalMediaPaths(trashed.map { it.original }) },
@@ -6058,6 +6192,16 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         return true
     }
 
+    /** In root mode, the absolute local path typed in [input] when the normal address checks would refuse it. */
+    private fun rootAddress(input: String): String? {
+        if (!rootMode || !input.startsWith("/") || input.startsWith("//") || FsPath.isZip(input)) return null
+        if (input.length > DirectoryIndex.MAX_PATH_CHARS || input.any { it < ' ' || it == '\u007f' }) return null
+        val typed = File(FsPath.normalize(input)).normalize().path
+        if (typed.split('/').any { it == ".." }) return null
+        val p = storageName(typed)
+        return p.takeIf { p != typed || needsRoot(p) }
+    }
+
     private fun navigateValidatedFromAddress(target: String, rootPathsSnap: List<String>) {
         val pickerMode = _state.value.picker?.mode
         if (!DirectoryIndex.isAllowedForPicker(target, pickerMode)) {
@@ -6175,6 +6319,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             navigateValidatedFromAddress(suggestionPath, rootPathsSnap)
             return
         }
+        // Root mode opens typed paths the checks below refuse (/data, /system, Android/data, ...).
+        rootAddress(trimmed)?.let { navigate(it); return }
         if (suggestionPath != null) {
             val direct = resolveAddress(trimmed, sNow)
             if (direct == null || FsPath.normalize(direct) == FsPath.normalize(suggestionPath)) {
@@ -7483,6 +7629,15 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             DirectoryIndex.hasRestrictedAndroidAppSegment(norm)
     }
 
+    /** True inside Wayfinder's own storage, also when reached through a link such as /data/user/0 → /data/data. */
+    private fun isOwnStorage(path: String): Boolean {
+        val canonical = FsPath.normalize(runCatching { File(path).canonicalPath }.getOrDefault(path))
+        return ownDataDirs.any { dir ->
+            val canonDir = FsPath.normalize(runCatching { File(dir).canonicalPath }.getOrDefault(dir))
+            FsPath.isWithin(dir, FsPath.normalize(path)) || FsPath.isWithin(canonDir, canonical) || FsPath.isWithin(dir, canonical)
+        }
+    }
+
     /** True for files in the app's internal/device-protected storage (resolving links) or system private roots. */
     private fun isPrivatePath(path: String): Boolean {
         if (isLexicalPrivateLocalPath(path)) return true
@@ -7494,12 +7649,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
     }
 
-    private fun isUnsafeLocalLoadTarget(path: String, stopRoots: Collection<String>): Boolean {
+    private fun isUnsafeLocalLoadTarget(path: String, stopRoots: Collection<String>, external: Boolean = false): Boolean {
         if (isStagedViewArchiveZip(path)) {
             val stagedArchiveDir = FsPath.normalize(File(app.cacheDir, "view-archive").path)
             val archiveFile = FsPath.normalize(FsPath.zipSplit(path)!!.first)
             return FileInfo.isSymlink(stagedArchiveDir) || FileInfo.isSymlink(archiveFile)
         }
+        // Root mode opens any folder the user browses to, except Wayfinder's own; locations other apps ask for are still checked.
+        if (!external && needsRoot(path)) return isOwnStorage(path)
         return isUnsafeLocalAddressTarget(path, stopRoots)
     }
 

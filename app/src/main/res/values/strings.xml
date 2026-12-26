@@ -1258,4 +1258,35 @@
     <string name="kind_apk" description="Display label for an Android application package file item. [CHAR_LIMIT=25]">Android app</string>
     <string name="kind_text" description="Display label for a plain text file item. [CHAR_LIMIT=25]">Text file</string>
     <string name="kind_other" description="Display label for a generic file item. [CHAR_LIMIT=20]">File</string>
+    <string name="settings_root_title" description="Settings switch title: use root (superuser) access to open protected folders. [CHAR_LIMIT=30]">Root access</string>
+    <string name="settings_root_subtitle" description="Explains the root access switch. Android/data, /data, /system, Magisk, KernelSU and APatch are names: keep them. [CHAR_LIMIT=200]">Open folders Android blocks, such as Android/data, /data and /system. Needs a rooted device (Magisk, KernelSU or APatch).</string>
+    <string name="settings_root_waiting" description="Shown under the root access switch while the root manager app asks the user for permission. [CHAR_LIMIT=120]">Waiting for your root manager to allow access. Tap to cancel.</string>
+    <string name="dialog_root_title" description="Title of the warning shown before root access is turned on. [CHAR_LIMIT=50]">Turn on root access?</string>
+    <string name="dialog_root_message" description="Body of the warning shown before root access is turned on. Wayfinder is the app name. [CHAR_LIMIT=400]">Wayfinder will be able to read, change and delete any file on this device, including system files and other apps\' data. A wrong change there can break apps or stop the device from starting. Files deleted there skip the Trash.</string>
+    <string name="dialog_root_confirm" description="Button that turns root access on. [CHAR_LIMIT=25]">Turn on</string>
+    <string name="dialog_root_delete_title" description="Title of the confirmation before files are deleted with root access. [CHAR_LIMIT=50]">Delete with root access?</string>
+    <string name="dialog_root_delete_message" description="Body of the root delete confirmation; the paths are listed below it. [CHAR_LIMIT=220]">These items will be deleted permanently. Deleting the wrong file here can break apps or stop the device from starting.</string>
+    <string name="dialog_root_move_title" description="Title of the confirmation before items dropped on a folder are moved with root access. [CHAR_LIMIT=50]">Move with root access?</string>
+    <string name="dialog_root_copy_title" description="Title of the confirmation before items dropped on a folder are copied with root access. [CHAR_LIMIT=50]">Copy with root access?</string>
+    <string name="action_move" description="Button that confirms moving items with root access. [CHAR_LIMIT=20]">Move</string>
+    <string name="dialog_root_transfer_message" description="Destination folder of a move or copy with root access; the items are listed below it. %1$s is a folder path. [CHAR_LIMIT=60]">To %1$s</string>
+    <string name="nav_root" description="Sidebar label of the device's root folder (/), shown in root mode. A technical term in most languages. [CHAR_LIMIT=20]">Root</string>
+    <string name="toast_root_on" description="Toast after root access was turned on. [CHAR_LIMIT=40]">Root access on</string>
+    <string name="toast_root_no_trash" description="Toast when files that need root access are dropped on the Trash. [CHAR_LIMIT=100]">Files opened with root access can\'t go to the Trash. Use Delete instead.</string>
+    <string name="toast_root_archive" description="Toast when an archive (zip, tar) inside a folder that needs root access is opened. [CHAR_LIMIT=120]">Copy this archive to your storage first. Archives in root folders can\'t be opened in place.</string>
+    <string name="root_preview_unavailable" description="Shown instead of a preview for a file that needs root access. [CHAR_LIMIT=100]">No preview for files opened with root access. Open the file to view a copy.</string>
+    <string name="root_properties_limited" description="Note in the Properties dialog of a file that needs root access. [CHAR_LIMIT=90]">Some details aren\'t shown for files opened with root access.</string>
+    <string name="root_error_missing" description="Error: a file or folder is gone. %1$s is its name or path. [CHAR_LIMIT=60]">“%1$s” no longer exists</string>
+    <string name="root_error_denied" description="Error: the system refused access although root access is on. %1$s is a name or path. [CHAR_LIMIT=80]">Permission denied for “%1$s”, even with root access</string>
+    <string name="root_error_read_only" description="Error: a system file can't be changed. %1$s is a name or path. [CHAR_LIMIT=80]">“%1$s” is on a read-only part of the system</string>
+    <string name="root_error_exists" description="Error: the name is taken. %1$s is a name or path. [CHAR_LIMIT=60]">“%1$s” already exists</string>
+    <string name="root_error_protected" description="Error: a system folder can't be deleted, moved or renamed. %1$s is a name or path. Wayfinder is the app name. [CHAR_LIMIT=160]">“%1$s” is part of the system or has storage mounted in it, so Wayfinder won\'t delete, move or rename it</string>
+    <string name="root_error_link" description="Error: a symbolic link was not followed. %1$s is a name or path. Wayfinder is the app name. [CHAR_LIMIT=160]">“%1$s” is a link. With root access, Wayfinder doesn\'t follow links that other apps may have placed</string>
+    <string name="root_error_special" description="Error: a device, pipe or socket can't be opened as a file. %1$s is a name or path. [CHAR_LIMIT=60]">“%1$s” isn\'t a regular file</string>
+    <string name="root_error_own_files" description="Error: the app refuses to open its own private data. Wayfinder is the app name. [CHAR_LIMIT=90]">Wayfinder\'s own data can\'t be opened with root access</string>
+    <string name="root_error_off" description="Error: root access was turned off. [CHAR_LIMIT=40]">Root access is off</string>
+    <string name="root_error_unavailable" description="Error: there is no su to start. The device isn't rooted, or its root manager (KernelSU) hides su until the user allows the app there. Wayfinder is the app name. [CHAR_LIMIT=160]">Couldn\'t get root access. If this device is rooted, allow Wayfinder in your root manager, then try again.</string>
+    <string name="root_error_refused" description="Error: the root manager refused, or didn't answer. [CHAR_LIMIT=80]">Root access was denied or isn\'t available</string>
+    <string name="root_error_lost" description="Error: the helper process with root access ended unexpectedly. [CHAR_LIMIT=50]">Root access was lost</string>
+    <string name="root_error_incomplete" description="Error: a move had to copy, and the copy is missing something, so nothing was deleted. %1$s is a name or path. [CHAR_LIMIT=110]">“%1$s” couldn\'t be copied completely, so the original was kept</string>
 </resources>

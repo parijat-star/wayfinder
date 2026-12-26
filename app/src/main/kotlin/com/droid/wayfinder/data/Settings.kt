@@ -20,6 +20,11 @@ class Settings(context: Context) {
         get() = list("tabs")
         set(v) = p.edit().putString("tabs", v.joinToString("\n")).apply()
 
+    /** The [tabs] another app asked for, which root mode never serves. */
+    var externalTabs: List<String>
+        get() = list("externalTabs")
+        set(v) = p.edit().putString("externalTabs", v.joinToString("\n")).apply()
+
     var activeTab: Int
         get() = p.getInt("activeTab", 0)
         set(v) = p.edit().putInt("activeTab", v).apply()
@@ -60,6 +65,10 @@ class Settings(context: Context) {
         get() = runCatching { ThemeMode.valueOf(p.getString("theme", null) ?: "") }.getOrDefault(ThemeMode.System)
         set(v) = p.edit().putString("theme", v.name).apply()
 
+    /** Opens folders Android blocks (Android/data, /data, /system, ...) through `su`. Off unless the user turns it on. */
+    var rootAccess: Boolean
+        get() = p.getBoolean("rootAccess", false)
+        set(v) = p.edit().putBoolean("rootAccess", v).apply()
     var touchHold: TouchHold
         get() = runCatching { TouchHold.valueOf(p.getString("touchHold", null) ?: "") }.getOrDefault(TouchHold.Auto)
         set(v) = p.edit().putString("touchHold", v.name).apply()

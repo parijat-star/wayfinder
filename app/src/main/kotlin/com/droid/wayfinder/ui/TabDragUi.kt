@@ -842,6 +842,7 @@ internal fun openNewWindowOnDisplay(
     ctx: Context,
     path: String?,
     targetDisplayId: Int? = null,
+    external: Boolean = false,
 ): Boolean {
     val targetDisplay = if (targetDisplayId != null) {
         val found = ConnectedDisplays.findValidDisplay(ctx, targetDisplayId)
@@ -855,7 +856,7 @@ internal fun openNewWindowOnDisplay(
     val intent = Intent(ctx, MainActivity::class.java)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NEW_TASK)
         .putExtra(BrowserViewModel.EXTRA_NEW_WINDOW, true)
-    if (path != null) intent.putExtra(BrowserViewModel.EXTRA_PATH, path)
+    if (path != null) intent.putExtra(BrowserViewModel.EXTRA_PATH, path).putExtra(BrowserViewModel.EXTRA_USER_PATH, !external)
     IntentGuard.sign(ctx, intent)
 
     return try {

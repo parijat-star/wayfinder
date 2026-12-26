@@ -21,6 +21,8 @@ interface FileSystem {
     fun move(src: String, dstPath: String): Boolean = false
     fun openInput(path: String): InputStream
     fun openOutput(path: String): OutputStream
+    /** Served with root: copies don't follow links here, and a move that had to copy is checked before the source goes. */
+    fun isPrivileged(path: String): Boolean = false
 }
 
 /** A network / provider-backed file system that may cache connections per credential key. */
