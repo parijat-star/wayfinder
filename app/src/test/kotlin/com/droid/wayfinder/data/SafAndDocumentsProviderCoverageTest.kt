@@ -294,6 +294,22 @@ class SafAndDocumentsProviderCoverageTest {
         saf.delete("saf://work/Specs/renamed.txt")
         assertNull(saf.stat("saf://work/Specs/renamed.txt"))
 
+        for (rootPath in listOf("saf://work", "saf://work/")) {
+            try {
+                saf.delete(rootPath)
+                org.junit.Assert.fail("Expected SAF root delete($rootPath) to throw")
+            } catch (e: IOException) {
+                assertTrue(e.message!!.contains("SAF mount root"))
+            }
+            try {
+                saf.rename(rootPath, "renamed")
+                org.junit.Assert.fail("Expected SAF root rename($rootPath) to throw")
+            } catch (e: IOException) {
+                assertTrue(e.message!!.contains("SAF mount root"))
+            }
+        }
+        assertNotNull(saf.stat("saf://work"))
+
         // guard error translation
         provider.throwSecurityOnQuery = true
         saf.disconnect("work")
@@ -316,13 +332,19 @@ class SafAndDocumentsProviderCoverageTest {
 
         // Also exercise SystemDocumentsBridge and DocFileSystem against the same provider
         val pm = shadowOf(context.packageManager)
-        val resolveInfo = ResolveInfo().apply {
-            providerInfo = ProviderInfo().apply {
-                this.authority = authority
-                packageName = context.packageName
-                name = InMemorySafProvider::class.java.name
+        val providerInfo = ProviderInfo().apply {
+            this.authority = authority
+            packageName = "com.example.saf"
+            name = InMemorySafProvider::class.java.name
+            applicationInfo = android.content.pm.ApplicationInfo().apply {
+                packageName = "com.example.saf"
+                flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM
             }
         }
+        val resolveInfo = ResolveInfo().apply {
+            this.providerInfo = providerInfo
+        }
+        pm.addOrUpdateProvider(providerInfo)
         pm.addResolveInfoForIntent(Intent("android.content.action.DOCUMENTS_PROVIDER"), resolveInfo)
 
         val discovered = SystemDocumentsBridge.discoverRoots(context)

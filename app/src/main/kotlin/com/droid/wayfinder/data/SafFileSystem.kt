@@ -346,17 +346,21 @@ class SafFileSystem(context: Context, private val mounts: () -> List<SafMount>) 
     }
 
     override fun delete(path: String) = guard("Couldn't delete ${FsPath.name(path)}") {
-        val m = mountOf(path)
-        val id = resolve(m, path) ?: return@guard
-        if (!DocumentsContract.deleteDocument(cr, docUri(m, id))) throw IOException("The provider refused to delete ${FsPath.name(path)}")
-        invalidate(FsPath.normalize(path))
+        val norm = FsPath.normalize(path)
+        if (RemoteUri.relOf(norm).isEmpty()) throw IOException("Cannot delete SAF mount root")
+        val m = mountOf(norm)
+        val id = resolve(m, norm) ?: return@guard
+        if (!DocumentsContract.deleteDocument(cr, docUri(m, id))) throw IOException("The provider refused to delete ${FsPath.name(norm)}")
+        invalidate(norm)
     }
 
     override fun rename(path: String, newName: String): String = guard("Couldn't rename ${FsPath.name(path)}") {
         if (!FsPath.isSafeName(newName)) throw IOException("Invalid name")
-        val m = mountOf(path)
         val p = FsPath.normalize(path)
-        val dst = FsPath.child(FsPath.parent(p)!!, newName)
+        if (RemoteUri.relOf(p).isEmpty()) throw IOException("Cannot rename SAF mount root")
+        val m = mountOf(p)
+        val parent = FsPath.parent(p) ?: throw IOException("Cannot rename SAF mount root")
+        val dst = FsPath.child(parent, newName)
         if (exists(dst)) throw IOException("\"$newName\" already exists")
         val id = resolve(m, p) ?: throw IOException("${FsPath.name(p)} no longer exists")
         val newUri = DocumentsContract.renameDocument(cr, docUri(m, id), newName)

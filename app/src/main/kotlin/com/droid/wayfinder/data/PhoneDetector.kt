@@ -19,6 +19,7 @@ import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import androidx.core.content.ContextCompat
 import com.droid.wayfinder.ui.Mount
+import java.util.Locale
 
 object PhoneDetector {
     /** System DocumentsProvider authority for wireless Cross-Device / Exo phone file access on Googlebooks. */
@@ -31,9 +32,12 @@ object PhoneDetector {
 
     fun isPhoneAuthority(authority: String?): Boolean {
         if (authority.isNullOrBlank()) return false
-        val clean = authority.substringAfter('@').lowercase()
-        return clean in PHONE_AUTHORITIES || clean.contains("quickaccess") || clean.contains("mtp.documents")
+        val clean = authority.substringAfter('@').lowercase(Locale.ROOT)
+        return clean in PHONE_AUTHORITIES
     }
+
+    fun isMtpAuthority(authority: String?): Boolean =
+        authority?.substringAfter('@')?.equals(MTP_AUTHORITY, ignoreCase = true) == true
 
     /**
      * True when Googlebook Cross-Device Quick Access (`com.google.ambient.streaming.multidevicesync.quickaccess`)
@@ -42,7 +46,9 @@ object PhoneDetector {
      * (which do not hold signature-only `MANAGE_DOCUMENTS`) to detect Cross-Device phone file support.
      */
     fun isQuickAccessProviderAvailable(context: Context): Boolean = runCatching {
-        context.packageManager.resolveContentProvider(QUICK_ACCESS_AUTHORITY, 0) != null
+        SystemDocumentsBridge.isSystemProviderInfo(
+            context.packageManager.resolveContentProvider(QUICK_ACCESS_AUTHORITY, 0),
+        )
     }.getOrDefault(false)
 
     /**
@@ -106,9 +112,10 @@ object PhoneDetector {
         if (mounts.any { isPhoneMount(it) }) return true
 
         // 2. Check direct system DocumentsProvider roots for QuickAccess or MTP
+        val usbDisallowed = GooglebookEcosystem.isUsbFileTransferDisallowed(context)
         val hasProviderRoot = runCatching {
             SystemDocumentsBridge.discoverRoots(context).any { r ->
-                isPhoneAuthority(r.authority) || isPhoneMount(r.title)
+                isPhoneAuthority(r.authority) && (!usbDisallowed || !isMtpAuthority(r.authority))
             }
         }.getOrDefault(false)
         if (hasProviderRoot) return true
@@ -133,17 +140,18 @@ object PhoneDetector {
         safMounts: List<SafMount> = emptyList(),
         isSafMountReachable: (SafMount) -> Boolean = { isSafPhoneMountReachable(context, it) },
     ): PairedPhone? {
+        val usbDisallowed = GooglebookEcosystem.isUsbFileTransferDisallowed(context)
+        val mediaDisallowed = GooglebookEcosystem.isPhysicalMediaMountDisallowed(context)
+
         // 1. Check direct system DocumentsProvider roots (QuickAccessDocumentsProvider & MtpDocumentsProvider)
         runCatching {
             val roots = SystemDocumentsBridge.discoverRoots(context)
             val phoneRoot = roots.firstOrNull { r ->
-                r.authority == QUICK_ACCESS_AUTHORITY || r.authority == MTP_AUTHORITY
-            } ?: roots.firstOrNull { r ->
-                isPhoneAuthority(r.authority) || (r.authority != GoogleDriveManager.DOCS_AUTHORITY && isPhoneMount(r.title))
+                isPhoneAuthority(r.authority) && (!usbDisallowed || !isMtpAuthority(r.authority))
             }
             if (phoneRoot != null) {
                 val path = "doc://${phoneRoot.authority}/${phoneRoot.documentId}"
-                val transport = if (phoneRoot.authority.contains("mtp", ignoreCase = true)) {
+                val transport = if (isMtpAuthority(phoneRoot.authority)) {
                     PhoneTransport.USB_MTP
                 } else {
                     PhoneTransport.QUICK_ACCESS
@@ -168,11 +176,15 @@ object PhoneDetector {
         for (sm in safMounts) {
             val uriAuth = runCatching { Uri.parse(sm.uri).authority }.getOrNull()
             if (isPhoneAuthority(uriAuth) || isPhoneMount(sm.label)) {
+                if (usbDisallowed && isMtpAuthority(uriAuth)) {
+                    unreachableSafPaths += sm.path
+                    continue
+                }
                 if (!isSafMountReachable(sm)) {
                     unreachableSafPaths += sm.path
                     continue
                 }
-                val transport = if (uriAuth?.contains("mtp", ignoreCase = true) == true) {
+                val transport = if (isMtpAuthority(uriAuth)) {
                     PhoneTransport.USB_MTP
                 } else {
                     PhoneTransport.QUICK_ACCESS
@@ -207,22 +219,24 @@ object PhoneDetector {
         }
 
         // 4. Check StorageManager secondary storage volumes for removable / MTP phone volumes
-        runCatching {
-            val sm = context.getSystemService(StorageManager::class.java)
-            for (vol in sm.storageVolumes) {
-                if (vol.isPrimary) continue
-                val desc = runCatching { vol.getDescription(context) }.getOrNull().orEmpty()
-                val dirPath = vol.directory?.path ?: continue
-                if (isPhoneMount(desc) || isPhoneMount(vol.mediaStoreVolumeName.orEmpty())) {
-                    return PairedPhone(
-                        name = desc.ifBlank { "Connected Phone" },
-                        subtitle = "Internal storage",
-                        path = dirPath,
-                        isConnected = true,
-                        authority = null,
-                        isMounted = true,
-                        transport = PhoneTransport.STORAGE_VOLUME,
-                    )
+        if (!mediaDisallowed && !usbDisallowed) {
+            runCatching {
+                val sm = context.getSystemService(StorageManager::class.java)
+                for (vol in sm.storageVolumes) {
+                    if (vol.isPrimary) continue
+                    val desc = runCatching { vol.getDescription(context) }.getOrNull().orEmpty()
+                    val dirPath = vol.directory?.path ?: continue
+                    if (isPhoneMount(desc) || isPhoneMount(vol.mediaStoreVolumeName.orEmpty())) {
+                        return PairedPhone(
+                            name = desc.ifBlank { "Connected Phone" },
+                            subtitle = "Internal storage",
+                            path = dirPath,
+                            isConnected = true,
+                            authority = null,
+                            isMounted = true,
+                            transport = PhoneTransport.STORAGE_VOLUME,
+                        )
+                    }
                 }
             }
         }

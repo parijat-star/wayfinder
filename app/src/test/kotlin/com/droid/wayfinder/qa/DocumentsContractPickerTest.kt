@@ -49,27 +49,39 @@ class DocumentsContractPickerTest {
     @After fun tearDown() { harnesses.forEach { it.close() } }
 
     @Test fun documentsContractUriRoundTripForPrimarySecondaryAndDocPaths() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
         val primaryRoot = Environment.getExternalStorageDirectory().canonicalPath
+        org.robolectric.Shadows.shadowOf(ctx.packageManager).addOrUpdateProvider(
+            android.content.pm.ProviderInfo().apply {
+                authority = "com.google.android.apps.docs.storage"
+                packageName = "com.google.android.apps.docs"
+                name = "com.google.android.apps.docs.StorageProvider"
+                applicationInfo = android.content.pm.ApplicationInfo().apply {
+                    packageName = "com.google.android.apps.docs"
+                    flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM
+                }
+            },
+        )
 
         // 1. Primary storage file -> single Document URI -> back to Wayfinder path
         val fileUri = SystemDocumentsBridge.toDocumentsContractUri("$primaryRoot/Download/report.pdf", tree = false, primaryStorageRoot = primaryRoot)
         assertNotNull(fileUri)
         assertEquals(SystemDocumentsBridge.EXTERNAL_STORAGE_AUTHORITY, fileUri!!.authority)
         assertEquals("primary:Download/report.pdf", DocumentsContract.getDocumentId(fileUri))
-        assertEquals("$primaryRoot/Download/report.pdf", SystemDocumentsBridge.toWayfinderPath(fileUri, primaryStorageRoot = primaryRoot))
+        assertEquals("$primaryRoot/Download/report.pdf", SystemDocumentsBridge.toWayfinderPath(ctx, fileUri, primaryStorageRoot = primaryRoot))
 
         // 2. Primary storage folder -> Tree Document URI -> back to Wayfinder path
         val treeUri = SystemDocumentsBridge.toDocumentsContractUri("$primaryRoot/Documents/Projects", tree = true, primaryStorageRoot = primaryRoot)
         assertNotNull(treeUri)
         assertTrue(DocumentsContract.isTreeUri(treeUri!!))
         assertEquals("primary:Documents/Projects", DocumentsContract.getTreeDocumentId(treeUri))
-        assertEquals("$primaryRoot/Documents/Projects", SystemDocumentsBridge.toWayfinderPath(treeUri, primaryStorageRoot = primaryRoot))
+        assertEquals("$primaryRoot/Documents/Projects", SystemDocumentsBridge.toWayfinderPath(ctx, treeUri, primaryStorageRoot = primaryRoot))
 
         // 3. Secondary volume (/storage/ABCD-1234/DCIM/Camera) -> ExternalStorageProvider URI -> back to Wayfinder path
         val sdUri = SystemDocumentsBridge.toDocumentsContractUri("/storage/ABCD-1234/DCIM/Camera", tree = true, primaryStorageRoot = primaryRoot)
         assertNotNull(sdUri)
         assertEquals("ABCD-1234:DCIM/Camera", DocumentsContract.getTreeDocumentId(sdUri!!))
-        assertEquals("/storage/ABCD-1234/DCIM/Camera", SystemDocumentsBridge.toWayfinderPath(sdUri, primaryStorageRoot = primaryRoot))
+        assertEquals("/storage/ABCD-1234/DCIM/Camera", SystemDocumentsBridge.toWayfinderPath(ctx, sdUri, primaryStorageRoot = primaryRoot))
 
         // 4. doc:// opaque provider path -> DocumentsContract URI -> back to doc:// path
         val docPath = "doc://com.google.android.apps.docs.storage/opaque_folder_99"
@@ -79,7 +91,7 @@ class DocumentsContractPickerTest {
         assertEquals("opaque_folder_99", DocumentsContract.getTreeDocumentId(docTreeUri))
         assertEquals(
             "doc://com.google.android.apps.docs.storage/opaque_folder_99",
-            SystemDocumentsBridge.toWayfinderPath(docTreeUri, primaryStorageRoot = primaryRoot),
+            SystemDocumentsBridge.toWayfinderPath(ctx, docTreeUri, primaryStorageRoot = primaryRoot),
         )
     }
 
@@ -127,7 +139,17 @@ class DocumentsContractPickerTest {
             }
         }
         val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
-        provider.attachInfo(ctx, android.content.pm.ProviderInfo().apply { this.authority = authority })
+        val pi = android.content.pm.ProviderInfo().apply {
+            this.authority = authority
+            packageName = "com.android.mtp"
+            name = "com.android.mtp.MtpDocumentsProvider"
+            applicationInfo = android.content.pm.ApplicationInfo().apply {
+                packageName = "com.android.mtp"
+                flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM
+            }
+        }
+        provider.attachInfo(ctx, pi)
+        org.robolectric.Shadows.shadowOf(ctx.packageManager).addOrUpdateProvider(pi)
         org.robolectric.shadows.ShadowContentResolver.registerProviderInternal(authority, provider)
 
         val docFs = DocFileSystem(ctx)
@@ -229,6 +251,10 @@ class DocumentsContractPickerTest {
             activityInfo = android.content.pm.ActivityInfo().apply {
                 packageName = "com.google.android.documentsui"
                 name = "com.android.documentsui.picker.PickActivity"
+                applicationInfo = android.content.pm.ApplicationInfo().apply {
+                    packageName = "com.google.android.documentsui"
+                    flags = android.content.pm.ApplicationInfo.FLAG_SYSTEM
+                }
             }
         }
         val baseIntent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {

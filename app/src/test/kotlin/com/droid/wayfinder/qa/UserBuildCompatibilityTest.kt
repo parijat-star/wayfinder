@@ -162,6 +162,7 @@ class UserBuildCompatibilityTest {
                 grantUriPermissions = true
                 applicationInfo = ApplicationInfo().apply {
                     packageName = guestComp.packageName
+                    flags = ApplicationInfo.FLAG_SYSTEM
                 }
             },
         )
@@ -194,7 +195,10 @@ class UserBuildCompatibilityTest {
                 packageName = docUiPkg
                 name = docUiCls
                 exported = true
-                applicationInfo = ApplicationInfo().apply { packageName = docUiPkg }
+                applicationInfo = ApplicationInfo().apply {
+                    packageName = docUiPkg
+                    flags = ApplicationInfo.FLAG_SYSTEM
+                }
             },
         )
         shadowPm.addIntentFilterForActivity(
@@ -213,7 +217,10 @@ class UserBuildCompatibilityTest {
                 authority = PhoneDetector.QUICK_ACCESS_AUTHORITY
                 exported = true
                 grantUriPermissions = true
-                applicationInfo = ApplicationInfo().apply { packageName = qaComp.packageName }
+                applicationInfo = ApplicationInfo().apply {
+                    packageName = qaComp.packageName
+                    flags = ApplicationInfo.FLAG_SYSTEM
+                }
             },
         )
         shadowPm.addIntentFilterForProvider(qaComp, android.content.IntentFilter(DocumentsContract.PROVIDER_INTERFACE))
@@ -286,7 +293,10 @@ class UserBuildCompatibilityTest {
                 grantUriPermissions = true
                 readPermission = "android.permission.MANAGE_DOCUMENTS"
                 writePermission = "android.permission.MANAGE_DOCUMENTS"
-                applicationInfo = ApplicationInfo().apply { packageName = qaComp.packageName }
+                applicationInfo = ApplicationInfo().apply {
+                    packageName = qaComp.packageName
+                    flags = ApplicationInfo.FLAG_SYSTEM
+                }
             },
         )
         assertTrue(PhoneDetector.isQuickAccessProviderAvailable(app))
@@ -299,7 +309,10 @@ class UserBuildCompatibilityTest {
                 packageName = docUiPkg
                 name = filesCls
                 exported = true
-                applicationInfo = ApplicationInfo().apply { packageName = docUiPkg }
+                applicationInfo = ApplicationInfo().apply {
+                    packageName = docUiPkg
+                    flags = ApplicationInfo.FLAG_SYSTEM
+                }
             },
         )
         shadowPm.addIntentFilterForActivity(
