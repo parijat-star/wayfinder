@@ -198,28 +198,31 @@ class OneDriveAuthAndStoreTest {
         assertNotNull(capturedCodeVerifier)
         assertEquals(launchedChallenge, OneDriveAuthManager.computeCodeChallengeS256(capturedCodeVerifier!!))
 
-        // Verify CSRF state mismatch is strictly rejected
-        try {
-            auth.authorizeViaLoopback(
-                clientIdInput = clientId,
-                timeoutMillis = 10_000L,
-                onLaunchBrowser = { authUrl ->
-                    val query = URL(authUrl).query.split('&').associate {
-                        val idx = it.indexOf('=')
-                        URLDecoder.decode(it.substring(0, idx), "UTF-8") to URLDecoder.decode(it.substring(idx + 1), "UTF-8")
-                    }
-                    val redirectUri = query.getValue("redirect_uri")
-                    Thread {
-                        val cb = URL("$redirectUri?code=AUTH_CODE_XYZ&state=FORGED_STATE").openConnection() as HttpURLConnection
-                        assertEquals(400, cb.responseCode)
-                        cb.disconnect()
-                    }.start()
-                },
-            )
-            fail("Expected IOException on OAuth state mismatch")
-        } catch (e: IOException) {
-            assertTrue(e.message.orEmpty().contains("state mismatch", ignoreCase = true))
-        }
+        // Verify CSRF state mismatch returns HTTP 400 without aborting the active sign-in listener.
+        var badStatus = -1
+        val afterBadState = auth.authorizeViaLoopback(
+            clientIdInput = clientId,
+            timeoutMillis = 10_000L,
+            onLaunchBrowser = { authUrl ->
+                val query = URL(authUrl).query.split('&').associate {
+                    val idx = it.indexOf('=')
+                    URLDecoder.decode(it.substring(0, idx), "UTF-8") to URLDecoder.decode(it.substring(idx + 1), "UTF-8")
+                }
+                val redirectUri = query.getValue("redirect_uri")
+                val validState = query.getValue("state")
+                Thread {
+                    val badCb = URL("$redirectUri?code=AUTH_CODE_BAD&state=FORGED_STATE").openConnection() as HttpURLConnection
+                    badStatus = badCb.responseCode
+                    badCb.disconnect()
+
+                    val goodCb = URL("$redirectUri?code=AUTH_CODE_GOOD&state=$validState").openConnection() as HttpURLConnection
+                    assertEquals(200, goodCb.responseCode)
+                    goodCb.disconnect()
+                }.start()
+            },
+        )
+        assertEquals(400, badStatus)
+        assertEquals("alex@outlook.com", afterBadState.accountId)
     }
 
     @Test

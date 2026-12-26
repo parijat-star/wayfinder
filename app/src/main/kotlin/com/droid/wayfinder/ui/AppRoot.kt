@@ -461,7 +461,7 @@ fun AppRoot(vm: BrowserViewModel) {
                 is UiEvent.OpenExternalUrl -> {
                     val uri = runCatching { android.net.Uri.parse(e.url) }.getOrNull()
                     val scheme = uri?.scheme?.lowercase()
-                    if (uri != null && (scheme == "https" || scheme == "http")) {
+                    if (uri != null && scheme == "https") {
                         try {
                             ctx.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                         } catch (_: Exception) {

@@ -136,7 +136,9 @@ class DropboxRestFileSystem(
     private val binaryMedia: MediaType = "application/octet-stream".toMediaType()
 
     override fun disconnect(key: String) {
-        val accountId = key.removePrefix("${RemoteUri.DROPBOX_SCHEME}://").substringBefore('/')
+        val prefix = "${RemoteUri.DROPBOX_SCHEME}://"
+        val stripped = if (key.startsWith(prefix, ignoreCase = true)) key.substring(prefix.length) else key
+        val accountId = DropboxAccountStore.sanitizeAccountKey(stripped.substringBefore('/'))
         if (accountId.isNotBlank()) auth.invalidateAccessToken(accountId)
         http.connectionPool.evictAll()
     }

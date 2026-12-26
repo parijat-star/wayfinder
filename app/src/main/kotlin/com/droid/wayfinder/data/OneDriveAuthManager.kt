@@ -3,6 +3,7 @@
 
 package com.droid.wayfinder.data
 
+import com.droid.wayfinder.BuildConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -10,16 +11,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
-import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.InputStreamReader
+import java.io.InputStream
 import java.net.BindException
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -31,6 +31,7 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class OneDriveDeviceCodeSession(
     val clientId: String,
@@ -80,10 +81,28 @@ class OneDriveAuthManager(
     companion object {
         const val DEFAULT_AUTH_BASE_URL = "https://login.microsoftonline.com/common/oauth2/v2.0"
         const val DEFAULT_GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
-        const val BUNDLED_PUBLIC_CLIENT_ID = "d9327cab-9197-4495-be6d-e0e57f6a0106"
+        const val BUNDLED_PUBLIC_CLIENT_ID = BuildConfig.ONEDRIVE_CLIENT_ID
+        private const val MAX_LOOPBACK_LINE_BYTES = 8 * 1024
+        private const val MAX_LOOPBACK_HEADERS = 64
+        private const val MAX_LOOPBACK_TOTAL_BYTES = 32 * 1024
         const val SCOPES = "Files.ReadWrite User.Read offline_access"
         const val ENTRA_PORTAL_URL =
             "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
+        internal const val DEFAULT_DEVICE_VERIFICATION_URI = "https://microsoft.com/devicelogin"
+
+        internal fun sanitizeVerificationUri(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return DEFAULT_DEVICE_VERIFICATION_URI
+            val parsed = runCatching { trimmed.toHttpUrl() }.getOrNull() ?: return DEFAULT_DEVICE_VERIFICATION_URI
+            if (parsed.scheme != "https") return DEFAULT_DEVICE_VERIFICATION_URI
+            if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return DEFAULT_DEVICE_VERIFICATION_URI
+            val host = parsed.host.lowercase()
+            val allowed = host == "microsoft.com" ||
+                host.endsWith(".microsoft.com") ||
+                host == "microsoftonline.com" ||
+                host.endsWith(".microsoftonline.com")
+            return if (allowed) trimmed else DEFAULT_DEVICE_VERIFICATION_URI
+        }
 
         private val UUID_REGEX =
             Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -108,6 +127,39 @@ class OneDriveAuthManager(
             val bytes = ByteArray(24)
             random.nextBytes(bytes)
             return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        }
+
+        internal fun readBoundedLine(
+            socket: Socket,
+            input: InputStream,
+            deadlineNs: Long,
+            remainingTotalBytes: Int,
+        ): Pair<String, Int>? {
+            val maxBytes = minOf(MAX_LOOPBACK_LINE_BYTES, remainingTotalBytes)
+            val buf = ByteArrayOutputStream()
+            var consumed = 0
+            var sawCr = false
+            while (true) {
+                val remNs = deadlineNs - System.nanoTime()
+                if (remNs <= 0L) throw SocketTimeoutException("Loopback callback read timed out")
+                socket.soTimeout = ((remNs + 999_999L) / 1_000_000L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+                val b = input.read()
+                if (b < 0) {
+                    if (consumed == 0) return null
+                    throw IOException("Unexpected EOF in loopback callback")
+                }
+                consumed++
+                if (consumed > maxBytes) {
+                    throw IOException("Loopback callback exceeded header byte limit")
+                }
+                if (b == '\n'.code) {
+                    val bytes = buf.toByteArray()
+                    val len = if (sawCr && bytes.isNotEmpty()) bytes.size - 1 else bytes.size
+                    return String(bytes, 0, len, Charsets.UTF_8) to consumed
+                }
+                sawCr = (b == '\r'.code)
+                buf.write(b)
+            }
         }
 
         internal fun parseCallbackQuery(requestLine: String): Map<String, String> {
@@ -143,8 +195,7 @@ class OneDriveAuthManager(
                 ServerSocket(0, 1, ipv6).use { true }
             }.getOrDefault(false)
 
-            var fallbackV4: ServerSocket? = null
-            repeat(8) { attempt ->
+            repeat(8) {
                 val v4 = if (ipv4 != null) {
                     try {
                         ServerSocket(0, backlog, ipv4)
@@ -170,17 +221,12 @@ class OneDriveAuthManager(
                     val v6 = ServerSocket(port, backlog, ipv6)
                     return LoopbackListenerGroup(port, listOf(v4, v6))
                 } catch (_: BindException) {
-                    if (attempt == 7) {
-                        fallbackV4 = v4
-                    } else {
-                        runCatching { v4.close() }
-                    }
+                    runCatching { v4.close() }
                 } catch (_: IOException) {
                     return LoopbackListenerGroup(port, listOf(v4))
                 }
             }
-            val v4 = fallbackV4 ?: ServerSocket(0, backlog, ipv4!!)
-            return LoopbackListenerGroup(v4.localPort, listOf(v4))
+            throw IOException("Could not bind a free port on both 127.0.0.1 and ::1.")
         }
     }
 
@@ -284,25 +330,42 @@ class OneDriveAuthManager(
                         }
                         srv.soTimeout = remainingMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
                         val rawClient = srv.accept()
-                        activeClients += rawClient
-                        launch {
-                            try {
-                                clientSem.withPermit {
-                                    rawClient.use { socket ->
-                                        val step = handleLoopbackSocket(socket, expectedState, clientReadTimeoutMs)
-                                        if (step != null) {
-                                            step.fold(
-                                                onSuccess = { outcome.complete(it) },
-                                                onFailure = { outcome.completeExceptionally(it) },
-                                            )
-                                            listeners.close()
-                                        }
-                                    }
-                                }
-                            } finally {
+                        if (!clientSem.tryAcquire()) {
+                            runCatching { rawClient.close() }
+                            continue
+                        }
+                        val released = AtomicBoolean(false)
+                        fun releaseClient() {
+                            if (released.compareAndSet(false, true)) {
                                 activeClients -= rawClient
                                 runCatching { rawClient.close() }
+                                clientSem.release()
                             }
+                        }
+                        activeClients += rawClient
+                        try {
+                            val clientJob = launch {
+                                try {
+                                    if (!outcome.isCompleted) {
+                                        rawClient.use { socket ->
+                                            val step = handleLoopbackSocket(socket, expectedState, clientReadTimeoutMs)
+                                            if (step != null) {
+                                                step.fold(
+                                                    onSuccess = { outcome.complete(it) },
+                                                    onFailure = { outcome.completeExceptionally(it) },
+                                                )
+                                                listeners.close()
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    releaseClient()
+                                }
+                            }
+                            clientJob.invokeOnCompletion { releaseClient() }
+                        } catch (t: Throwable) {
+                            releaseClient()
+                            throw t
                         }
                     }
                 } catch (e: SocketTimeoutException) {
@@ -339,19 +402,25 @@ class OneDriveAuthManager(
         // Defense-in-depth: enforce loopback-only peer addresses across both IPv4 (127.0.0.1) and IPv6 (::1).
         if (socket.inetAddress?.isLoopbackAddress != true) return null
         val requestLine = try {
-            socket.soTimeout = clientReadTimeoutMs.coerceAtLeast(50)
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-            val firstLine = reader.readLine().orEmpty()
+            val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(clientReadTimeoutMs.coerceAtLeast(50).toLong())
+            val input = socket.getInputStream().buffered(4096)
+            var remainingBytes = MAX_LOOPBACK_TOTAL_BYTES
+            val first = readBoundedLine(socket, input, deadlineNs, remainingBytes) ?: return null
+            val firstLine = first.first
+            remainingBytes -= first.second
             if (firstLine.isBlank()) {
                 return null
             }
+            var headerCount = 0
             while (true) {
-                val headerLine = reader.readLine() ?: break
-                if (headerLine.isEmpty()) break
+                val next = readBoundedLine(socket, input, deadlineNs, remainingBytes) ?: break
+                remainingBytes -= next.second
+                if (next.first.isEmpty()) break
+                if (++headerCount > MAX_LOOPBACK_HEADERS) return null
             }
             firstLine
         } catch (_: IOException) {
-            // Ignore idle browser TCP preconnect timeouts and client RST disconnects without aborting sign-in.
+            // Ignore idle browser TCP preconnect timeouts, oversized headers, and disconnects without aborting sign-in.
             return null
         }
         val reqTarget = requestLine.split(' ').getOrNull(1).orEmpty()
@@ -376,10 +445,10 @@ class OneDriveAuthManager(
         val code = params["code"]
 
         val (statusLine, htmlBody, result) = when {
-            !stateValid -> Triple(
+            !stateValid -> Triple<String, String, Result<String>?>(
                 "HTTP/1.1 400 Bad Request",
                 loopbackHtml(false, "Sign-in state mismatch", "Please return to Wayfinder and try signing in again."),
-                Result.failure<String>(IOException("OAuth state mismatch (possible CSRF or stale tab)")),
+                null,
             )
             !error.isNullOrBlank() -> Triple(
                 "HTTP/1.1 400 Bad Request",
@@ -441,7 +510,7 @@ class OneDriveAuthManager(
             val json = JSONObject(raw)
             val deviceCode = json.optString("device_code")
             val userCode = json.optString("user_code")
-            val verificationUri = json.optString("verification_uri").ifBlank { "https://microsoft.com/devicelogin" }
+            val verificationUri = sanitizeVerificationUri(json.optString("verification_uri"))
             if (deviceCode.isBlank() || userCode.isBlank()) {
                 throw IOException("Unexpected device-code response from Microsoft.")
             }
@@ -530,7 +599,7 @@ class OneDriveAuthManager(
             val current = store.getTokens(key)
                 ?: throw RemoteAuthException(
                     "${RemoteUri.ONEDRIVE_SCHEME}://$key",
-                    IOException("Not signed in to OneDrive ($key). Please sign in again."),
+                    IOException("Not signed in to OneDrive. Please sign in again."),
                 )
             if (current.accessToken.isNotBlank() && clockMillis() + 60_000L < current.expiresAtMillis) {
                 return current.accessToken
@@ -538,7 +607,7 @@ class OneDriveAuthManager(
             if (current.refreshToken.isBlank()) {
                 throw RemoteAuthException(
                     "${RemoteUri.ONEDRIVE_SCHEME}://$key",
-                    IOException("OneDrive session expired for $key. Please sign in again."),
+                    IOException("OneDrive session expired. Please sign in again."),
                 )
             }
             val acc = store.getAccount(key)
@@ -546,7 +615,7 @@ class OneDriveAuthManager(
             if (!isValidClientId(clientId)) {
                 throw RemoteAuthException(
                     "${RemoteUri.ONEDRIVE_SCHEME}://$key",
-                    IOException("Missing Microsoft Entra Client ID for OneDrive ($key)."),
+                    IOException("Missing Microsoft Entra Client ID for OneDrive."),
                 )
             }
 
@@ -568,7 +637,7 @@ class OneDriveAuthManager(
                     if (resp.code == 400 || resp.code == 401) {
                         throw RemoteAuthException(
                             "${RemoteUri.ONEDRIVE_SCHEME}://$key",
-                            IOException("OneDrive authorization expired for ${acc?.email ?: key}: ${extractOAuthError(raw)}"),
+                            IOException("OneDrive authorization expired: ${extractOAuthError(raw)}"),
                         )
                     }
                     throw IOException("Couldn't refresh OneDrive token (HTTP ${resp.code}): ${extractOAuthError(raw)}")

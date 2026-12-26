@@ -20,7 +20,8 @@ class ReleaseConfigSecurityTest {
             fail("Expected IOException when AccountManager is unavailable")
         } catch (e: IOException) {
             val msg = e.message.orEmpty()
-            assertTrue(msg.contains("user@example.com"))
+            assertTrue(msg.contains("Google Drive authorization required"))
+            assertFalse("Error message must not leak raw email", msg.contains("user@example.com"))
             assertFalse("Error message must not contain hardcoded developer SHA-1", msg.contains("43:ED:0A:A8"))
         }
     }

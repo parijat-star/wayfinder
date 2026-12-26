@@ -15,6 +15,14 @@ object GoogleDriveManager {
     private val MULTI_USER_CONTENT_PREFIX = Regex("(?i)content://\\d+@")
     private val DRIVE_ACCOUNT_ID_REGEX = Regex("acc=(\\d+);")
 
+    /** True when [uriString] has a `content://` authority matching [DOCS_AUTHORITY] (with optional `<userId>@` prefix). */
+    internal fun isDriveDocumentUri(uriString: String?): Boolean {
+        if (uriString.isNullOrBlank()) return false
+        val parsed = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
+        val authority = parsed.authority?.substringAfterLast('@') ?: return false
+        return authority.equals(DOCS_AUTHORITY, ignoreCase = true)
+    }
+
     fun extractEmail(text: String?): String? {
         if (text.isNullOrBlank()) return null
         val cleaned = MULTI_USER_CONTENT_PREFIX.replace(text, "content://")
@@ -108,7 +116,7 @@ object GoogleDriveManager {
         }
 
         for (m in SafMount.deduplicate(mounts)) {
-            if (!m.uri.contains(DOCS_AUTHORITY) && !m.label.contains("Drive", ignoreCase = true)) continue
+            if (!isDriveDocumentUri(m.uri) && !m.label.contains("Drive", ignoreCase = true)) continue
             val sqlId = extractDriveAccountRootId(m.uri)
             val email = extractEmail(m.label) ?: extractEmail(m.uri)
             bind(sqlId, email)
@@ -129,7 +137,7 @@ object GoogleDriveManager {
     ): List<SafMount> {
         if (mounts.isEmpty()) return mounts
         return mounts.map { m ->
-            val isDrive = m.uri.contains(DOCS_AUTHORITY) ||
+            val isDrive = isDriveDocumentUri(m.uri) ||
                 (m.label.contains("Drive", ignoreCase = true) && extractDriveAccountRootId(m.uri) != null)
             if (!isDrive) return@map m
             val sqlId = extractDriveAccountRootId(m.uri) ?: return@map m
@@ -188,7 +196,7 @@ object GoogleDriveManager {
 
         val (sqlIdToEmail, emailToSqlId) = buildAccountRootMappings(context, mounts, savedRoots)
         val driveMounts = mounts.filter {
-            it.uri.contains(DOCS_AUTHORITY) || it.label.contains("Drive", ignoreCase = true)
+            isDriveDocumentUri(it.uri) || it.label.contains("Drive", ignoreCase = true)
         }
         if (accountEmail != null) {
             emailToSqlId[accountEmail.lowercase()]?.let { existingId ->
@@ -255,7 +263,7 @@ object GoogleDriveManager {
         mounts: List<SafMount> = emptyList(),
         savedRoots: Map<String, String> = emptyMap(),
     ): String? {
-        if (treeUri.authority?.substringAfter('@') != DOCS_AUTHORITY) return null
+        if (treeUri.authority?.substringAfterLast('@')?.equals(DOCS_AUTHORITY, ignoreCase = true) != true) return null
         val (sqlIdToEmail, emailToSqlId) = buildAccountRootMappings(context, mounts, savedRoots)
         val sqlId = extractDriveAccountRootId(treeUri.toString())
         if (sqlId != null) {
@@ -334,7 +342,7 @@ object GoogleDriveManager {
 
         // 3. Inspect persisted URI permissions and sanitized SAF mounts for Google Drive trees
         val candidateUris = LinkedHashSet<String>()
-        cleanMounts.filter { it.uri.contains(DOCS_AUTHORITY) || it.label.contains("Drive", ignoreCase = true) }.forEach { m ->
+        cleanMounts.filter { isDriveDocumentUri(it.uri) || it.label.contains("Drive", ignoreCase = true) }.forEach { m ->
             candidateUris.add(m.uri)
             extractEmail(m.label)?.let { email ->
                 addUniqueEmail(email)
@@ -348,7 +356,7 @@ object GoogleDriveManager {
         if (context != null) {
             runCatching {
                 context.contentResolver.persistedUriPermissions
-                    .filter { it.isReadPermission && it.uri.authority?.substringAfter('@') == DOCS_AUTHORITY }
+                    .filter { it.isReadPermission && it.uri.authority?.substringAfterLast('@')?.equals(DOCS_AUTHORITY, ignoreCase = true) == true }
                     .forEach { perm -> candidateUris.add(SafMount.canonicalTreeUriString(perm.uri.toString())) }
             }
             for (uriStr in candidateUris) {
@@ -370,7 +378,7 @@ object GoogleDriveManager {
 
         // Map each account email to its matching SAF mounts (preserving mounted folder names) or direct doc root
         val driveMounts = cleanMounts.filter {
-            it.uri.contains("docs.storage", ignoreCase = true) || it.label.contains("Drive", ignoreCase = true)
+            isDriveDocumentUri(it.uri) || it.label.contains("Drive", ignoreCase = true)
         }
         val assignedPaths = HashSet<String>()
         val results = ArrayList<DriveAccount>()

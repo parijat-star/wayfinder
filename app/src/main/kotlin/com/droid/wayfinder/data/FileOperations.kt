@@ -348,9 +348,6 @@ class FileOperations(
                     }
                 }
             }
-            if (FsPath.isGdrive(target)) {
-                destFs.delete(target)
-            }
             localTemp.inputStream().buffered(256 * 1024).use { verifiedIn ->
                 destFs.openOutput(target).useCommit { out ->
                     val buf = ByteArray(256 * 1024)

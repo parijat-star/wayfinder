@@ -138,9 +138,28 @@ class OneDriveRestFileSystem(
         u != null && u.scheme == "http" && (u.host == "127.0.0.1" || u.host == "localhost")
     }
 
+    private fun evictCachedUrls(norm: String) {
+        synchronized(webUrls) {
+            webUrls.keys.removeIf { k ->
+                k.equals(norm, ignoreCase = true) || k.startsWith("$norm/", ignoreCase = true)
+            }
+        }
+        synchronized(thumbnailUrls) {
+            thumbnailUrls.keys.removeIf { k ->
+                k.equals(norm, ignoreCase = true) || k.startsWith("$norm/", ignoreCase = true)
+            }
+        }
+    }
+
     override fun disconnect(key: String) {
-        val accountId = key.removePrefix("${RemoteUri.ONEDRIVE_SCHEME}://").substringBefore('/')
-        if (accountId.isNotBlank()) auth.invalidateAccessToken(accountId)
+        val prefix = "${RemoteUri.ONEDRIVE_SCHEME}://"
+        val stripped = if (key.startsWith(prefix, ignoreCase = true)) key.substring(prefix.length) else key
+        val rawId = stripped.substringBefore('/')
+        val accountId = OneDriveAccountStore.sanitizeAccountKey(rawId)
+        if (accountId.isNotBlank()) {
+            auth.invalidateAccessToken(accountId)
+            evictCachedUrls("${RemoteUri.ONEDRIVE_SCHEME}://$accountId")
+        }
         http.connectionPool.evictAll()
     }
 
@@ -226,7 +245,7 @@ class OneDriveRestFileSystem(
             }.use { resp ->
                 if (!resp.isSuccessful) {
                     val err = resp.body?.string().orEmpty()
-                    throw graphHttpException("list OneDrive folder", resp.code, err)
+                    throw graphHttpException(accountId, "list OneDrive folder", resp.code, err)
                 }
                 val body = resp.body?.string() ?: throw IOException("Empty response from Microsoft OneDrive")
                 val json = JSONObject(body)
@@ -307,7 +326,7 @@ class OneDriveRestFileSystem(
             val code = resp.code
             val err = resp.body?.string().orEmpty()
             resp.close()
-            throw graphHttpException("download from OneDrive", code, err)
+            throw graphHttpException(accountId, "download from OneDrive", code, err)
         }
         return resp.body?.byteStream() ?: run {
             resp.close()
@@ -374,6 +393,7 @@ class OneDriveRestFileSystem(
                     } else {
                         uploadChunkedSession(accountId, segs, fileName, tmp, totalBytes)
                     }
+                    evictCachedUrls(norm)
                 } finally {
                     tmp.delete()
                 }
@@ -392,7 +412,7 @@ class OneDriveRestFileSystem(
         }.use { resp ->
             if (!resp.isSuccessful) {
                 val err = resp.body?.string().orEmpty()
-                throw graphHttpException("upload to OneDrive", resp.code, err)
+                throw graphHttpException(accountId, "upload to OneDrive", resp.code, err)
             }
         }
     }
@@ -421,7 +441,7 @@ class OneDriveRestFileSystem(
         }.use { resp ->
             val raw = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw graphHttpException("create OneDrive upload session", resp.code, raw)
+                throw graphHttpException(accountId, "create OneDrive upload session", resp.code, raw)
             }
             JSONObject(raw).optString("uploadUrl")
         }
@@ -444,7 +464,7 @@ class OneDriveRestFileSystem(
                 if (resp.code !in listOf(200, 201, 202)) {
                     val err = resp.body?.string().orEmpty()
                     runCatching { http.newCall(Request.Builder().url(uploadUrl).delete().build()).execute().close() }
-                    throw graphHttpException("upload chunk to OneDrive", resp.code, err)
+                    throw graphHttpException(accountId, "upload chunk to OneDrive", resp.code, err)
                 }
             }
             offset += chunkLen
@@ -478,7 +498,7 @@ class OneDriveRestFileSystem(
         }.use { resp ->
             if (!resp.isSuccessful && resp.code != 409) {
                 val err = resp.body?.string().orEmpty()
-                throw graphHttpException("create folder in OneDrive", resp.code, err)
+                throw graphHttpException(accountId, "create folder in OneDrive", resp.code, err)
             }
         }
     }
@@ -501,7 +521,7 @@ class OneDriveRestFileSystem(
         }.use { resp ->
             if (!resp.isSuccessful) {
                 val err = resp.body?.string().orEmpty()
-                throw graphHttpException("create file in OneDrive", resp.code, err)
+                throw graphHttpException(accountId, "create file in OneDrive", resp.code, err)
             }
         }
     }
@@ -520,11 +540,10 @@ class OneDriveRestFileSystem(
         }.use { resp ->
             if (!resp.isSuccessful && resp.code != 404) {
                 val err = resp.body?.string().orEmpty()
-                throw graphHttpException("delete item from OneDrive", resp.code, err)
+                throw graphHttpException(accountId, "delete item from OneDrive", resp.code, err)
             }
         }
-        webUrls.remove(norm)
-        thumbnailUrls.remove(norm)
+        evictCachedUrls(norm)
     }
 
     override fun rename(path: String, newName: String): String {
@@ -535,7 +554,7 @@ class OneDriveRestFileSystem(
 
         val parentPath = FsPath.parent(norm) ?: "${RemoteUri.ONEDRIVE_SCHEME}://$accountId"
         val dstPath = FsPath.child(parentPath, newName)
-        if (!dstPath.equals(norm, ignoreCase = false) && exists(dstPath)) {
+        if (!dstPath.equals(norm, ignoreCase = true) && exists(dstPath)) {
             throw IOException("\"$newName\" already exists")
         }
 
@@ -551,11 +570,10 @@ class OneDriveRestFileSystem(
         }.use { resp ->
             if (!resp.isSuccessful) {
                 val err = resp.body?.string().orEmpty()
-                throw graphHttpException("rename item in OneDrive", resp.code, err)
+                throw graphHttpException(accountId, "rename item in OneDrive", resp.code, err)
             }
         }
-        webUrls.remove(norm)
-        thumbnailUrls.remove(norm)
+        evictCachedUrls(norm)
         return dstPath
     }
 
@@ -565,9 +583,10 @@ class OneDriveRestFileSystem(
         val (srcAcc, srcSegs) = runCatching { parsePath(srcNorm) }.getOrNull() ?: return false
         val (dstAcc, dstSegs) = runCatching { parsePath(dstNorm) }.getOrNull() ?: return false
         if (srcAcc != dstAcc || srcSegs.isEmpty() || dstSegs.isEmpty()) return false
+        if (srcNorm == dstNorm) return true
         val dstName = dstSegs.last()
         if (FsPath.nameError(dstName) != null) return false
-        if (exists(dstNorm)) return false
+        if (!dstNorm.equals(srcNorm, ignoreCase = true) && exists(dstNorm)) return false
 
         val dstParentSegs = dstSegs.dropLast(1)
         val graphParentPath = if (dstParentSegs.isEmpty()) {
@@ -580,7 +599,7 @@ class OneDriveRestFileSystem(
             put("parentReference", JSONObject().put("path", graphParentPath))
         }
         val patchUrl = "${graphBaseUrl.trimEnd('/')}/me/drive/root:/${encodeGraphSegments(srcSegs)}:"
-        return runCatching {
+        val moved = runCatching {
             executeGraph(srcAcc) { token ->
                 Request.Builder()
                     .url(patchUrl)
@@ -590,6 +609,10 @@ class OneDriveRestFileSystem(
                     .build()
             }.use { resp -> resp.isSuccessful }
         }.getOrDefault(false)
+        if (moved) {
+            evictCachedUrls(srcNorm)
+        }
+        return moved
     }
 
     private fun executeGraph(accountId: String, buildRequest: (token: String) -> Request): Response {
@@ -649,11 +672,16 @@ class OneDriveRestFileSystem(
         return null
     }
 
-    private fun graphHttpException(action: String, code: Int, rawBody: String): IOException {
+    private fun graphHttpException(accountId: String, action: String, code: Int, rawBody: String): IOException {
         val msg = runCatching {
             JSONObject(rawBody).optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
         }.getOrNull() ?: "HTTP $code"
-        return IOException("Couldn't $action: $msg")
+        val base = IOException("Couldn't $action: $msg")
+        return if (code == 401) {
+            RemoteAuthException("${RemoteUri.ONEDRIVE_SCHEME}://$accountId", base)
+        } else {
+            base
+        }
     }
 
     private fun parseIsoMillis(iso: String?): Long {
