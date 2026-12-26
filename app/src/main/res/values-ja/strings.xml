@@ -1215,7 +1215,7 @@
     <string name="root_error_special">「%1$s」は通常のファイルではありません</string>
     <string name="root_error_own_files">Wayfinder自体のデータはルートアクセスで開けません</string>
     <string name="root_error_off">ルートアクセスはオフです</string>
-    <string name="root_error_unavailable">この端末ではルートアクセスを使えません</string>
+    <string name="root_error_unavailable">ルートアクセスを取得できませんでした。この端末がルート化されている場合は、ルートマネージャーで Wayfinder を許可してから、もう一度お試しください。</string>
     <string name="root_error_refused">ルートアクセスが拒否されたか、利用できません</string>
     <string name="root_error_lost">ルートアクセスが失われました</string>
     <string name="root_error_incomplete">「%1$s」を完全にコピーできなかったため、元の項目を残しました</string>

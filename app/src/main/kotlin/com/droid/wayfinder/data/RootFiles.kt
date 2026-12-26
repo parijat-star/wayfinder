@@ -140,11 +140,11 @@ internal class RootFiles(private val sys: RootSys, own: List<String> = emptyList
 
     /**
      * Android shows Android/data and Android/obb to root under /storage only in some mount namespaces, and changing
-     * owners there does nothing; the storage underneath always works.
+     * owners there does nothing; the storage underneath always works. Unlike /storage, it tells Android from android.
      * shortcut: not when the primary storage was moved to an adopted SD card, map /mnt/expand when that is needed.
      */
     private fun lowerPath(path: String): String = APP_FOLDERS.matchEntire(path)?.let { m ->
-        "/data/media/${m.groupValues[1].substringAfter("emulated/", "$user")}${m.groupValues[2]}"
+        "/data/media/${m.groupValues[1].substringAfter("emulated/", "$user")}/Android/${m.groupValues[2].lowercase()}${m.groupValues[3]}"
     } ?: path
 
     private fun refuseOwn(pin: Pin) {
@@ -265,7 +265,8 @@ internal class RootFiles(private val sys: RootSys, own: List<String> = emptyList
             if (dir == null || to.node != null || !sys.rename(from.dir!!.child(from.name), dir.child(to.name))) return@at false
             val node = from.found()
             // Moved between apps: the files change hands with their folder. Links keep theirs, which nothing checks.
-            if (node.uid != dir.uid) handOver(node, node.uid, dir)
+            // On sdcardfs, apps' folders in Android/data share one owner and pass on (set-group-id) the app's group.
+            if (node.uid != dir.uid || (dir.mode and SET_GROUP != 0 && node.gid != dir.gid)) handOver(node, node.uid, dir)
             true
         }
     }
@@ -281,7 +282,8 @@ internal class RootFiles(private val sys: RootSys, own: List<String> = emptyList
         const val MAX_LINKS = 40
         val PERMISSIONS = "7777".toInt(8)
         val READ_WRITE = "666".toInt(8)
-        val APP_FOLDERS = Regex("(/sdcard|/storage/self/primary|/storage/emulated/\\d+)(/Android/(?:data|obb)(?:/.*)?)", RegexOption.IGNORE_CASE)
+        val SET_GROUP = "2000".toInt(8)
+        val APP_FOLDERS = Regex("(/sdcard|/storage/self/primary|/storage/emulated/\\d+)/Android/(data|obb)(/.*)?", RegexOption.IGNORE_CASE)
         val TOP_LEVEL = Regex("/[^/]*")
         // /data/app, /data/user/0, /data/media/0, and the folders that hold every app's shared files.
         val SYSTEM_DATA = Regex("/data/[^/]+(/\\d+)?|(/data/media/\\d+|/storage/emulated/\\d+)(/Android(/(data|obb))?)?", RegexOption.IGNORE_CASE)

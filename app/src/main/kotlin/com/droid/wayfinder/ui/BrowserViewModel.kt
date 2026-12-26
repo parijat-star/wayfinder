@@ -3789,20 +3789,21 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             SharedUi.setRootAccess(false)
             // Also gives up a request the root manager is still asking about.
             rootStart?.cancel()
-            _state.update { it.copy(rootStarting = false) }
+            _state.update { it.copy(rootStarting = false, rootError = null) }
             RootFileSystem.instance?.disconnect()
             viewModelScope.launch(Dispatchers.IO) { File(app.cacheDir, "root-open").deleteRecursively() }
             return
         }
         if (_state.value.rootStarting) return
-        _state.update { it.copy(rootStarting = true) }
+        _state.update { it.copy(rootStarting = true, rootError = null) }
         val root = RootFileSystem.shared(app).apply { allow() }
         rootStart = viewModelScope.launch {
             val error = withContext(Dispatchers.IO) { runCatching { root.start() }.exceptionOrNull() }
             _state.update { it.copy(rootStarting = false) }
             when {
                 error == null -> { SharedUi.setRootAccess(true); toast(str(com.droid.wayfinder.R.string.toast_root_on)) }
-                (error as? RootException)?.error != RootError.Off -> toast(error.message ?: str(com.droid.wayfinder.R.string.root_error_unavailable))
+                (error as? RootException)?.error != RootError.Off ->
+                    _state.update { it.copy(rootError = error.message ?: str(com.droid.wayfinder.R.string.root_error_unavailable)) }
             }
         }
     }

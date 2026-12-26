@@ -1215,7 +1215,7 @@
     <string name="root_error_special">“%1$s” is geen gewoon bestand</string>
     <string name="root_error_own_files">Wayfinder\'s eigen gegevens kunnen niet met roottoegang worden geopend</string>
     <string name="root_error_off">Roottoegang is uit</string>
-    <string name="root_error_unavailable">Roottoegang is niet beschikbaar op dit apparaat</string>
+    <string name="root_error_unavailable">Geen roottoegang gekregen. Als dit apparaat geroot is, sta Wayfinder dan toe in je rootmanager en probeer het opnieuw.</string>
     <string name="root_error_refused">Roottoegang is geweigerd of niet beschikbaar</string>
     <string name="root_error_lost">Roottoegang is verloren gegaan</string>
     <string name="root_error_incomplete">“%1$s” kon niet volledig worden gekopieerd, dus het origineel is bewaard gebleven</string>

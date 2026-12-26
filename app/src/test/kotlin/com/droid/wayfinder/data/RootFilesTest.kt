@@ -125,6 +125,8 @@ class RootFilesTest {
         user10.createFile("/sdcard/Android/data/com.game/save")
         assertEquals(EVIL, sys.at("/data/media/10/Android/data/com.game/save")!!.uid)
         assertEquals(RootError.Protected, errorOf { user10.delete("/sdcard/Android/data") })
+        // Shared storage ignores case, the storage underneath doesn't.
+        assertEquals(listOf("save"), user10.list("/sdcard/android/DATA/com.game").map { it.name })
     }
 
     @Test fun systemFoldersAndMountPointsStay() {
@@ -175,9 +177,25 @@ class RootFilesTest {
         assertNotNull(sys.at("/data/data/bank/pics/1.jpg"))
     }
 
+    /** With sdcardfs, Android/data/<app> folders all belong to media_rw, and only their (set-group-id) group is the app's. */
+    @Test fun aMovedFolderJoinsTheGroupOfAFolderThatPassesItOn() {
+        for (app in listOf("evil" to 30001, "bank" to 30002)) sys.add("/data/media/${app.first}", FakeRootSys.Node("042770", MEDIA, app.second))
+        sys.add("/data/media/evil/save", FakeRootSys.Node("042770", MEDIA, 30001))
+        sys.add("/data/media/evil/save/slot1", FakeRootSys.Node("100660", MEDIA, 30001))
+        assertTrue(files.move("/data/media/evil/save", "/data/media/bank/save"))
+        for (p in listOf("save", "save/slot1")) assertEquals(p, MEDIA to 30002, sys.at("/data/media/bank/$p")!!.run { uid to gid })
+
+        // Elsewhere a move within one owner's folders keeps the group, as mv does.
+        sys.add("/data/system/log", FakeRootSys.Node("100640", 1000, 1007))
+        sys.dir("/data/system/old", uid = 1000)
+        assertTrue(files.move("/data/system/log", "/data/system/old/log"))
+        assertEquals(1007, sys.at("/data/system/old/log")!!.gid)
+    }
+
     private companion object {
         const val EVIL = 10001
         const val BANK = 10002
+        const val MEDIA = 1023
     }
 }
 

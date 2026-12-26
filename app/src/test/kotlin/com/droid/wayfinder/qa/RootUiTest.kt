@@ -14,6 +14,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.RootConnection
+import com.droid.wayfinder.data.RootError
+import com.droid.wayfinder.data.RootException
 import com.droid.wayfinder.data.RootFileSystem
 import com.droid.wayfinder.data.SettingsSection
 import com.droid.wayfinder.ui.AppRoot
@@ -64,6 +66,17 @@ class RootUiTest {
         assertFalse(t.s.rootStarting || t.s.rootAccess)
         rule.onNodeWithText(text(R.string.settings_root_title)).assertIsOff()
         rule.onNodeWithText(text(R.string.settings_root_subtitle)).assertIsDisplayed()
+    }
+
+    /** KernelSU never asks: until the app is allowed in its manager, there is simply no `su`. */
+    @Test
+    fun withoutSuTheSwitchSaysWhy() {
+        val t = show(Dialog.Settings(SettingsSection.FilesAndView))
+        RootFileSystem.instance = RootFileSystem { throw RootException(RootError.Unavailable) }
+        rule.onNodeWithText(text(R.string.settings_root_title)).performScrollTo().performClick()
+        rule.onNodeWithText(text(R.string.dialog_root_confirm)).performClick()
+        rule.waitUntil(5_000) { t.s.rootError != null }
+        rule.onNodeWithText(t.s.rootError!!).assertIsDisplayed().assertIsOff()
     }
 
     @Test

@@ -1215,7 +1215,7 @@
     <string name="root_error_special">« %1$s » n\'est pas un fichier ordinaire</string>
     <string name="root_error_own_files">Les données propres de Wayfinder ne peuvent pas être ouvertes avec l\'accès root</string>
     <string name="root_error_off">L\'accès root est désactivé</string>
-    <string name="root_error_unavailable">L\'accès root n\'est pas disponible sur cet appareil</string>
+    <string name="root_error_unavailable">Impossible d\'obtenir l\'accès root. Si cet appareil est rooté, autorisez Wayfinder dans votre gestionnaire root, puis réessayez.</string>
     <string name="root_error_refused">L\'accès root a été refusé ou n\'est pas disponible</string>
     <string name="root_error_lost">L\'accès root a été perdu</string>
     <string name="root_error_incomplete">« %1$s » n\'a pas pu être copié entièrement, l\'original a donc été conservé</string>

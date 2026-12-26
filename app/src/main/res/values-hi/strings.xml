@@ -1215,7 +1215,7 @@
     <string name="root_error_special">“%1$s” सामान्य फ़ाइल नहीं है</string>
     <string name="root_error_own_files">Wayfinder का अपना डेटा रूट एक्सेस से नहीं खोला जा सकता</string>
     <string name="root_error_off">रूट एक्सेस बंद है</string>
-    <string name="root_error_unavailable">इस डिवाइस पर रूट एक्सेस उपलब्ध नहीं है</string>
+    <string name="root_error_unavailable">रूट एक्सेस नहीं मिला। अगर यह डिवाइस रूट किया हुआ है, तो अपने रूट मैनेजर में Wayfinder को अनुमति दें और फिर से कोशिश करें।</string>
     <string name="root_error_refused">रूट एक्सेस अस्वीकार कर दिया गया या उपलब्ध नहीं है</string>
     <string name="root_error_lost">रूट एक्सेस खो गया</string>
     <string name="root_error_incomplete">“%1$s” पूरी तरह कॉपी नहीं हो सका, इसलिए मूल रखा गया</string>

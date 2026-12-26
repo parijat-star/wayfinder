@@ -186,18 +186,25 @@ internal class RootConnection(private val rawIn: InputStream, private val rawOut
             } catch (e: IOException) {
                 throw RootException(RootError.Unavailable, cause = e)
             }
-            fun quoted(s: String) = "'" + s.replace("'", "'\\''") + "'"
             return RootConnection(p.inputStream, p.outputStream, p).also {
                 // A su that refuses at once breaks the pipe here; the handshake reports that.
                 runCatching {
-                    it.out.write(
-                        ("export CLASSPATH=${quoted(apk)}\n" +
-                            "exec /system/bin/app_process /system/bin --nice-name=wayfinder_root ${RootHelper::class.java.name} " +
-                            "${args.joinToString(" ", transform = ::quoted)}\n").toByteArray(),
-                    )
+                    it.out.write(startScript(apk, args).toByteArray())
                     it.out.flush()
                 }
             }
+        }
+
+        /**
+         * What `su`'s shell runs. Android hides the other apps' folders in /data/data from each app, and a root manager may
+         * start `su` in that same view, so the helper moves to the system's own if it may.
+         */
+        internal fun startScript(apk: String, args: List<String>): String {
+            fun quoted(s: String) = "'" + s.replace("'", "'\\''") + "'"
+            return "export CLASSPATH=${quoted(apk)}\n" +
+                "enter='nsenter -t 1 -m --'; \$enter true 2>/dev/null || enter=\n" +
+                "exec \$enter /system/bin/app_process /system/bin --nice-name=wayfinder_root ${RootHelper::class.java.name} " +
+                "${args.joinToString(" ", transform = ::quoted)}\n"
         }
     }
 }

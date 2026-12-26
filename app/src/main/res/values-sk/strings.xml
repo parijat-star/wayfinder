@@ -1215,7 +1215,7 @@
     <string name="root_error_special">„%1$s“ nie je bežný súbor</string>
     <string name="root_error_own_files">Vlastné dáta Wayfinderu sa nedajú otvoriť s prístupom root</string>
     <string name="root_error_off">Prístup k rootu je vypnutý</string>
-    <string name="root_error_unavailable">Prístup k rootu nie je v tomto zariadení k dispozícii</string>
+    <string name="root_error_unavailable">Prístup k rootu sa nepodarilo získať. Ak je toto zariadenie rootnuté, povoľte Wayfinder v správcovi rootu a skúste to znova.</string>
     <string name="root_error_refused">Prístup k rootu bol zamietnutý alebo nie je k dispozícii</string>
     <string name="root_error_lost">Prístup k rootu sa stratil</string>
     <string name="root_error_incomplete">„%1$s“ sa nepodarilo skopírovať celé, takže originál zostal zachovaný</string>

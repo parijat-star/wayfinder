@@ -203,6 +203,8 @@ data class AppState(
     val rootAccess: Boolean = false,
     /** Waiting for the root manager to allow root access. */
     val rootStarting: Boolean = false,
+    /** Why root access couldn't be turned on; Settings shows it, because its dialog covers the toasts. */
+    val rootError: String? = null,
     val touchHold: TouchHold = TouchHold.Auto,
     /** Optional Details-view columns. */
     val modifiedColumn: Boolean = true,

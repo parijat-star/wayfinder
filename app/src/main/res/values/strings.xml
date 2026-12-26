@@ -1285,7 +1285,7 @@
     <string name="root_error_special" description="Error: a device, pipe or socket can't be opened as a file. %1$s is a name or path. [CHAR_LIMIT=60]">“%1$s” isn\'t a regular file</string>
     <string name="root_error_own_files" description="Error: the app refuses to open its own private data. Wayfinder is the app name. [CHAR_LIMIT=90]">Wayfinder\'s own data can\'t be opened with root access</string>
     <string name="root_error_off" description="Error: root access was turned off. [CHAR_LIMIT=40]">Root access is off</string>
-    <string name="root_error_unavailable" description="Error: the device isn't rooted. [CHAR_LIMIT=80]">Root access isn\'t available on this device</string>
+    <string name="root_error_unavailable" description="Error: there is no su to start. The device isn't rooted, or its root manager (KernelSU) hides su until the user allows the app there. Wayfinder is the app name. [CHAR_LIMIT=160]">Couldn\'t get root access. If this device is rooted, allow Wayfinder in your root manager, then try again.</string>
     <string name="root_error_refused" description="Error: the root manager refused, or didn't answer. [CHAR_LIMIT=80]">Root access was denied or isn\'t available</string>
     <string name="root_error_lost" description="Error: the helper process with root access ended unexpectedly. [CHAR_LIMIT=50]">Root access was lost</string>
     <string name="root_error_incomplete" description="Error: a move had to copy, and the copy is missing something, so nothing was deleted. %1$s is a name or path. [CHAR_LIMIT=110]">“%1$s” couldn\'t be copied completely, so the original was kept</string>

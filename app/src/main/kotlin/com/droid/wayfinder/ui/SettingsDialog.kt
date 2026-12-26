@@ -807,9 +807,10 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
         var confirmRoot by rememberSaveable { mutableStateOf(false) }
         SettingsToggleRow(
             title = stringResource(R.string.settings_root_title),
-            subtitle = stringResource(if (s.rootStarting) R.string.settings_root_waiting else R.string.settings_root_subtitle),
+            subtitle = s.rootError?.takeUnless { s.rootAccess }
+                ?: stringResource(if (s.rootStarting) R.string.settings_root_waiting else R.string.settings_root_subtitle),
             checked = s.rootAccess || s.rootStarting,
-            // Read out when the wait begins and ends.
+            // Read out when the wait begins and ends, and why it failed.
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             onCheckedChange = { if (it) confirmRoot = true else vm.setRootAccess(false) },
         )

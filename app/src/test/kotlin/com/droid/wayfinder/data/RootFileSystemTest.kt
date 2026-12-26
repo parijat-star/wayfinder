@@ -88,6 +88,23 @@ class RootFileSystemTest {
         assertEquals(2, connects)
     }
 
+    /** What `su`'s shell would start, and with which CLASSPATH, if trying out `nsenter` ends with [status]. */
+    private fun started(status: Int): String {
+        val bin = tmp.newFolder()
+        File(bin, "nsenter").apply { writeText("#!/bin/sh\nexit $status\n"); setExecutable(true) }
+        val script = RootConnection.startScript("/data/app/it's/base.apk", listOf("0", "/data/user/0/a b"))
+        val sh = ProcessBuilder("sh").redirectErrorStream(true).apply { environment()["PATH"] = "$bin:${System.getenv("PATH")}" }.start()
+        sh.outputStream.use { it.write((script.replace("exec ", "printf '<%s>' ") + "printf '<%s>' \"\$CLASSPATH\"\n").toByteArray()) }
+        return sh.inputStream.readBytes().decodeToString()
+    }
+
+    @Test fun theHelperStartsWhereAndroidHidesNoAppsFolders() {
+        val helper = "</system/bin/app_process></system/bin><--nice-name=wayfinder_root><com.droid.wayfinder.data.RootHelper>" +
+            "<0></data/user/0/a b></data/app/it's/base.apk>"
+        assertEquals("<nsenter><-t><1><-m><-->$helper", started(status = 0))
+        assertEquals("a root manager that forbids it still gets a helper", helper, started(status = 1))
+    }
+
     @Test fun aRefusedSuIsNotAskedAgainUntilStart() {
         val root = RootFileSystem { connects++; throw IOException("Root access was denied or isn't available") }
         repeat(3) { runCatching { root.stat("/data/x") } }

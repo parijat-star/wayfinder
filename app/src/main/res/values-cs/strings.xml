@@ -1215,7 +1215,7 @@
     <string name="root_error_special">„%1$s“ není běžný soubor</string>
     <string name="root_error_own_files">Vlastní data Wayfinderu nelze otevřít s root-přístupem</string>
     <string name="root_error_off">Root-přístup je vypnutý</string>
-    <string name="root_error_unavailable">Root-přístup na tomto zařízení není k dispozici</string>
+    <string name="root_error_unavailable">Root-přístup se nepodařilo získat. Pokud je toto zařízení rootnuté, povolte Wayfinder v aplikaci pro správu rootu a zkuste to znovu.</string>
     <string name="root_error_refused">Root-přístup byl odepřen nebo není k dispozici</string>
     <string name="root_error_lost">Root-přístup byl ztracen</string>
     <string name="root_error_incomplete">„%1$s“ se nepodařilo zkopírovat celé, takže originál zůstal zachován</string>

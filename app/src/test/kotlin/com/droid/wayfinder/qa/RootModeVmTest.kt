@@ -254,8 +254,10 @@ class RootModeVmTest {
         RootFileSystem.instance = RootFileSystem { throw IOException("no su") }
         val t = window()
         t.vm.setRootAccess(true)
-        t.until(what = "refusal") { t.toasts().isNotEmpty() }
+        t.until(what = "refusal") { t.s.rootError != null }
         assertFalse(t.s.rootAccess || t.s.rootStarting || Settings(t.app).rootAccess)
+        t.vm.setRootAccess(false)
+        t.until(what = "the next choice clears it") { t.s.rootError == null }
     }
 
     @Test
