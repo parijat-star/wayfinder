@@ -3,6 +3,7 @@
 
 package com.droid.wayfinder
 
+import android.app.ActivityManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -17,6 +18,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -24,6 +26,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.droid.wayfinder.ui.AppRoot
@@ -35,6 +39,7 @@ import com.droid.wayfinder.ui.theme.WayfinderTheme
 
 class MainActivity : ComponentActivity() {
     private var vmOrNull: BrowserViewModel? = null
+    private var lastAppliedWindowBgArgb: Int? = null
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
         com.droid.wayfinder.ui.PointerSource.update(ev)
@@ -98,6 +103,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
             WayfinderTheme(dark) {
+                val windowBgArgb = MaterialTheme.colorScheme.surfaceContainerLow.toArgb()
+                SideEffect {
+                    applyWindowAndTaskBackground(windowBgArgb)
+                }
                 val appSettings = remember { com.droid.wayfinder.data.Settings(this@MainActivity) }
                 var granted by remember { mutableStateOf(hasAccess()) }
                 val showWelcomeBeforeAccess = rememberSaveable {
@@ -314,6 +323,28 @@ class MainActivity : ComponentActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             applyStatusBarVisibility(SharedUi.hideStatusBar.value)
+        }
+    }
+
+    /**
+     * Syncs the window backing drawable and [ActivityManager.TaskDescription] background color
+     * with Wayfinder's active tonal/dynamic surface color. WM Shell reads
+     * `taskDescription.backgroundColor` for the freeform backing surface during fluid resizing
+     * and for `ResizeVeil` light/dark theme polarity during veiled resizing. Deduplicated by
+     * opaque ARGB value so frame-by-frame drag-resizing incurs zero allocations or Binder IPCs.
+     */
+    internal fun applyWindowAndTaskBackground(colorArgb: Int) {
+        val opaqueArgb = colorArgb or (0xFF shl 24)
+        if (lastAppliedWindowBgArgb == opaqueArgb) return
+        lastAppliedWindowBgArgb = opaqueArgb
+        window.setBackgroundDrawable(opaqueArgb.toDrawable())
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setTaskDescription(
+                ActivityManager.TaskDescription.Builder()
+                    .setBackgroundColor(opaqueArgb)
+                    .setPrimaryColor(opaqueArgb)
+                    .build(),
+            )
         }
     }
 
