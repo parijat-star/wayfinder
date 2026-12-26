@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Cleartext HTTP stays allowed because users connect to plain dav:// (WebDAV over HTTP) servers on their LAN
-  by choice; the scheme is visible in every path. davs:// uses HTTPS with the system trust store only
-  (user-installed CAs are not trusted, so a CA pushed by another app / MDM profile can't intercept credentials).
-  FTP/FTPS and SMB don't use the platform HTTP stack and are not governed by this file.
+  network_security_config cannot express dynamic user-approved LAN IPs (e.g. 192.168.1.20) or single-label
+  NAS hostnames (e.g. diskstation), so base-config keeps cleartextTrafficPermitted="true" and cleartext is
+  enforced per connection in code: WebDavFileSystem and FtpFileSystem permit plain dav:// and ftp:// only
+  for loopback or servers explicitly added/tested by the user behind a clear "not encrypted" warning, while
+  all cloud and OAuth clients use HTTPS-only endpoints with redirects and SSL-downgrade redirects disabled.
+  Only the system trust store is trusted (user-installed CAs are excluded).
 -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true">

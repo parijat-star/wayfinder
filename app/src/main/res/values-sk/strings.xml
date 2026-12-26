@@ -847,6 +847,8 @@
     <string name="connect_port_label">Port</string>
     <string name="connect_share_optional_label">Zdieľanie / priečinok (voliteľné)</string>
     <string name="connect_base_path_optional_label">Základná cesta (voliteľné)</string>
+    <string name="connect_allow_legacy_smb_label">Povoliť staršie / hosťovské pripojenie</string>
+    <string name="connect_legacy_smb_warning">Upozornenie: Povoľuje nepodpísané alebo nešifrované SMB2 a prihlásenie hosťa len pre tento server.</string>
     <string name="connect_guest_label">Hosť</string>
     <string name="connect_anonymous_label">Anonymný</string>
     <string name="connect_username_label">Používateľské meno</string>

@@ -71,7 +71,7 @@ class SmbPortTest {
         val dialled = mutableListOf<Pair<String, Int>>()
         val keys = mutableListOf<String>()
         val fs = SmbFileSystem(
-            creds = CredentialProvider { k -> keys += k; null },
+            creds = CredentialProvider { k -> keys += k; SmbCred("alice", "secret") },
             client = object : SMBClient() {
                 override fun connect(hostname: String, port: Int): Connection {
                     dialled += hostname to port

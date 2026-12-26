@@ -151,8 +151,27 @@ class DialogsUiTest {
         launch { }
         val port = java.net.ServerSocket(0).use { it.localPort }
         h.vm.showConnectDialog(ConnectConfig(Protocol.FTP, "127.0.0.1", port, guest = true)); idle()
-        rule.onNodeWithText("Test connection").performClick()
+        // Cleartext warning is shown for FTP even when Anonymous is enabled.
+        rule.onNodeWithText("sent unencrypted over FTP", substring = true).assertExists()
+        rule.onNodeWithText("Test connection").performScrollTo().performClick()
         rule.waitUntil(15_000) { rule.onAllNodesWithText("Can't reach", substring = true).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test fun connectDialogSmbLegacyOptInGatesGuestAndShowsWarning() {
+        launch { }
+        h.vm.showConnectDialog(); idle()
+        rule.onNodeWithText("SMB2/3").assertIsSelected()
+        rule.onNodeWithText("Allow legacy / guest connection").assertExists()
+        rule.onNodeWithText("Guest").assertDoesNotExist()
+        rule.onNodeWithText("unsigned or unencrypted SMB2", substring = true).assertDoesNotExist()
+        // Enabling per-server legacy opt-in reveals the warning and Guest toggle.
+        rule.onNodeWithText("Allow legacy / guest connection").performScrollTo().performClick(); idle()
+        rule.onNodeWithText("unsigned or unencrypted SMB2", substring = true).assertExists()
+        rule.onNodeWithText("Guest").assertExists()
+        // Disabling hides them again.
+        rule.onNodeWithText("Allow legacy / guest connection").performScrollTo().performClick(); idle()
+        rule.onNodeWithText("Guest").assertDoesNotExist()
+        rule.onNodeWithText("unsigned or unencrypted SMB2", substring = true).assertDoesNotExist()
     }
 
     @Test fun newFolderDialogCreatesFolder() {

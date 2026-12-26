@@ -33,6 +33,7 @@ data class SavedServer(
     val alias: String = "",
     val guest: Boolean = false,
     val mounted: Boolean = true,
+    val allowLegacy: Boolean = false,
 ) {
     val address: ServerAddress get() = ServerAddress(protocol, host, port, path)
     val rootPath: String get() = address.rootPath
@@ -65,7 +66,8 @@ class SecretBox(private val alias: String = "wayfinder_smb") {
         val c = Cipher.getInstance("AES/GCM/NoPadding")
         c.init(Cipher.ENCRYPT_MODE, key())
         val ct = c.doFinal(plain.toByteArray())
-        return Base64.encodeToString(c.iv + ct, Base64.NO_WRAP)
+        val iv = checkNotNull(c.iv) { "AES/GCM Cipher returned null IV" }
+        return Base64.encodeToString(iv + ct, Base64.NO_WRAP)
     }
 
     fun decrypt(encoded: String): String? = try {
@@ -110,12 +112,13 @@ object ServerEntryCodec {
             port = f.getOrNull(4)?.toIntOrNull()?.takeIf { it in 1..65535 } ?: keyPort,
             path = f.getOrNull(5).orEmpty().split('/').filter { it.isNotEmpty() && it != "." && it != ".." }.joinToString("/"),
             alias = f.getOrNull(6).orEmpty(), guest = f.getOrNull(7) == "1", mounted = f.getOrNull(8) != "0",
+            allowLegacy = f.getOrNull(9) == "1",
         )
     }
 
     fun encode(s: SavedServer, enc: String) = listOf(
         clean(s.user), clean(s.domain), clean(enc), s.protocol.name, s.port.toString(), clean(s.path),
-        clean(s.alias), if (s.guest) "1" else "0", if (s.mounted) "1" else "0",
+        clean(s.alias), if (s.guest) "1" else "0", if (s.mounted) "1" else "0", if (s.allowLegacy) "1" else "0",
     ).joinToString("\t")
 }
 
@@ -126,59 +129,138 @@ class ServerStore(context: Context, private val box: SecretBox = SecretBox()) : 
 
     private fun decodeEntry(key: String, raw: String): SavedServer? = ServerEntryCodec.decode(key, raw)
     private fun encodeEntry(s: SavedServer, enc: String) = ServerEntryCodec.encode(s, enc)
+    private fun canonicalKey(key: String): String = RemoteUri.canonicalizeCredKey(key)
+
+    private fun findPrefEntry(canonKey: String): Pair<String, String>? {
+        val exactPref = "srv_$canonKey"
+        prefs.getString(exactPref, null)?.let { return exactPref to it }
+        for ((prefKey, value) in prefs.all) {
+            if (!prefKey.startsWith("srv_") || value !is String) continue
+            val rawKey = prefKey.removePrefix("srv_")
+            if (canonicalKey(rawKey) == canonKey) return prefKey to value
+        }
+        return null
+    }
 
     @Synchronized
     override fun get(key: String): SmbCred? {
-        session[key]?.let { return it }
-        val raw = prefs.getString("srv_$key", null) ?: return null
+        val ck = canonicalKey(key)
+        session[ck]?.let { return it }
+        val (_, raw) = findPrefEntry(ck) ?: return null
         val f = ServerEntryCodec.credFields(raw) ?: return null
         if (f.guest) return SmbCred("", "", "")
         val pass = if (f.encPassword.isEmpty()) "" else box.decrypt(f.encPassword) ?: return null
         return SmbCred(f.user, pass, f.domain)
     }
 
+    /** True when the user explicitly opted this SMB server into legacy SMB2 / guest connections. */
+    @Synchronized
+    fun isLegacyAllowed(key: String): Boolean {
+        val ck = canonicalKey(key)
+        val (_, raw) = findPrefEntry(ck) ?: return false
+        val entry = decodeEntry(ck, raw) ?: return false
+        return entry.protocol == Protocol.SMB && entry.allowLegacy
+    }
+
+    /** True when the user explicitly saved this server using an unencrypted protocol (`ftp://` or `dav://`). */
+    @Synchronized
+    fun isCleartextAllowed(key: String): Boolean {
+        val ck = canonicalKey(key)
+        val (_, raw) = findPrefEntry(ck) ?: return false
+        val entry = decodeEntry(ck, raw) ?: return false
+        return entry.protocol == Protocol.FTP || entry.protocol == Protocol.DAV
+    }
+
     /** Updates the credentials of [key], keeping any saved protocol/path/alias. */
     @Synchronized
-    fun put(key: String, cred: SmbCred, remember: Boolean) {
-        val existing = prefs.getString("srv_$key", null)?.let { decodeEntry(key, it) } ?: run {
-            val proto = if (key.contains("://")) RemoteUri.protocolOf(key) ?: Protocol.SMB else Protocol.SMB
-            val (host, port) = RemoteUri.splitAuthority(if (proto == Protocol.SMB) key else key.substringAfter("://"), proto.defaultPort)
-            SavedServer(key, "", "", false, proto, host, port)
+    fun put(
+        key: String,
+        cred: SmbCred,
+        remember: Boolean,
+        allowLegacy: Boolean? = null,
+        guest: Boolean = false,
+    ) {
+        val ck = canonicalKey(key)
+        val existing = findPrefEntry(ck)?.let { (_, raw) -> decodeEntry(ck, raw) } ?: run {
+            val proto = if (ck.contains("://")) RemoteUri.protocolOf(ck) ?: Protocol.SMB else Protocol.SMB
+            val (host, port) = RemoteUri.splitAuthority(if (proto == Protocol.SMB) ck else ck.substringAfter("://"), proto.defaultPort)
+            SavedServer(ck, "", "", false, proto, host, port)
         }
-        save(existing.copy(user = cred.user, domain = cred.domain, guest = false), cred, remember)
+        val effectiveLegacy = if (existing.protocol == Protocol.SMB) (allowLegacy ?: existing.allowLegacy) else false
+        val effectiveGuest = if (existing.protocol == Protocol.SMB) (effectiveLegacy && guest) else guest
+        val effectiveCred = if (effectiveGuest) SmbCred("", "", "") else cred
+        save(
+            existing.copy(
+                key = ck,
+                user = effectiveCred.user,
+                domain = effectiveCred.domain,
+                guest = effectiveGuest,
+                allowLegacy = effectiveLegacy,
+            ),
+            effectiveCred,
+            remember,
+        )
     }
 
     /** Saves (or replaces) a server entry and makes its credentials available for this session. */
     @Synchronized
     fun save(server: SavedServer, cred: SmbCred, remember: Boolean) {
-        session[server.key] = cred
+        val ck = canonicalKey(server.key)
+        val canonicalServer = server.copy(key = ck)
+        session[ck] = cred
         // Host and user name are always remembered; the password only when asked.
         val enc = if (!remember || cred.password.isEmpty()) "" else box.encrypt(cred.password)
-        prefs.edit().putString("srv_${server.key}", encodeEntry(server.copy(hasPassword = enc.isNotEmpty()), enc)).apply()
+        val editor = prefs.edit()
+        for (prefKey in prefs.all.keys) {
+            if (!prefKey.startsWith("srv_")) continue
+            val rawKey = prefKey.removePrefix("srv_")
+            if (rawKey != ck && canonicalKey(rawKey) == ck) editor.remove(prefKey)
+        }
+        editor.putString("srv_$ck", encodeEntry(canonicalServer.copy(hasPassword = enc.isNotEmpty()), enc)).apply()
     }
 
     /** Shows or hides a saved server in the sidebar without forgetting it. */
     @Synchronized
     fun setMounted(key: String, mounted: Boolean) {
-        val raw = prefs.getString("srv_$key", null) ?: return
+        val ck = canonicalKey(key)
+        val (prefKey, raw) = findPrefEntry(ck) ?: return
         val f = ServerEntryCodec.credFields(raw) ?: return
-        val e = decodeEntry(key, raw) ?: return
-        prefs.edit().putString("srv_$key", encodeEntry(e.copy(mounted = mounted), f.encPassword)).apply()
-        if (!mounted) session.remove(key)
+        val e = decodeEntry(ck, raw) ?: return
+        val editor = prefs.edit()
+        if (prefKey != "srv_$ck") editor.remove(prefKey)
+        editor.putString("srv_$ck", encodeEntry(e.copy(key = ck, mounted = mounted), f.encPassword)).apply()
+        if (!mounted) session.remove(ck)
     }
 
     /** Session-only credentials (e.g. `ftp://user:pw@host` typed in the address bar). */
     @Synchronized
-    fun putSession(key: String, cred: SmbCred) { session[key] = cred }
+    fun putSession(key: String, cred: SmbCred) { session[canonicalKey(key)] = cred }
 
     @Synchronized
     fun forget(key: String) {
-        session.remove(key)
-        prefs.edit().remove("srv_$key").apply()
+        val ck = canonicalKey(key)
+        session.remove(ck)
+        val editor = prefs.edit().remove("srv_$ck")
+        for (prefKey in prefs.all.keys) {
+            if (!prefKey.startsWith("srv_")) continue
+            val rawKey = prefKey.removePrefix("srv_")
+            if (canonicalKey(rawKey) == ck) editor.remove(prefKey)
+        }
+        editor.apply()
     }
 
     @Synchronized
-    fun saved(): List<SavedServer> = prefs.all.keys.filter { it.startsWith("srv_") }.sorted().mapNotNull { k ->
-        decodeEntry(k.removePrefix("srv_"), prefs.getString(k, null) ?: return@mapNotNull null)
+    fun saved(): List<SavedServer> {
+        val byCanon = LinkedHashMap<String, SavedServer>()
+        for (k in prefs.all.keys.filter { it.startsWith("srv_") }.sorted()) {
+            val raw = prefs.getString(k, null) ?: continue
+            val rawKey = k.removePrefix("srv_")
+            val ck = canonicalKey(rawKey)
+            val decoded = decodeEntry(ck, raw) ?: continue
+            if (ck !in byCanon || rawKey == ck) {
+                byCanon[ck] = decoded
+            }
+        }
+        return byCanon.values.toList()
     }
 }

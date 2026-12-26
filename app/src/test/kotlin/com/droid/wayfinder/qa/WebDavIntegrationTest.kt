@@ -223,9 +223,13 @@ class WebDavIntegrationTest {
         val bad = WebDavFileSystem(CredentialProvider { SmbCred("qa", "wrong") })
         val e = assertThrows(RemoteAuthException::class.java) { bad.list(root) }
         assertEquals("dav://127.0.0.1:${server.port}", e.host)
-        val anon = WebDavFileSystem(CredentialProvider { null })
-        assertThrows(RemoteAuthException::class.java) { anon.stat("$root/a.txt") }
+        val guest = WebDavFileSystem(CredentialProvider { SmbCred("", "", "") })
+        assertThrows(RemoteAuthException::class.java) { guest.stat("$root/a.txt") }
         assertTrue(requests.last().getHeader("Authorization") == null)
+        val beforeNull = synchronized(requests) { requests.size }
+        val missingCred = WebDavFileSystem(CredentialProvider { null })
+        assertThrows(RemoteAuthException::class.java) { missingCred.stat("$root/a.txt") }
+        assertEquals("Missing credentials must fail closed before sending HTTP request", beforeNull, synchronized(requests) { requests.size })
     }
 
     @Test fun serverErrorsBecomeReadableMessages() {
@@ -284,5 +288,22 @@ class WebDavIntegrationTest {
         } finally {
             runCatching { otherServer.shutdown() }
         }
+    }
+
+    @Test fun invalidWebDavPathsAndAuthoritiesAreRejectedBeforeNetworkIo() {
+        val before = synchronized(requests) { requests.size }
+        for (bad in listOf(
+            "http://127.0.0.1:${server.port}/base",
+            "dav:///base",
+            "dav://user:pass@127.0.0.1:${server.port}/base",
+            "dav://127.0.0.1:${server.port}?x=1/base",
+            "dav://127.0.0.1:${server.port}#frag/base",
+            "dav://bad host:${server.port}/base",
+        )) {
+            assertThrows("Expected IOException for $bad", IOException::class.java) {
+                fs.list(bad)
+            }
+        }
+        assertEquals(before, synchronized(requests) { requests.size })
     }
 }

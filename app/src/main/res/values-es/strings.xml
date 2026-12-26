@@ -847,6 +847,8 @@
     <string name="connect_port_label">Puerto</string>
     <string name="connect_share_optional_label">Recurso / carpeta (opcional)</string>
     <string name="connect_base_path_optional_label">Ruta base (opcional)</string>
+    <string name="connect_allow_legacy_smb_label">Permitir conexión heredada / invitado</string>
+    <string name="connect_legacy_smb_warning">Advertencia: Permite SMB2 sin firma ni cifrado y acceso de invitado solo para este servidor.</string>
     <string name="connect_guest_label">Invitado</string>
     <string name="connect_anonymous_label">Anónimo</string>
     <string name="connect_username_label">Nombre de usuario</string>

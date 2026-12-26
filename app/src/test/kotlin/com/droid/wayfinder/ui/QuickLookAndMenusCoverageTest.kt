@@ -381,7 +381,7 @@ class QuickLookAndMenusCoverageTest {
         rule.onNodeWithText("Sign in to nas.local").assertIsDisplayed()
         rule.onNodeWithText("Domain / workgroup (optional)").assertIsDisplayed()
         rule.onNode(hasSetTextAction() and hasText("Password")).performTextInput("secret")
-        rule.onNode(androidx.compose.ui.test.isToggleable()).performClick()
+        rule.onNodeWithText("Remember password", substring = true).performClick()
         rule.onNodeWithText("Sign in").performClick()
         idle()
 

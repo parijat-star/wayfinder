@@ -847,6 +847,8 @@
     <string name="connect_port_label">Poort</string>
     <string name="connect_share_optional_label">Share / map (optioneel)</string>
     <string name="connect_base_path_optional_label">Basispad (optioneel)</string>
+    <string name="connect_allow_legacy_smb_label">Verouderde / gastverbinding toestaan</string>
+    <string name="connect_legacy_smb_warning">Waarschuwing: staat niet-ondertekend of onversleuteld SMB2 en gastaanmelding alleen voor deze server toe.</string>
     <string name="connect_guest_label">Gast</string>
     <string name="connect_anonymous_label">Anoniem</string>
     <string name="connect_username_label">Gebruikersnaam</string>

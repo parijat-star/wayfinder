@@ -847,6 +847,8 @@
     <string name="connect_port_label">Port</string>
     <string name="connect_share_optional_label">Sdílená složka (volitelné)</string>
     <string name="connect_base_path_optional_label">Základní cesta (volitelné)</string>
+    <string name="connect_allow_legacy_smb_label">Povolit starší / hostovské připojení</string>
+    <string name="connect_legacy_smb_warning">Upozornění: Povoluje nepodepsané nebo nešifrované SMB2 a přihlášení hosta pouze pro tento server.</string>
     <string name="connect_guest_label">Host</string>
     <string name="connect_anonymous_label">Anonymní</string>
     <string name="connect_username_label">Uživatelské jméno</string>

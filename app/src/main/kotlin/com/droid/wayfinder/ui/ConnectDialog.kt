@@ -76,7 +76,8 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
     var user by remember { mutableStateOf(initial?.user.orEmpty()) }
     var pass by remember { mutableStateOf("") }
     var domain by remember { mutableStateOf(initial?.domain.orEmpty()) }
-    var guest by remember { mutableStateOf(initial?.guest ?: false) }
+    var allowLegacy by remember { mutableStateOf(if (protocol == Protocol.SMB) initial?.allowLegacy ?: false else false) }
+    var guest by remember { mutableStateOf(if (protocol == Protocol.SMB) (allowLegacy && (initial?.guest ?: false)) else initial?.guest ?: false) }
     var alias by remember { mutableStateOf(initial?.alias.orEmpty()) }
     var rememberPw by remember { mutableStateOf(initial?.remember ?: true) }
     var testing by remember { mutableStateOf(false) }
@@ -88,17 +89,25 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
 
     fun config() = ConnectConfig(
         protocol, host.trim(), port.toIntOrNull()?.takeIf { it in 1..65535 } ?: protocol.defaultPort, path,
-        user, pass, domain, guest, alias, rememberPw,
+        user, pass, domain, if (protocol == Protocol.SMB) (allowLegacy && guest) else guest, alias, rememberPw,
+        allowLegacy = protocol == Protocol.SMB && allowLegacy,
     )
 
     fun fill(c: ConnectConfig) {
         protocol = c.protocol; host = c.host; port = c.port.toString(); path = c.path; user = c.user; pass = c.password
-        domain = c.domain; guest = c.guest; alias = c.alias; rememberPw = c.remember; address = c.address.rootPath; result = null
+        domain = c.domain; allowLegacy = c.protocol == Protocol.SMB && c.allowLegacy
+        guest = if (c.protocol == Protocol.SMB) (allowLegacy && c.guest) else c.guest
+        alias = c.alias; rememberPw = c.remember; address = c.address.rootPath; result = null
     }
 
     fun setProtocol(p: Protocol) {
         if (port.isBlank() || port.toIntOrNull() == protocol.defaultPort) port = p.defaultPort.toString()
         protocol = p
+        if (p != Protocol.SMB) {
+            allowLegacy = false
+        } else if (!allowLegacy) {
+            guest = false
+        }
         result = null
     }
 
@@ -107,7 +116,14 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
         result = null
         val explicit = text.contains("://") || text.trimStart().startsWith("\\\\") || text.trimStart().startsWith("//")
         val a = RemoteUri.parse(text, protocol) ?: return
-        if (explicit) protocol = a.protocol
+        if (explicit) {
+            protocol = a.protocol
+            if (a.protocol != Protocol.SMB) {
+                allowLegacy = false
+            } else if (!allowLegacy) {
+                guest = false
+            }
+        }
         host = a.host
         port = a.port.toString()
         path = a.path
@@ -135,7 +151,7 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                             )
                         }
                     }
-                    if ((protocol == Protocol.FTP || protocol == Protocol.DAV) && !guest) {
+                    if (protocol == Protocol.FTP || protocol == Protocol.DAV) {
                         val secureAlt = if (protocol == Protocol.FTP) Protocol.FTPS.label else Protocol.DAVS.label
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp), tint = cs.error)
@@ -164,16 +180,59 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                         label = { Text(stringResource(if (protocol == Protocol.SMB) R.string.connect_share_optional_label else R.string.connect_base_path_optional_label)) },
                         placeholder = { Text(if (protocol == Protocol.SMB) "media" else if (protocol.isWebDav) "remote.php/dav/files/me" else "pub") },
                     )
-                    Row(
-                        Modifier.fillMaxWidth().clickable { guest = !guest; result = null }.padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Switch(guest, { guest = it; result = null })
-                        Text(
-                            stringResource(if (protocol == Protocol.SMB) R.string.connect_guest_label else R.string.connect_anonymous_label),
-                            Modifier.padding(start = 8.dp),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                    if (protocol == Protocol.SMB) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                allowLegacy = !allowLegacy
+                                if (!allowLegacy) guest = false
+                                result = null
+                            }.padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Switch(allowLegacy, {
+                                allowLegacy = it
+                                if (!it) guest = false
+                                result = null
+                            })
+                            Text(
+                                stringResource(R.string.connect_allow_legacy_smb_label),
+                                Modifier.padding(start = 8.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                        if (allowLegacy) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Outlined.ErrorOutline, null, Modifier.size(16.dp), tint = cs.error)
+                                Text(
+                                    stringResource(R.string.connect_legacy_smb_warning),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.error,
+                                )
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().clickable { guest = !guest; result = null }.padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Switch(guest, { guest = it; result = null })
+                                Text(
+                                    stringResource(R.string.connect_guest_label),
+                                    Modifier.padding(start = 8.dp),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { guest = !guest; result = null }.padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Switch(guest, { guest = it; result = null })
+                            Text(
+                                stringResource(R.string.connect_anonymous_label),
+                                Modifier.padding(start = 8.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     }
                     val passwordLabel = stringResource(
                         if (initial?.user?.isNotEmpty() == true && initial.remember) R.string.connect_password_saved_label else R.string.dialog_password_label,

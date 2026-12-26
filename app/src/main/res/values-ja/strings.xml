@@ -847,6 +847,8 @@
     <string name="connect_port_label">ポート</string>
     <string name="connect_share_optional_label">共有 / フォルダ（任意）</string>
     <string name="connect_base_path_optional_label">ベースパス（任意）</string>
+    <string name="connect_allow_legacy_smb_label">レガシー / ゲスト接続を許可</string>
+    <string name="connect_legacy_smb_warning">警告: このサーバーに限り、未署名または非暗号化の SMB2 とゲストサインインを許可します。</string>
     <string name="connect_guest_label">ゲスト</string>
     <string name="connect_anonymous_label">匿名</string>
     <string name="connect_username_label">ユーザー名</string>

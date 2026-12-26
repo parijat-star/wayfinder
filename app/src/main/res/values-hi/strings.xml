@@ -847,6 +847,8 @@
     <string name="connect_port_label">पोर्ट</string>
     <string name="connect_share_optional_label">शेयर / फ़ोल्डर (वैकल्पिक)</string>
     <string name="connect_base_path_optional_label">मूल पाथ (वैकल्पिक)</string>
+    <string name="connect_allow_legacy_smb_label">लेगेसी / अतिथि कनेक्शन की अनुमति दें</string>
+    <string name="connect_legacy_smb_warning">चेतावनी: केवल इस सर्वर के लिए अहस्ताक्षरित या अनएन्क्रिप्टेड SMB2 और अतिथि साइन-इन की अनुमति देता है।</string>
     <string name="connect_guest_label">अतिथि</string>
     <string name="connect_anonymous_label">अनाम</string>
     <string name="connect_username_label">उपयोगकर्ता नाम</string>

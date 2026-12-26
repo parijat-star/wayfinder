@@ -5,6 +5,7 @@ package com.droid.wayfinder.data
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import kotlinx.coroutines.CancellationException
@@ -46,6 +47,31 @@ class NetworkDiscovery @JvmOverloads constructor(
         internal const val DEFAULT_CONNECT_TIMEOUT_MS = 250
         internal const val DEFAULT_MIN_SCAN_INTERVAL_MS = 10_000L
         internal const val MAX_PENDING_RESOLVES = 64
+
+        internal fun computeSubnetHosts(selfIp: String, prefixLength: Int): List<String> {
+            if (prefixLength !in 1..30) return emptyList()
+            val parts = selfIp.split('.')
+            if (parts.size != 4) return emptyList()
+            val octets = parts.map { it.toIntOrNull() ?: return emptyList() }
+            if (octets.any { it !in 0..255 }) return emptyList()
+            val self = (octets[0].toLong() shl 24) or
+                (octets[1].toLong() shl 16) or
+                (octets[2].toLong() shl 8) or
+                octets[3].toLong()
+            val effectivePrefix = prefixLength.coerceIn(24, 30)
+            val mask = (0xFFFF_FFFFL shl (32 - effectivePrefix)) and 0xFFFF_FFFFL
+            val network = self and mask
+            val broadcast = network or (mask.inv() and 0xFFFF_FFFFL)
+            val hosts = ArrayList<String>((broadcast - network).toInt().coerceAtLeast(0))
+            var addr = network + 1L
+            while (addr < broadcast) {
+                if (addr != self) {
+                    hosts += "${(addr ushr 24) and 0xFF}.${(addr ushr 16) and 0xFF}.${(addr ushr 8) and 0xFF}.${addr and 0xFF}"
+                }
+                addr++
+            }
+            return hosts
+        }
     }
 
     private val app = context.applicationContext
@@ -187,20 +213,23 @@ class NetworkDiscovery @JvmOverloads constructor(
             launched = scope.launch(Dispatchers.IO) {
                 var completedCleanly = false
                 try {
-                    val selfIp = localIpv4Provider?.invoke() ?: detectLocalIpv4() ?: return@launch
-                    val prefix = selfIp.substringBeforeLast('.', missingDelimiterValue = "")
-                    if (prefix.count { it == '.' } != 2) return@launch
+                    val subnet = if (localIpv4Provider != null) {
+                        localIpv4Provider.invoke()?.let { it to 24 }
+                    } else {
+                        detectLocalSubnet()
+                    } ?: return@launch
+                    val targets = computeSubnetHosts(subnet.first, subnet.second)
+                    if (targets.isEmpty()) return@launch
 
                     val workerCount = maxConcurrentProbes.coerceIn(1, 32)
-                    val nextHostOctet = AtomicInteger(1)
+                    val nextIndex = AtomicInteger(0)
                     (0 until workerCount).map {
                         async {
                             while (true) {
                                 coroutineContext.ensureActive()
-                                val host = nextHostOctet.getAndIncrement()
-                                if (host > 254) break
-                                val ip = "$prefix.$host"
-                                if (ip == selfIp) continue
+                                val idx = nextIndex.getAndIncrement()
+                                if (idx >= targets.size) break
+                                val ip = targets[idx]
                                 if (open445(ip)) {
                                     add(DiscoveredHost(ip, ip))
                                 }
@@ -231,15 +260,31 @@ class NetworkDiscovery @JvmOverloads constructor(
     @Suppress("unused")
     private fun localPrefix(): String? = detectLocalIpv4()?.substringBeforeLast('.')
 
-    private fun detectLocalIpv4(): String? {
+    private fun detectLocalIpv4(): String? = detectLocalSubnet()?.first
+
+    private fun detectLocalSubnet(): Pair<String, Int>? {
         val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val props = cm.getLinkProperties(cm.activeNetwork) ?: return null
-        val addr = props.linkAddresses
-            .map { it.address }
-            .filterIsInstance<Inet4Address>()
-            .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
-            ?: return null
-        return addr.hostAddress
+        val network = cm.activeNetwork ?: return null
+        val caps = cm.getNetworkCapabilities(network) ?: return null
+        val isLanTransport = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        if (!isLanTransport ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        ) {
+            return null
+        }
+        val props = cm.getLinkProperties(network) ?: return null
+        val linkAddr = props.linkAddresses.firstOrNull { la ->
+            val addr = la.address
+            addr is Inet4Address &&
+                !addr.isLoopbackAddress &&
+                !addr.isLinkLocalAddress &&
+                addr.isSiteLocalAddress &&
+                la.prefixLength in 1..30
+        } ?: return null
+        val host = linkAddr.address.hostAddress ?: return null
+        return host to linkAddr.prefixLength
     }
 
     private suspend fun open445(ip: String): Boolean {
