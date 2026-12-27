@@ -54,6 +54,8 @@ class HomeController(
   primaryRoot: String,
   private val scope: CoroutineScope,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+  private val isTrashPath: (String) -> Boolean = { false },
+  private val trashItemCountProvider: (() -> Int)? = null,
 ) {
   companion object {
     private const val MAX_SUMMARY_ENTRIES = 2_000
@@ -80,13 +82,14 @@ class HomeController(
       allowedRoots: Collection<String>,
       privateDirs: Collection<String> = emptyList(),
       trashDir: String? = null,
+      isTrashPath: (String) -> Boolean = { false },
     ): LocalPathInspection {
       if (candidatePath.isBlank()) return LocalPathInspection(LocalPathKind.Invalid)
       if (candidatePath.any { it == '\u0000' || it < ' ' || it == '\u007f' })
         return LocalPathInspection(LocalPathKind.Invalid)
       if (!FsPath.isLocalFile(candidatePath)) return LocalPathInspection(LocalPathKind.Invalid)
       val rawSegs = candidatePath.split('/')
-      if (rawSegs.any { it == "." || it == ".." || it == ".Wayfinder-Trash" })
+      if (rawSegs.any { it == "." || it == ".." || HomeDashboard.isTrashDirSegment(it) })
         return LocalPathInspection(LocalPathKind.Invalid)
 
       val norm = FsPath.normalize(candidatePath)
@@ -97,6 +100,8 @@ class HomeController(
       if (DirectoryIndex.hasRestrictedAndroidAppSegment(norm))
         return LocalPathInspection(LocalPathKind.Invalid)
       if (trashDir != null && FsPath.isWithin(trashDir, norm))
+        return LocalPathInspection(LocalPathKind.Invalid)
+      if (runCatching { isTrashPath(norm) }.getOrDefault(false))
         return LocalPathInspection(LocalPathKind.Invalid)
       if (privateDirs.any { it.isNotBlank() && FsPath.isWithin(it, norm) })
         return LocalPathInspection(LocalPathKind.Invalid)
@@ -164,12 +169,14 @@ class HomeController(
       allowedRoots: Collection<String>,
       privateDirs: Collection<String> = emptyList(),
       trashDir: String? = null,
+      isTrashPath: (String) -> Boolean = { false },
     ): Boolean =
       inspectSafeLocalPathNoFollow(
           candidatePath = candidatePath,
           allowedRoots = allowedRoots,
           privateDirs = privateDirs,
           trashDir = trashDir,
+          isTrashPath = isTrashPath,
         )
         .kind == LocalPathKind.Directory
   }
@@ -226,6 +233,7 @@ class HomeController(
               allowedRoots = listOf(primaryRoot),
               privateDirs = privateDirs,
               trashDir = trashDir,
+              isTrashPath = isTrashPath,
             )
           }
         coroutineContext.ensureActive()
@@ -249,7 +257,13 @@ class HomeController(
           if (norm in quickFolderPaths || !seenPins.add(norm)) continue
           if (FsPath.isLocalFile(norm)) {
             val inspection =
-              inspectSafeLocalPathNoFollow(norm, allowedLocalRoots, privateDirs, trashDir)
+              inspectSafeLocalPathNoFollow(
+                norm,
+                allowedLocalRoots,
+                privateDirs,
+                trashDir,
+                isTrashPath,
+              )
             when (inspection.kind) {
               LocalPathKind.Directory -> {
                 pinnedFolders += norm
@@ -282,7 +296,16 @@ class HomeController(
           coroutineContext.ensureActive()
           if (refreshGeneration.get() != gen) return@withContext null
           val norm = FsPath.normalize(vol.path)
-          if (!isSafeRealDirectoryNoFollow(norm, allowedLocalRoots, privateDirs, trashDir)) continue
+          if (
+            !isSafeRealDirectoryNoFollow(
+              norm,
+              allowedLocalRoots,
+              privateDirs,
+              trashDir,
+              isTrashPath,
+            )
+          )
+            continue
           val quota = runCatching {
             val stat = StatFs(norm)
             val total = stat.totalBytes.coerceAtLeast(0L)
@@ -297,7 +320,10 @@ class HomeController(
 
         coroutineContext.ensureActive()
         if (refreshGeneration.get() != gen) return@withContext null
-        val trashCount = computeTrashItemCount(trashDir)
+        val trashCount =
+          trashItemCountProvider?.let { provider ->
+            runCatching { provider() }.getOrDefault(0).coerceAtLeast(0)
+          } ?: computeTrashItemCount(trashDir)
 
         HomeSnapshot(
           quickFolders = quick,

@@ -133,6 +133,12 @@ class HomeSecurityAndEdgeCaseTest {
         mkdirs()
         File(this, "secret_token.xml").writeText("super_secret_oauth_token_12345")
       }
+    val trashStorageDir =
+      File(primaryRoot, ".trash-storage").apply {
+        mkdirs()
+        val sub = File(this, "Documents").apply { mkdirs() }
+        File(sub, ".trashed-1900000000-secret.pdf").writeText("trashed-in-system-bin")
+      }
     val trashDir =
       File(primaryRoot, ".Wayfinder-Trash").apply {
         mkdirs()
@@ -187,6 +193,8 @@ class HomeSecurityAndEdgeCaseTest {
             pinnedSymlinkFile.path,
             privateDir.path,
             trashDir.path,
+            trashStorageDir.path,
+            "${primaryRoot.path}/.TRASH-STORAGE/Documents/.trashed-1900000000-secret.pdf",
             "${primaryRoot.path}/Android/data/com.victim/files",
             legitWorkDir.path,
             legitPinnedFile.path,
@@ -224,6 +232,34 @@ class HomeSecurityAndEdgeCaseTest {
       )
       assertNull("Private app dir must never be summarized", snap.folderSummaries[privateDir.path])
       assertNull("Trash dir must never be summarized", snap.folderSummaries[trashDir.path])
+      assertNull(
+        "System .trash-storage dir must never be summarized",
+        snap.folderSummaries[trashStorageDir.path],
+      )
+
+      // Custom trashItemCountProvider (used by BrowserViewModel -> TrashManager.list().size) is
+      // respected on IO.
+      val unifiedController =
+        HomeController(
+          primaryRoot = primaryRoot.path,
+          scope = scope,
+          ioDispatcher = Dispatchers.IO,
+          isTrashPath = { it.contains("custom-trash-volume", ignoreCase = true) },
+          trashItemCountProvider = { 7 },
+        )
+      val customTrashDir = File(primaryRoot, "custom-trash-volume").apply { mkdirs() }
+      unifiedController.refreshNow(
+        primaryRoot = primaryRoot.path,
+        roots =
+          listOf(
+            RootVolume(primaryRoot.path, "Internal storage", removable = false, isPrimary = true),
+          ),
+        pins = listOf(customTrashDir.path, legitWorkDir.path),
+        showHidden = true,
+        privateDirs = listOf(privateDir.path),
+      )
+      assertEquals(7, unifiedController.snapshot.value.trashItemCount)
+      assertEquals(listOf(legitWorkDir.path), unifiedController.snapshot.value.pinnedFolders)
 
       // Pinned classification strictly separates legit folder vs legit file and excludes all
       // symlinks/private/trash paths!
@@ -425,6 +461,24 @@ class HomeSecurityAndEdgeCaseTest {
         FileEntry(
           "/storage/emulated/0/.Wayfinder-Trash/slot_1/photo.jpg",
           "photo.jpg",
+          isDir = false,
+          modified = 9_000L,
+        ),
+        FileEntry(
+          "/storage/emulated/0/.wayfinder-trash/slot_2/photo.jpg",
+          "photo.jpg",
+          isDir = false,
+          modified = 9_000L,
+        ),
+        FileEntry(
+          "/storage/emulated/0/.trash-storage/Pictures/.trashed-1900000000-photo.jpg",
+          ".trashed-1900000000-photo.jpg",
+          isDir = false,
+          modified = 9_000L,
+        ),
+        FileEntry(
+          "/storage/emulated/0/.TRASH-STORAGE/Documents/report.pdf",
+          "report.pdf",
           isDir = false,
           modified = 9_000L,
         ),

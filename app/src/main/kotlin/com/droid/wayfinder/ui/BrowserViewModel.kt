@@ -413,7 +413,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   val state: StateFlow<AppState> = _state.asStateFlow()
   private val _events = MutableSharedFlow<UiEvent>(extraBufferCapacity = 16)
   val events: SharedFlow<UiEvent> = _events.asSharedFlow()
-  internal val homeController = HomeController(primary, viewModelScope, Dispatchers.IO)
+  internal val homeController =
+    HomeController(
+      primaryRoot = primary,
+      scope = viewModelScope,
+      ioDispatcher = Dispatchers.IO,
+      isTrashPath = trash::isInTrash,
+      trashItemCountProvider = { trash.list().size },
+    )
 
   private fun isRecentsBackedPath(path: String): Boolean =
     path == FsPath.RECENTS_ROOT || path == FsPath.HOME_ROOT
@@ -2650,7 +2657,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             pins = sSnap.pins,
             showHidden = sSnap.showHidden,
             privateDirs = privateLocalDataDirs,
-            trashDir = File(primary, ".Wayfinder-Trash").path,
           )
         }
         val now = System.currentTimeMillis()
@@ -2795,7 +2801,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             pins = sSnap.pins,
             showHidden = sSnap.showHidden,
             privateDirs = privateLocalDataDirs,
-            trashDir = File(primary, ".Wayfinder-Trash").path,
           )
         }
         val now = System.currentTimeMillis()
@@ -5003,7 +5008,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         pins = sSnap.pins,
         showHidden = sSnap.showHidden,
         privateDirs = privateLocalDataDirs,
-        trashDir = File(primary, ".Wayfinder-Trash").path,
       )
     }
   }
@@ -6069,10 +6073,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   private fun safeEnsureCanonicalQuickFolderNoFollow(target: String): Boolean {
     if (!com.droid.wayfinder.data.HomeDashboard.isCanonicalQuickFolder(primary, target))
       return false
-    val trashDir = File(primary, ".Wayfinder-Trash").path
     val normPrimary = FsPath.normalize(primary)
     val normTarget = FsPath.normalize(target)
-    if (isLexicalPrivateLocalPath(normTarget) || FsPath.isWithin(trashDir, normTarget)) return false
+    if (isLexicalPrivateLocalPath(normTarget) || trash.isInTrash(normTarget)) return false
     return runCatching {
         val rootNio = java.nio.file.Paths.get(normPrimary)
         if (
@@ -6110,7 +6113,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           candidatePath = normTarget,
           allowedRoots = listOf(normPrimary),
           privateDirs = privateLocalDataDirs,
-          trashDir = trashDir,
+          isTrashPath = trash::isInTrash,
         )
       }
       .getOrDefault(false)
@@ -6146,7 +6149,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                   pins = sSnap.pins,
                   showHidden = sSnap.showHidden,
                   privateDirs = privateLocalDataDirs,
-                  trashDir = File(primary, ".Wayfinder-Trash").path,
                 )
               }
               ensured
@@ -6641,7 +6643,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         pins = sSnap.pins,
         showHidden = sSnap.showHidden,
         privateDirs = privateLocalDataDirs,
-        trashDir = File(primary, ".Wayfinder-Trash").path,
       )
     }
     syncAppShortcuts()

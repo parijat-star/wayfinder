@@ -167,6 +167,10 @@ object HomeDashboard {
       else -> savedTabs.ifEmpty { listOf(FsPath.HOME_ROOT) }
     }
 
+  internal fun isTrashDirSegment(segment: String): Boolean =
+    segment.equals(".Wayfinder-Trash", ignoreCase = true) ||
+      segment.equals(".trash-storage", ignoreCase = true)
+
   internal fun isSafeCarouselEntry(entry: FileEntry): Boolean {
     val p = entry.path
     if (p.isBlank() || entry.name.isBlank()) return false
@@ -174,7 +178,7 @@ object HomeDashboard {
     if (entry.name.any { it == '\u0000' || it == '/' }) return false
     if (FsPath.isLocal(p)) {
       val segs = p.split('/')
-      if (segs.any { it == "." || it == ".." || it == ".Wayfinder-Trash" }) return false
+      if (segs.any { it == "." || it == ".." || isTrashDirSegment(it) }) return false
       if (DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { FsPath.isWithin(it, p) }) return false
       if (DirectoryIndex.hasRestrictedAndroidAppSegment(p)) return false
     }
