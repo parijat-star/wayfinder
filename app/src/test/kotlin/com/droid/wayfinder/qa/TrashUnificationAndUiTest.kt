@@ -6,13 +6,16 @@ package com.droid.wayfinder.qa
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.database.Cursor
+import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.Settings as AndroidSettings
+import android.telephony.TelephonyManager
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -56,6 +59,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(AndroidJUnit4::class)
@@ -997,15 +1001,21 @@ class TrashUnificationAndUiTest {
       assertTrue(collisionLong.endsWith(" (restored 12).txt"))
       assertFalse(collisionLong.last().isHighSurrogate())
 
-      // 5. TrashSoundEffects respects AudioManager ringerMode (silent/vibrate), plays even when
-      // Android's global screen-tap "Touch sounds" (SOUND_EFFECTS_ENABLED) is off (default 0 on
-      // Pixel/Desktop),
-      // and bounds concurrent MediaPlayer instances to at most 1.
+      // 5. TrashSoundEffects plays on STREAM_MUSIC (USAGE_MEDIA, matching AOSP DocumentsUI
+      // TrashJob),
+      // respects phone silent/vibrate ringerMode while remaining audible on
+      // Googlebooks/Desktop/tablets
+      // where Android 17 sets RINGER_MODE_SILENT when notification chimes are off, respects
+      // muted/zero
+      // media volume, ignores OS screen-tap SOUND_EFFECTS_ENABLED, and bounds concurrent
+      // MediaPlayers to 1.
       val ctx = ApplicationProvider.getApplicationContext<Context>()
       val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+      val telephonyManager = ctx.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
       val prevRinger = audioManager.ringerMode
       try {
         audioManager.ringerMode = AudioManager.RINGER_MODE_NORMAL
+        Shadows.shadowOf(audioManager).setIsStreamMute(AudioManager.STREAM_MUSIC, false)
         AndroidSettings.System.putInt(
           ctx.contentResolver,
           AndroidSettings.System.SOUND_EFFECTS_ENABLED,
@@ -1018,7 +1028,9 @@ class TrashUnificationAndUiTest {
 
         val createdPlayers = mutableListOf<MediaPlayer>()
         val releasedPlayers = mutableListOf<MediaPlayer>()
-        val factory: (Context, android.media.AudioAttributes) -> MediaPlayer = { _, _ ->
+        val observedAttrs = mutableListOf<AudioAttributes>()
+        val factory: (Context, AudioAttributes) -> MediaPlayer = { _, attrs ->
+          observedAttrs += attrs
           object : MediaPlayer() {
               override fun start() {}
 
@@ -1034,6 +1046,8 @@ class TrashUnificationAndUiTest {
 
         assertTrue(TrashSoundEffects.playNow(ctx, factory))
         assertEquals(1, createdPlayers.size)
+        assertEquals(AudioAttributes.USAGE_MEDIA, observedAttrs.single().usage)
+        assertEquals(AudioAttributes.CONTENT_TYPE_MUSIC, observedAttrs.single().contentType)
         assertEquals(0, releasedPlayers.size)
         assertTrue(TrashSoundEffects.hasActivePlayerForTest())
 
@@ -1046,25 +1060,81 @@ class TrashUnificationAndUiTest {
           releasedPlayers,
         )
 
+        // Voice-capable phone suppresses playback in vibrate and silent ringer modes
         audioManager.ringerMode = AudioManager.RINGER_MODE_VIBRATE
         assertFalse(
-          "Trash sound must be suppressed in vibrate mode",
+          "Trash sound must be suppressed on voice-capable phones in vibrate mode",
           TrashSoundEffects.shouldPlay(ctx),
         )
         assertFalse(TrashSoundEffects.playNow(ctx, factory))
 
         audioManager.ringerMode = AudioManager.RINGER_MODE_SILENT
         assertFalse(
-          "Trash sound must be suppressed in silent mode",
+          "Trash sound must be suppressed on voice-capable phones in silent mode",
           TrashSoundEffects.shouldPlay(ctx),
         )
         assertFalse(TrashSoundEffects.playNow(ctx, factory))
 
+        // Android 17 Googlebook / single-volume Desktop sets RINGER_MODE_SILENT when
+        // NOTIFICATION_SOUND_ENABLED=0
+        // while excluding STREAM_SYSTEM from mode_ringer_streams_affected: trash sound must still
+        // play!
+        AndroidSettings.System.putInt(
+          ctx.contentResolver,
+          TrashSoundEffects.SETTING_MODE_RINGER_STREAMS_AFFECTED,
+          1 shl AudioManager.STREAM_NOTIFICATION,
+        )
+        assertTrue(
+          "Single-volume Googlebook/Desktop with RINGER_MODE_SILENT (notification sounds off) must still play when speaker is unmuted",
+          TrashSoundEffects.shouldPlay(ctx),
+        )
+        assertTrue(TrashSoundEffects.playNow(ctx, factory))
+
+        // Restore default ringer-affected streams and verify FEATURE_PC and non-voice tablet/laptop
+        // paths as well
+        AndroidSettings.System.putInt(
+          ctx.contentResolver,
+          TrashSoundEffects.SETTING_MODE_RINGER_STREAMS_AFFECTED,
+          (1 shl AudioManager.STREAM_RING) or
+            (1 shl AudioManager.STREAM_NOTIFICATION) or
+            (1 shl AudioManager.STREAM_SYSTEM),
+        )
+        Shadows.shadowOf(ctx.packageManager).setSystemFeature(PackageManager.FEATURE_PC, true)
+        assertTrue(
+          "FEATURE_PC Googlebook/Desktop must play when speaker is unmuted despite RINGER_MODE_SILENT",
+          TrashSoundEffects.shouldPlay(ctx),
+        )
+        Shadows.shadowOf(ctx.packageManager).setSystemFeature(PackageManager.FEATURE_PC, false)
+
+        Shadows.shadowOf(telephonyManager).setVoiceCapable(false)
+        assertTrue(
+          "Non-voice laptop/tablet must play when speaker is unmuted despite RINGER_MODE_SILENT",
+          TrashSoundEffects.shouldPlay(ctx),
+        )
+
+        // Muting STREAM_MUSIC suppresses playback even on Googlebook/Desktop
+        Shadows.shadowOf(audioManager).setIsStreamMute(AudioManager.STREAM_MUSIC, true)
+        assertFalse(
+          "Muted speaker/media stream must suppress trash sound",
+          TrashSoundEffects.shouldPlay(ctx),
+        )
+        assertFalse(TrashSoundEffects.playNow(ctx, factory))
+        Shadows.shadowOf(audioManager).setIsStreamMute(AudioManager.STREAM_MUSIC, false)
+
         // Clean up test player
+        Shadows.shadowOf(telephonyManager).setVoiceCapable(true)
         audioManager.ringerMode = AudioManager.RINGER_MODE_NORMAL
         TrashSoundEffects.playNow(ctx) { _, _ -> null }
         assertFalse(TrashSoundEffects.hasActivePlayerForTest())
       } finally {
+        Shadows.shadowOf(ctx.packageManager).setSystemFeature(PackageManager.FEATURE_PC, false)
+        Shadows.shadowOf(telephonyManager).setVoiceCapable(true)
+        AndroidSettings.System.putString(
+          ctx.contentResolver,
+          TrashSoundEffects.SETTING_MODE_RINGER_STREAMS_AFFECTED,
+          null,
+        )
+        Shadows.shadowOf(audioManager).setIsStreamMute(AudioManager.STREAM_MUSIC, false)
         audioManager.ringerMode = prevRinger
         AndroidSettings.System.putInt(
           ctx.contentResolver,

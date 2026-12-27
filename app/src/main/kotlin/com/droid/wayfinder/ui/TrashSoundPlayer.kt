@@ -4,9 +4,12 @@
 package com.droid.wayfinder.ui
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.provider.Settings
+import android.telephony.TelephonyManager
 import androidx.annotation.VisibleForTesting
 import com.droid.wayfinder.R
 import java.util.concurrent.Executor
@@ -14,12 +17,28 @@ import java.util.concurrent.Executors
 
 /**
  * Plays the system Files (`DocumentsUI`) trash sound effect (`R.raw.trash`) off the main thread
- * using a serialized single-slot [MediaPlayer], respecting the device's ringer mode
- * (`RINGER_MODE_NORMAL`) while letting Wayfinder's own "Play sound when moving to Trash" preference
- * control playback independent of Android's global screen-tap "Touch sounds" setting
- * (`SOUND_EFFECTS_ENABLED`, which defaults to off on Pixel and Android Desktop devices).
+ * using a serialized single-slot [MediaPlayer] on `STREAM_MUSIC` ([AudioAttributes.USAGE_MEDIA],
+ * matching AOSP `DocumentsUI`'s `TrashJob.playTrashSound()`).
+ *
+ * Playback respects:
+ * - Speaker / media stream mute (`isStreamMute(STREAM_MUSIC)`) on all devices.
+ * - Silent and vibrate [AudioManager.getRingerMode] on voice-capable phones whose ringer mode
+ *   governs `STREAM_SYSTEM`, while remaining audible on Googlebooks, Android Desktops, and
+ *   non-voice tablets where Android 17 `AudioService` sets `RINGER_MODE_SILENT` when notification
+ *   chimes (`NOTIFICATION_SOUND_ENABLED`) are off without muting speaker/media output.
+ * - Wayfinder's own "Play sound when moving to Trash" preference independent of Android's global
+ *   screen-tap "Touch sounds" setting (`SOUND_EFFECTS_ENABLED`, which defaults to off on Pixel and
+ *   Android Desktop devices).
  */
 internal object TrashSoundEffects {
+  @VisibleForTesting
+  internal const val SETTING_MODE_RINGER_STREAMS_AFFECTED = "mode_ringer_streams_affected"
+
+  private const val DEFAULT_RINGER_STREAMS_AFFECTED =
+    (1 shl AudioManager.STREAM_RING) or
+      (1 shl AudioManager.STREAM_NOTIFICATION) or
+      (1 shl AudioManager.STREAM_SYSTEM)
+
   private val defaultExecutor: Executor = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "wayfinder-trash-sound").apply { isDaemon = true }
   }
@@ -31,12 +50,50 @@ internal object TrashSoundEffects {
 
   fun shouldPlay(context: Context): Boolean {
     val appCtx = context.applicationContext ?: context
-    val audioManager = runCatching {
-      appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    val audioManager =
+      runCatching { appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull()
+        ?: return true
+    if (runCatching { audioManager.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrDefault(false)) {
+      return false
+    }
+    if (
+      audioManager.ringerMode != AudioManager.RINGER_MODE_NORMAL &&
+        isRingerSilencingTrashSound(appCtx)
+    ) {
+      return false
+    }
+    return true
+  }
+
+  private fun isRingerSilencingTrashSound(appCtx: Context): Boolean {
+    val pm = runCatching { appCtx.packageManager }.getOrNull()
+    if (
+      pm != null &&
+        runCatching { pm.hasSystemFeature(PackageManager.FEATURE_PC) }.getOrDefault(false)
+    ) {
+      return false
+    }
+    val ringerStreamsAffected = runCatching {
+      Settings.System.getInt(
+        appCtx.contentResolver,
+        SETTING_MODE_RINGER_STREAMS_AFFECTED,
+        DEFAULT_RINGER_STREAMS_AFFECTED,
+      )
+    }
+      .getOrDefault(DEFAULT_RINGER_STREAMS_AFFECTED)
+    if ((ringerStreamsAffected and (1 shl AudioManager.STREAM_SYSTEM)) == 0) {
+      return false
+    }
+    val telephony = runCatching {
+      appCtx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
     }
       .getOrNull()
-    if (audioManager != null && audioManager.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
-      return false
+    if (telephony != null) {
+      @Suppress("DEPRECATION")
+      val voiceCapable = runCatching { telephony.isVoiceCapable }.getOrDefault(true)
+      if (!voiceCapable) {
+        return false
+      }
     }
     return true
   }
@@ -52,7 +109,7 @@ internal object TrashSoundEffects {
   internal fun playNow(
     context: Context,
     playerFactory: (Context, AudioAttributes) -> MediaPlayer? = { appCtx, attrs ->
-      MediaPlayer.create(appCtx, R.raw.trash, attrs, 0)
+      MediaPlayer.create(appCtx, R.raw.trash, attrs, AudioManager.AUDIO_SESSION_ID_GENERATE)
     },
   ): Boolean {
     val appCtx = context.applicationContext ?: context
@@ -60,8 +117,8 @@ internal object TrashSoundEffects {
     return runCatching {
         val attrs =
           AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
             .build()
         val previous =
           synchronized(lock) {
