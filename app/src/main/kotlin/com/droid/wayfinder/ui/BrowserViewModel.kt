@@ -1911,18 +1911,19 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
     private fun blockedRemoteOperationPath(t: Throwable, involvedPaths: Collection<String>): String? {
         if (LocalNetworkAccess.hasPermission(app)) return null
-        val candidates = buildList {
-            addAll(involvedPaths)
-            add(_state.value.active.path)
-            _state.value.secondary?.path?.let(::add)
-            _state.value.clipboard?.paths?.let(::addAll)
+        val candidates = if (involvedPaths.isNotEmpty()) {
+            involvedPaths
+        } else {
+            listOf(_state.value.active.path)
         }
-        val remoteCandidates = candidates.filter { RemoteUri.protocolOf(it) != null }
+        val remoteCandidates = candidates
+            .map { FsPath.zipSplit(it)?.first ?: it }
+            .filter { RemoteUri.protocolOf(it) != null }
         if (remoteCandidates.isEmpty()) return null
-        involvedPaths.firstOrNull { RemoteUri.protocolOf(it) != null && LocalNetworkAccess.requiresPermissionForServerPath(it) }
+        remoteCandidates.firstOrNull { LocalNetworkAccess.requiresPermissionForServerPath(it) }
             ?.let { return it }
         if (LocalNetworkAccess.isKernelLocalNetworkDenial(t)) {
-            return involvedPaths.firstOrNull { RemoteUri.protocolOf(it) != null } ?: remoteCandidates.first()
+            return remoteCandidates.first()
         }
         return null
     }
@@ -5538,19 +5539,23 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
 
     private fun moveToTrash(paths: List<String>) {
-        launchOp(str(com.droid.wayfinder.R.string.op_moving_to_trash), { _ ->
-            val knownRoots = allKnownRootPaths()
-            for (p in paths) {
-                if (isUnsafeLocalDeleteOrTrashTarget(p, knownRoots) ||
-                    trash.isInTrash(p)
-                ) {
-                    throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
+        launchOp(
+            title = str(com.droid.wayfinder.R.string.op_moving_to_trash),
+            work = { _ ->
+                val knownRoots = allKnownRootPaths()
+                for (p in paths) {
+                    if (isUnsafeLocalDeleteOrTrashTarget(p, knownRoots) ||
+                        trash.isInTrash(p)
+                    ) {
+                        throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
+                    }
                 }
-            }
-            val res = trash.moveToTrash(paths)
-            pruneStagedClipboardFilesForDeletedPaths(paths)
-            res
-        }) { res ->
+                val res = trash.moveToTrash(paths)
+                pruneStagedClipboardFilesForDeletedPaths(paths)
+                res
+            },
+            involvedPaths = paths,
+        ) { res ->
             record(Undo.TrashOp(res))
             _state.update { s ->
                 s.copy(directoryIndex = paths.fold(s.directoryIndex) { idx, p -> idx.removedWithin(p) })
@@ -5620,7 +5625,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     fun restoreFromTrash() {
         val paths = selectionPaths().filter { trash.originalOf(it) != null }
         if (paths.isEmpty()) return
-        launchOp(str(com.droid.wayfinder.R.string.op_restoring), { _ -> paths.map { trash.restore(it) } }) { restored ->
+        launchOp(
+            title = str(com.droid.wayfinder.R.string.op_restoring),
+            work = { _ -> paths.map { trash.restore(it) } },
+            involvedPaths = paths,
+        ) { restored ->
             scanLocalMediaPaths(restored)
             toast(icuStr(com.droid.wayfinder.R.string.toast_restored_plural, restored.size))
             viewModelScope.launch(Dispatchers.IO) {
@@ -5631,10 +5640,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
 
     fun emptyTrash() {
-        launchOp(str(com.droid.wayfinder.R.string.op_emptying_trash), { _ ->
-            trash.empty()
-            pruneStagedClipboardFilesForTrash()
-        }) { toast(str(com.droid.wayfinder.R.string.toast_trash_emptied)) }
+        launchOp(
+            title = str(com.droid.wayfinder.R.string.op_emptying_trash),
+            work = { _ ->
+                trash.empty()
+                pruneStagedClipboardFilesForTrash()
+            },
+            involvedPaths = listOf(FsPath.TRASH_ROOT),
+        ) { toast(str(com.droid.wayfinder.R.string.toast_trash_emptied)) }
     }
 
     fun requestRename() {
@@ -5854,17 +5867,21 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         FsPath.nameError(wanted)?.let { toast(localizedNameError(app.resources, it)); return }
         val candidateZip = FsPath.child(dir, wanted)
         if (trash.isInTrash(candidateZip) || isLexicalUnsafeLocalMutationTarget(candidateZip)) return
-        launchOp(str(com.droid.wayfinder.R.string.op_compressing), { report ->
-            val knownRoots = allKnownRootPaths()
-            if (isUnsafeLocalMutationTarget(dir, knownRoots) ||
-                isUnsafeLocalMutationTarget(candidateZip, knownRoots) ||
-                sources.any { isUnsafeLocalMutationTarget(it, knownRoots) }
-            ) {
-                throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
-            }
-            val fileName = ops.uniqueName(dir, wanted)
-            ops.compress(sources, FsPath.child(dir, fileName), options, report)
-        }) { zip ->
+        launchOp(
+            title = str(com.droid.wayfinder.R.string.op_compressing),
+            work = { report ->
+                val knownRoots = allKnownRootPaths()
+                if (isUnsafeLocalMutationTarget(dir, knownRoots) ||
+                    isUnsafeLocalMutationTarget(candidateZip, knownRoots) ||
+                    sources.any { isUnsafeLocalMutationTarget(it, knownRoots) }
+                ) {
+                    throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
+                }
+                val fileName = ops.uniqueName(dir, wanted)
+                ops.compress(sources, FsPath.child(dir, fileName), options, report)
+            },
+            involvedPaths = sources + dir,
+        ) { zip ->
             record(Undo.Created(listOf(zip)))
             updateTab(tab.id) { it.copy(selection = setOf(zip), focused = zip) }
         }
@@ -5993,6 +6010,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     extractArchives(rest, dir, combined, preStagedRemote = stagedRemoteZip)
                 }
             },
+            involvedPaths = remaining.map { it.path } + dir,
         ) { out ->
             if (out.isNotEmpty()) {
                 record(Undo.Created(out))
@@ -6055,20 +6073,24 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         val base = File(app.cacheDir, if (needsStaging.any(::needsRoot)) "root-open" else "remote-open")
         val now = System.currentTimeMillis()
         val dir = File(base, "share-$now").apply { mkdirs() }
-        launchOp(str(com.droid.wayfinder.R.string.op_preparing_share), { report ->
-            val knownRoots = allKnownRootPaths()
-            if (needsStaging.any {
-                FsPath.isLocal(it) && (
-                    trash.isInTrash(it) ||
-                        if (needsRoot(it)) isOwnStorage(it)
-                        else (isUnsafeToExpose(it) || isUnsafeLocalAddressTarget(it, knownRoots))
-                    )
-            }
-            ) {
-                throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_file_cannot_be_shared))
-            }
-            ops.transfer(needsStaging, dir.path, move = false, conflict = Conflict.KeepBoth, onProgress = report).map { it.target }
-        }) { staged -> emit(UiEvent.Share(direct + staged, preferredUris)) }
+        launchOp(
+            title = str(com.droid.wayfinder.R.string.op_preparing_share),
+            work = { report ->
+                val knownRoots = allKnownRootPaths()
+                if (needsStaging.any {
+                    FsPath.isLocal(it) && (
+                        trash.isInTrash(it) ||
+                            if (needsRoot(it)) isOwnStorage(it)
+                            else (isUnsafeToExpose(it) || isUnsafeLocalAddressTarget(it, knownRoots))
+                        )
+                }
+                ) {
+                    throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_file_cannot_be_shared))
+                }
+                ops.transfer(needsStaging, dir.path, move = false, conflict = Conflict.KeepBoth, onProgress = report).map { it.target }
+            },
+            involvedPaths = needsStaging,
+        ) { staged -> emit(UiEvent.Share(direct + staged, preferredUris)) }
     }
 
     /** Copies the selected items into the Googlebook Linux development environment (`Linux files`). */
@@ -6463,32 +6485,36 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             (FsPath.isLocal(destDir) && isLexicalPrivateLocalPath(destDir))
         ) { toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here)); onDone(); return }
         val primaryRoot = _state.value.primaryRootPath ?: LocalUriResolver.defaultPrimaryRoot()
-        launchOp(str(com.droid.wayfinder.R.string.op_importing), { report ->
-            try {
-                val plan = InboundDropResolver.resolve(
-                    ctx = app,
-                    uris = uris,
-                    destDir = destDir,
-                    ctrlPressed = true,
-                    primaryStorageRoot = primaryRoot,
-                )
-                val items = when (plan) {
-                    is InboundDropPlan.LocalTransfer -> plan.paths.map { p ->
-                        InboundContentItem(
-                            uri = uris.first(),
-                            displayName = FileInfo.sanitizeFileName(
-                                FsPath.name(p),
-                                str(com.droid.wayfinder.R.string.import_fallback_item_name),
-                            ),
-                            isDirectory = java.io.File(p).isDirectory,
-                            localPath = p,
-                        )
+        launchOp(
+            title = str(com.droid.wayfinder.R.string.op_importing),
+            work = { report ->
+                try {
+                    val plan = InboundDropResolver.resolve(
+                        ctx = app,
+                        uris = uris,
+                        destDir = destDir,
+                        ctrlPressed = true,
+                        primaryStorageRoot = primaryRoot,
+                    )
+                    val items = when (plan) {
+                        is InboundDropPlan.LocalTransfer -> plan.paths.map { p ->
+                            InboundContentItem(
+                                uri = uris.first(),
+                                displayName = FileInfo.sanitizeFileName(
+                                    FsPath.name(p),
+                                    str(com.droid.wayfinder.R.string.import_fallback_item_name),
+                                ),
+                                isDirectory = java.io.File(p).isDirectory,
+                                localPath = p,
+                            )
+                        }
+                        is InboundDropPlan.ContentImport -> plan.items
                     }
-                    is InboundDropPlan.ContentImport -> plan.items
-                }
-                executeContentImport(items, destDir, report)
-            } finally { onDone() }
-        }) { out ->
+                    executeContentImport(items, destDir, report)
+                } finally { onDone() }
+            },
+            involvedPaths = listOf(destDir),
+        ) { out ->
             onContentImportFinished(out, dest, destDir)
         }
     }
@@ -6501,11 +6527,15 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         if (FsPath.isReadOnly(destDir) || trash.isInTrash(destDir) ||
             (FsPath.isLocal(destDir) && isLexicalPrivateLocalPath(destDir))
         ) { toast(str(com.droid.wayfinder.R.string.toast_cannot_copy_here)); onDone(); return }
-        launchOp(str(com.droid.wayfinder.R.string.op_importing), { report ->
-            try {
-                executeContentImport(items, destDir, report)
-            } finally { onDone() }
-        }) { out ->
+        launchOp(
+            title = str(com.droid.wayfinder.R.string.op_importing),
+            work = { report ->
+                try {
+                    executeContentImport(items, destDir, report)
+                } finally { onDone() }
+            },
+            involvedPaths = listOf(destDir),
+        ) { out ->
             onContentImportFinished(out, dest, destDir)
         }
     }
@@ -6819,7 +6849,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             return
         }
         syncUndo()
-        launchOp(title, { report -> reverse(u, report) }) { inverse ->
+        launchOp(
+            title = title,
+            work = { report -> reverse(u, report) },
+            involvedPaths = undoInvolvedPaths(u),
+        ) { inverse ->
             if (inverse != null) to.addLast(inverse)
             syncUndo()
             viewModelScope.launch(Dispatchers.IO) {
@@ -6827,6 +6861,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 com.droid.wayfinder.widget.ShortcutWidgetProvider.refreshAll(app)
             }
         }
+    }
+
+    private fun undoInvolvedPaths(u: Undo): List<String> = when (u) {
+        is Undo.SidebarModuleToggle -> emptyList()
+        is Undo.Renames -> u.pairs.flatMap { (from, to) -> listOf(from, to) }
+        is Undo.Moves -> u.items.flatMap { listOf(it.source, it.target) }
+        is Undo.TrashOp -> u.items.flatMap { listOf(it.original, it.trashed) }
+        is Undo.Created -> u.paths
     }
 
     /** Reverses [u] on disk and returns the record that would reverse it again (null if not reversible). */
@@ -8379,6 +8421,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 }
                 created
             },
+            involvedPaths = listOf(destDir),
             after = { imported ->
                 if (imported.isNotEmpty()) {
                     record(Undo.Created(imported))
@@ -8811,6 +8854,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     error = zipPasswordErrorMessage(e),
                 ) { pick(entries) }
             },
+            involvedPaths = toStage,
         ) { got ->
             emit(UiEvent.PickResult(directLocal + got))
         }

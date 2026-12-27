@@ -182,6 +182,49 @@ class LocalNetworkAccessTest {
     }
 
     @Test
+    fun isKernelLocalNetworkDenialMatchesSocketAndErrnoDenialsWithoutMatchingProtocolErrors() {
+        assertTrue(
+            LocalNetworkAccess.isKernelLocalNetworkDenial(
+                java.io.IOException("Can't reach nas: connection failed", java.net.SocketException("socket failed: EPERM (Operation not permitted)")),
+            ),
+        )
+        assertTrue(
+            LocalNetworkAccess.isKernelLocalNetworkDenial(
+                java.io.IOException("Can't reach nas", java.net.ConnectException("Permission denied")),
+            ),
+        )
+        assertTrue(
+            LocalNetworkAccess.isKernelLocalNetworkDenial(
+                android.system.ErrnoException("connect", android.system.OsConstants.EPERM),
+            ),
+        )
+        assertTrue(
+            LocalNetworkAccess.isKernelLocalNetworkDenial(
+                android.system.ErrnoException("connect", android.system.OsConstants.EACCES),
+            ),
+        )
+        assertTrue(LocalNetworkAccess.isKernelLocalNetworkDenial(SecurityException("Local network access denied")))
+        assertTrue(LocalNetworkAccess.isKernelLocalNetworkDenial(LocalNetworkBlockedException("Local network access needed")))
+
+        // Plain IOExceptions carrying protocol-level "Permission denied" (e.g. FTP 550) must NOT match
+        assertFalse(
+            LocalNetworkAccess.isKernelLocalNetworkDenial(
+                java.io.IOException("Couldn't list /pub/restricted: 550 Permission denied"),
+            ),
+        )
+        assertFalse(
+            LocalNetworkAccess.isKernelLocalNetworkDenial(
+                java.io.IOException("Operation not permitted"),
+            ),
+        )
+        assertFalse(
+            LocalNetworkAccess.isKernelLocalNetworkDenial(
+                android.system.ErrnoException("connect", android.system.OsConstants.ETIMEDOUT),
+            ),
+        )
+    }
+
+    @Test
     fun fuzzHostAndPathClassifierNeverThrowsOnArbitraryUntrustedInputs() {
         val rng = Random(0x37_17_2026L)
         val alphabet = "0123456789abcdefABCDEF:.[]%/\\?#@-_ \t\n\u0000localhsn"

@@ -5,9 +5,14 @@ package com.droid.wayfinder.qa
 
 import android.app.Application
 import android.appwidget.AppWidgetManager
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import android.provider.Settings as AndroidSettings
 import android.view.View
 import android.widget.ImageView
@@ -63,10 +68,12 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.Inet4Address
@@ -520,6 +527,109 @@ class TargetSdk37ReadinessTest {
         assertTrue(
             "Non-listing file operation hitting EPERM must transition open LAN tab to local-network prompt",
             harness.s.active.error?.requiresLocalNetwork == true,
+        )
+    }
+
+    class SecurityDenyingContentProvider : ContentProvider() {
+        override fun onCreate(): Boolean = true
+        override fun query(uri: Uri, p: Array<out String>?, s: String?, a: Array<out String>?, o: String?): Cursor? = null
+        override fun getType(uri: Uri): String = "text/plain"
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun delete(uri: Uri, s: String?, a: Array<out String>?): Int = 0
+        override fun update(uri: Uri, v: ContentValues?, s: String?, a: Array<out String>?): Int = 0
+        override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
+            throw SecurityException("Permission denied reading external provider URI")
+        }
+    }
+
+    @Test
+    fun localOperationSecurityFailureWithRemoteSecondaryOrClipboardAndPublicFtp550NeverMisclassifyAsLocalNetworkBlock() {
+        LocalNetworkAccess.hasPermissionOverride = { false }
+
+        val publicFtpRoot = "ftp://ftp.example.org/pub"
+        val publicFtpFs = object : RemoteFileSystem {
+            override fun list(path: String): List<FileEntry> {
+                if (path.endsWith("/restricted")) {
+                    throw IOException("Couldn't list /pub/restricted: 550 Permission denied")
+                }
+                return listOf(
+                    FileEntry("$publicFtpRoot/readme.txt", "readme.txt", isDir = false, size = 64L, modified = 1_700_000_000_000L),
+                    FileEntry("$publicFtpRoot/restricted", "restricted", isDir = true, size = 0L, modified = 1_700_000_000_000L),
+                )
+            }
+
+            override fun stat(path: String): FileEntry? = null
+            override fun mkdir(path: String) {
+                throw IOException("Couldn't create folder: 550 Permission denied")
+            }
+            override fun createFile(path: String) = mkdir(path)
+            override fun delete(path: String) = mkdir(path)
+            override fun rename(path: String, newName: String): String {
+                mkdir(path)
+                return "$publicFtpRoot/$newName"
+            }
+            override fun openInput(path: String): InputStream = throw UnsupportedOperationException()
+            override fun openOutput(path: String): OutputStream = throw UnsupportedOperationException()
+            override fun disconnect(key: String) {}
+        }
+        BrowserViewModel.testConnectionFsFactoryOverride = { _, _ -> publicFtpFs }
+        BrowserViewModel.remoteFsBySchemeOverride = mapOf("ftp" to publicFtpFs)
+        Robolectric.buildContentProvider(SecurityDenyingContentProvider::class.java).create("com.other.denied.provider")
+
+        val harness = VmHarness().also { h = it }
+        val vm = harness.vm
+
+        // 1. Public FTP server returning protocol-level "550 Permission denied" (plain IOException) must NOT be misclassified.
+        val ftpTestRes = runBlocking { vm.testConnection(ConnectConfig(Protocol.FTP, "ftp.example.org", path = "pub/restricted")) }
+        assertTrue(ftpTestRes.isFailure)
+        assertFalse(
+            "Protocol-level FTP 550 Permission denied must not be classified as LocalNetworkBlockedException",
+            ftpTestRes.exceptionOrNull() is LocalNetworkBlockedException,
+        )
+        assertTrue(ftpTestRes.exceptionOrNull()?.message.orEmpty().contains("550 Permission denied"))
+
+        harness.navigate(publicFtpRoot)
+        assertEquals(listOf("restricted", "readme.txt"), harness.names())
+
+        vm.setQuery("secret")
+        harness.settle()
+        assertNull("FTP 550 in subfolder during search must not block public tab on local network", harness.s.active.error)
+
+        vm.setQuery("")
+        harness.settle()
+        vm.createItem("forbidden", folder = true)
+        harness.settle()
+        assertNull("FTP 550 on mkdir must not open Dialog.LocalNetworkPermission", harness.s.dialog)
+        assertFalse(harness.s.active.error?.requiresLocalNetwork == true)
+
+        // 2. Open dual-pane with remote secondary tab AND remote clipboard item, then run a purely local launchOp
+        // that throws SecurityException("Permission denied..."): must NOT blame the remote secondary/clipboard path.
+        val localDir = harness.dir("LocalOnlyWork")
+        harness.navigate(localDir.path)
+        vm.toggleDualPane()
+        harness.settle()
+        vm.activatePane(right = true)
+        harness.navigate(publicFtpRoot)
+        vm.setSelection(setOf("$publicFtpRoot/readme.txt"))
+        vm.copy()
+        assertEquals(listOf("$publicFtpRoot/readme.txt"), harness.s.clipboard?.paths)
+
+        vm.activatePane(right = false)
+        assertEquals(localDir.path, harness.s.active.path)
+        assertEquals(publicFtpRoot, harness.s.secondary?.path)
+
+        harness.events.clear()
+        vm.importUris(listOf(Uri.parse("content://com.other.denied.provider/doc.txt")), localDir.path)
+        harness.settle()
+
+        assertNull(
+            "Purely local launchOp throwing SecurityException must not open Dialog.LocalNetworkPermission via secondary/clipboard remote paths",
+            harness.s.dialog,
+        )
+        val toasts = harness.events.filterIsInstance<UiEvent.Toast>().map { it.message }
+        assertTrue(
+            "Expected actual local SecurityException toast, got $toasts",
+            toasts.any { it.contains("Permission denied reading external provider URI") },
         )
     }
 }

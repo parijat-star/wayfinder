@@ -140,22 +140,25 @@ object LocalNetworkAccess {
         hostOfRemotePath(path)?.let(::isLocalNetworkHost) == true
 
     /**
-     * Detects kernel / Bionic socket denials (`EPERM`, `EACCES`, [SecurityException]) thrown on Android 17+
-     * when `ACCESS_LOCAL_NETWORK` is ungranted or revoked (including split-horizon DNS names that resolve
-     * to private LAN addresses at connect time).
+     * Detects kernel / Bionic socket denials (`EPERM`, `EACCES`, [SecurityException], [java.net.SocketException],
+     * [LocalNetworkBlockedException]) thrown on Android 17+ when `ACCESS_LOCAL_NETWORK` is ungranted or revoked
+     * (including split-horizon DNS names that resolve to private LAN addresses at connect time), without matching
+     * protocol-level server errors wrapped in plain [java.io.IOException]s (such as FTP `550 Permission denied`).
      */
     fun isKernelLocalNetworkDenial(t: Throwable): Boolean =
         generateSequence(t) { it.cause }.any { cause ->
-            cause is SecurityException ||
+            cause is LocalNetworkBlockedException ||
+                cause is SecurityException ||
                 (cause is android.system.ErrnoException &&
                     (cause.errno == android.system.OsConstants.EPERM ||
                         cause.errno == android.system.OsConstants.EACCES)) ||
-                cause.message?.let { msg ->
-                    msg.contains("EPERM", ignoreCase = true) ||
-                        msg.contains("EACCES", ignoreCase = true) ||
-                        msg.contains("Operation not permitted", ignoreCase = true) ||
-                        msg.contains("Permission denied", ignoreCase = true)
-                } == true
+                (cause is java.net.SocketException &&
+                    cause.message?.let { msg ->
+                        msg.contains("EPERM", ignoreCase = true) ||
+                            msg.contains("EACCES", ignoreCase = true) ||
+                            msg.contains("Operation not permitted", ignoreCase = true) ||
+                            msg.contains("Permission denied", ignoreCase = true)
+                    } == true)
         }
 
     private fun isLocalIpv4(o0: Int, o1: Int, o2: Int, o3: Int): Boolean = when {
