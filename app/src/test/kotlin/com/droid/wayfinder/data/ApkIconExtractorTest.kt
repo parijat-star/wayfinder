@@ -452,6 +452,180 @@ class ApkIconExtractorTest {
     }
 
     @Test
+    fun largeArscFallbackAndStrictFailClosedEdgeCases() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val okPng = createSolidPngBytes(32, 32, Color.rgb(40, 160, 220))
+        val bombPng = createSolidPngBytes(16, 16, Color.RED).copyOf().also { bytes ->
+            val dim = 16384
+            bytes[16] = (dim ushr 24).toByte(); bytes[17] = (dim ushr 16).toByte()
+            bytes[18] = (dim ushr 8).toByte(); bytes[19] = dim.toByte()
+            bytes[20] = (dim ushr 24).toByte(); bytes[21] = (dim ushr 16).toByte()
+            bytes[22] = (dim ushr 8).toByte(); bytes[23] = dim.toByte()
+            val crc = java.util.zip.CRC32().apply { update(bytes, 12, 17) }.value.toInt()
+            bytes[29] = (crc ushr 24).toByte(); bytes[30] = (crc ushr 16).toByte()
+            bytes[31] = (crc ushr 8).toByte(); bytes[32] = crc.toByte()
+        }
+
+        // 1. Large resources.arsc (> maxArscBytes) uses isolatedRes fallbackResolver for non-host APKs,
+        //    still failing closed when fallbackResolver is null, rejects host bleed-through, or hits a bomb.
+        val outerAdaptive = ApkBinaryFixtures.buildSingleTagRefAxml("adaptive-icon", 0x01010199, "drawable", 0x7f020001)
+        val innerVector = ApkBinaryFixtures.buildSingleTagRefAxml("vector", 0x01010404, "fillColor", 0x0106000b)
+        val largeArscApk = tmp.newFile("large-arsc.apk")
+        writeTestApk(
+            target = largeArscApk,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml("com.android.settings", 0x7f020000),
+            arscBytes = ApkBinaryFixtures.buildResourcesArsc(
+                packageId = 0x7f,
+                typeId = 0x02,
+                configs = listOf(0xFFFE to listOf(0 to (0x03 to "res/mipmap/ic.xml"))),
+            ),
+            extraEntries = mapOf(
+                "res/mipmap/ic.xml" to outerAdaptive,
+                "res/drawable/fg_vec.xml" to innerVector,
+                "res/drawable/bomb.png" to bombPng,
+                "res/drawable/empty.xml" to ByteArray(0),
+            ),
+        )
+        // Force resources.arsc (> 64 bytes) to exceed maxArscBytes = 64
+        assertFalse(
+            "Without fallbackResolver, oversized resources.arsc must fail closed",
+            ApkIconExtractor.isSafeTier1XmlAsset(largeArscApk, "res/mipmap/ic.xml", fallbackResolver = null, maxArscBytes = 64),
+        )
+        assertTrue(
+            "With fallbackResolver mapping ref to safe <vector>, oversized resources.arsc should validate",
+            ApkIconExtractor.isSafeTier1XmlAsset(
+                file = largeArscApk,
+                xmlPath = "res/mipmap/ic.xml",
+                fallbackResolver = ApkIconExtractor.Tier1RefResolver { resId, _ ->
+                    if (resId == 0x7f020001) ApkIconExtractor.Tier1RefLookupResult.Valid(listOf("res/drawable/fg_vec.xml"))
+                    else ApkIconExtractor.Tier1RefLookupResult.Invalid
+                },
+                maxArscBytes = 64,
+            ),
+        )
+        assertFalse(
+            "With fallbackResolver mapping ref to 16384x16384 bomb PNG, oversized resources.arsc must fail closed",
+            ApkIconExtractor.isSafeTier1XmlAsset(
+                file = largeArscApk,
+                xmlPath = "res/mipmap/ic.xml",
+                fallbackResolver = ApkIconExtractor.Tier1RefResolver { resId, _ ->
+                    if (resId == 0x7f020001) ApkIconExtractor.Tier1RefLookupResult.Valid(listOf("res/drawable/bomb.png"))
+                    else ApkIconExtractor.Tier1RefLookupResult.Invalid
+                },
+                maxArscBytes = 64,
+            ),
+        )
+        assertFalse(
+            "Explicit 0-byte XML entry must fail closed cleanly",
+            ApkIconExtractor.isSafeTier1XmlAsset(largeArscApk, "res/drawable/empty.xml"),
+        )
+
+        // Direct isolatedRes resolver check: host package IDs must be rejected while framework IDs pass
+        val hostGuardResolver = ApkIconExtractor.buildIsolatedResourcesRefResolver(
+            isolatedRes = ctx.resources,
+            expectedPkg = "com.android.settings",
+            hostPackageName = ctx.packageName,
+        )
+        assertEquals(
+            "Host-package resource ID must fail closed in isolatedRes resolver",
+            ApkIconExtractor.Tier1RefLookupResult.Invalid,
+            hostGuardResolver.resolve(com.droid.wayfinder.R.mipmap.ic_launcher, false),
+        )
+        assertTrue(
+            "Android framework resource ID should be accepted by isolatedRes resolver",
+            hostGuardResolver.resolve(android.R.color.white, false) is ApkIconExtractor.Tier1RefLookupResult.Valid,
+        )
+
+        // 2a. Trailing unparsed bytes inside AXML totalSize must fail closed (not return partial inspection)
+        val truncatedVector = innerVector.copyOf(innerVector.size + 4).also { buf ->
+            val newSize = buf.size
+            buf[4] = (newSize and 0xFF).toByte()
+            buf[5] = ((newSize ushr 8) and 0xFF).toByte()
+            buf[6] = ((newSize ushr 16) and 0xFF).toByte()
+            buf[7] = ((newSize ushr 24) and 0xFF).toByte()
+        }
+        val trailingApk = tmp.newFile("trailing-axml.apk")
+        writeTestApk(
+            target = trailingApk,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml("com.example.trailing", 0x7f020000),
+            arscBytes = ApkBinaryFixtures.buildResourcesArsc(
+                packageId = 0x7f,
+                typeId = 0x02,
+                configs = listOf(0xFFFE to listOf(0 to (0x03 to "res/drawable/trailing.xml"))),
+            ),
+            extraEntries = mapOf("res/drawable/trailing.xml" to truncatedVector),
+        )
+        assertFalse(
+            "AXML with trailing unparsed bytes inside totalSize must fail closed",
+            ApkIconExtractor.isSafeTier1XmlAsset(trailingApk, "res/drawable/trailing.xml"),
+        )
+
+        // 2b. ARSC alias chain exceeding remainingDepth alongside a valid directMatch must fail closed
+        val deepAliasWithDirectArsc = ApkBinaryFixtures.buildResourcesArsc(
+            packageId = 0x7f,
+            typeId = 0x02,
+            configs = listOf(
+                160 to listOf(1 to (0x03 to "res/drawable/ok.png")), // valid directMatch in mdpi
+                480 to listOf(
+                    0 to (0x03 to "res/drawable/wrapper.xml"),
+                    1 to (0x01 toRef 0x7f020002),
+                    2 to (0x01 toRef 0x7f020003),
+                    3 to (0x01 toRef 0x7f020004),
+                    4 to (0x01 toRef 0x7f020005),
+                    5 to (0x01 toRef 0x7f020006), // exceeds remainingDepth = 4
+                    6 to (0x03 to "res/drawable/bomb.png"),
+                ),
+            ),
+        )
+        val deepAliasApk = tmp.newFile("deep-alias-with-direct.apk")
+        writeTestApk(
+            target = deepAliasApk,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml("com.example.deepalias", 0x7f020000),
+            arscBytes = deepAliasWithDirectArsc,
+            extraEntries = mapOf(
+                "res/drawable/wrapper.xml" to ApkBinaryFixtures.buildSingleTagRefAxml("inset", 0x01010199, "drawable", 0x7f020001),
+                "res/drawable/ok.png" to okPng,
+                "res/drawable/bomb.png" to bombPng,
+            ),
+        )
+        assertFalse(
+            "Truncated ARSC alias traversal must fail closed even when a directMatch was already collected",
+            ApkIconExtractor.isSafeTier1XmlAsset(deepAliasApk, "res/drawable/wrapper.xml"),
+        )
+
+        // 2c. DATA_TYPE_DYNAMIC_REFERENCE (0x07) in resources.arsc must be followed as an alias consistently
+        val dynRefArsc = ApkBinaryFixtures.buildResourcesArsc(
+            packageId = 0x7f,
+            typeId = 0x02,
+            configs = listOf(
+                480 to listOf(
+                    0 to (0x03 to "res/drawable/wrapper.xml"),
+                    1 to (0x07 toRef 0x7f020002), // DATA_TYPE_DYNAMIC_REFERENCE -> bomb
+                    2 to (0x03 to "res/drawable/bomb.png"),
+                ),
+            ),
+        )
+        assertEquals(
+            listOf("res/drawable/bomb.png"),
+            ApkIconExtractor.resolveResourceTableIconCandidates(dynRefArsc, 0x7f020001).map { it.path },
+        )
+        val dynRefApk = tmp.newFile("dyn-ref-bomb.apk")
+        writeTestApk(
+            target = dynRefApk,
+            manifestAxml = ApkBinaryFixtures.buildManifestAxml("com.example.dynref", 0x7f020000),
+            arscBytes = dynRefArsc,
+            extraEntries = mapOf(
+                "res/drawable/wrapper.xml" to ApkBinaryFixtures.buildSingleTagRefAxml("inset", 0x01010199, "drawable", 0x7f020001),
+                "res/drawable/bomb.png" to bombPng,
+            ),
+        )
+        assertFalse(
+            "DATA_TYPE_DYNAMIC_REFERENCE (0x07) alias to oversized PNG must be followed and rejected",
+            ApkIconExtractor.isSafeTier1XmlAsset(dynRefApk, "res/drawable/wrapper.xml"),
+        )
+    }
+
+    @Test
     fun fuzzBinaryAxmlAndArscIconParsersAgainstMalformedAndCyclicInputs() {
         val rng = Random(20261222L)
 
