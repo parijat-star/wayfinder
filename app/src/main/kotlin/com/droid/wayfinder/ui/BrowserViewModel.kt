@@ -554,6 +554,47 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
   internal fun activeLiveWatchedDirs(): Set<String> = liveWatcher.activeWatchedDirs()
 
+  internal val cleanController: CleanController =
+    CleanController(
+      app = app,
+      scope = viewModelScope,
+      ioDispatcher = Dispatchers.IO,
+      privateDirsProvider = { privateLocalDataDirs },
+      isTrashPath = { trash.isInTrash(it) },
+      trashSummaryProvider = {
+        val items = runCatching { trash.list() }.getOrDefault(emptyList())
+        val bytes =
+          items.fold(0L) { acc, e ->
+            com.droid.wayfinder.data.StorageAnalyzer.saturatingAdd(
+              acc,
+              if (e.isDir)
+                com.droid.wayfinder.data.StorageAnalyzer.measureTreeNoFollow(File(e.path))
+              else e.size,
+            )
+          }
+        bytes to items.size
+      },
+      onSyncCleanTabState = { loading, entries, sel, focused ->
+        _state.update { s ->
+          fun patch(t: TabState): TabState =
+            if (t.path == FsPath.CLEAN_ROOT) {
+              t.copy(
+                loading = loading,
+                error = null,
+                entries = entries,
+                selection = sel,
+                focused = focused,
+                anchor = sel.firstOrNull(),
+              )
+            } else {
+              t
+            }
+          s.copy(tabs = s.tabs.map(::patch), secondary = s.secondary?.let(::patch))
+        }
+      },
+      onToast = { msg -> toast(msg) },
+    )
+
   init {
     com.droid.wayfinder.data.CacheJanitor.registerSession(vmSessionId)
     SharedUi.init(app)
@@ -664,7 +705,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         claimedTransfer != null -> listOf(claimedTransfer.path)
         picker != null ->
           listOf(
-            start
+            start?.takeIf { DirectoryIndex.isAllowedForPicker(it, picker.mode) }
               ?: File(primary, Environment.DIRECTORY_DOWNLOADS).path.takeIf { File(it).isDirectory }
               ?: primary,
           )
@@ -2085,6 +2126,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   private fun buildLocalizedVirtualLabels(): Map<String, String> = buildMap {
     put(FsPath.RECENTS_ROOT, str(com.droid.wayfinder.R.string.nav_recents))
     put(FsPath.STARRED_ROOT, str(com.droid.wayfinder.R.string.nav_starred))
+    put(FsPath.CLEAN_ROOT, str(com.droid.wayfinder.R.string.nav_clean))
     put(FsPath.TRASH_ROOT, str(com.droid.wayfinder.R.string.nav_trash))
     put(FsPath.SMB_ROOT, str(com.droid.wayfinder.R.string.palette_network))
     put(FsPath.PHONE_ROOT, str(com.droid.wayfinder.R.string.settings_phone_title))
@@ -2188,6 +2230,21 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     pendingSilentReloadAfterExplicit.remove(id)
     clearQueuedSilentRecentsDirs(id)
     stale.remove(id)
+    if (path == FsPath.CLEAN_ROOT) {
+      val sNow = _state.value
+      val defaultRoot =
+        sNow.primaryRootPath
+          ?: sNow.roots
+            .firstOrNull {
+              FsPath.isLocalFile(it.path) &&
+                !GooglebookEcosystem.isLinuxLocation(it.path, it.label, sNow.linuxRootPath)
+            }
+            ?.path
+          ?: sNow.roots.firstOrNull { FsPath.isLocalFile(it.path) }?.path
+          ?: primary
+      cleanController.ensureLoaded(defaultRoot)
+      return
+    }
     if (path == FsPath.RECENTS_ROOT) {
       if (silent) {
         silentRefreshRecents(id, emptySet())
@@ -2837,6 +2894,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
    */
   private suspend fun listAny(path: String, fresh: Boolean = false): List<FileEntry> =
     when {
+      path == FsPath.CLEAN_ROOT -> emptyList()
       path == FsPath.RECENTS_ROOT -> recents(fresh)
       path == FsPath.STARRED_ROOT -> statAll(_state.value.marks.starred)
       FsPath.isPhone(path) -> phoneFs.list(path)
@@ -3125,6 +3183,20 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
   fun refresh() {
     val t = tab
+    if (t.path == FsPath.CLEAN_ROOT) {
+      val sNow = _state.value
+      val defaultRoot =
+        sNow.primaryRootPath
+          ?: sNow.roots
+            .firstOrNull {
+              FsPath.isLocalFile(it.path) &&
+                !GooglebookEcosystem.isLinuxLocation(it.path, it.label, sNow.linuxRootPath)
+            }
+            ?.path
+          ?: primary
+      cleanController.rescan(defaultRoot)
+      return
+    }
     if (t.path == FsPath.SMB_ROOT) {
       if (LocalNetworkAccess.hasPermission(app)) {
         if (!discovery.isStarted) discovery.start()
@@ -3813,6 +3885,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
    */
   fun navigate(path: String, id: Long = tab.id, select: String? = null, external: Boolean = false) {
     var p = storageName(localizeDocPath(FsPath.normalize(path)))
+    if (picker != null && p == FsPath.CLEAN_ROOT) {
+      toast(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
+      cancelAddressAutocomplete()
+      _state.update { it.copy(addressEditing = false, addressTabCompletable = false) }
+      return
+    }
     if (refuseRootArchive(FsPath.zipSplit(p)?.first)) return
     val rootOpens = !external && needsRoot(p)
     // The user goes on from a tab another app opened to a folder that needs root: that gets a tab
@@ -4242,6 +4320,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
   fun up() {
     val cur = tab.path
+    if (cur == FsPath.CLEAN_ROOT) {
+      if (!cleanController.closeCategoryReview()) {
+        cleanController.zoomOut()
+      }
+      return
+    }
     val outerRoot = FsPath.zipSplit(cur)?.takeIf { it.second.isEmpty() }?.first ?: cur
     if (cur != FsPath.TRASH_ROOT && trash.isInTrash(cur)) {
       if (trash.isTopLevelItem(outerRoot) || !trash.isNestedItem(outerRoot)) {
@@ -4748,9 +4832,25 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   fun click(path: String, ctrl: Boolean, shift: Boolean) =
     updateTab(tab.id) { it.clicked(path, ctrl, shift, hidden) }
 
-  fun clearSelection(tabId: Long = tab.id) = updateTab(tabId) { it.copy(selection = emptySet()) }
+  fun clearSelection(tabId: Long = tab.id) {
+    if (_state.value.tabById(tabId)?.path == FsPath.CLEAN_ROOT) {
+      if (cleanController.state.value.activeReviewCategory != null) {
+        cleanController.clearReviewSelection()
+      } else {
+        cleanController.selectTreemapTile(null)
+      }
+      return
+    }
+    updateTab(tabId) { it.copy(selection = emptySet()) }
+  }
 
-  fun selectAll() = updateTab(tab.id) { it.selectAll(hidden) }
+  fun selectAll() {
+    if (tab.path == FsPath.CLEAN_ROOT && cleanController.state.value.activeReviewCategory != null) {
+      cleanController.selectAllReviewPaths()
+      return
+    }
+    updateTab(tab.id) { it.selectAll(hidden) }
+  }
 
   fun invertSelection() = updateTab(tab.id) { it.invertSelection(hidden) }
 
@@ -5943,6 +6043,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     val starts =
       when {
         filter.scope == SearchScope.Everywhere -> roots().map { it.path }
+        root == FsPath.CLEAN_ROOT ->
+          listOfNotNull(cleanController.state.value.rootVolumePath.takeIf { it.isNotBlank() })
+            .ifEmpty { roots().map { it.path } }
         FsPath.isVirtual(root) -> emptyList()
         else -> listOf(root)
       }
@@ -7544,6 +7647,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         s.copy(directoryIndex = paths.fold(s.directoryIndex) { idx, p -> idx.removedWithin(p) })
       }
       scanLocalMediaPaths(res.map { it.original })
+      cleanController.onFilesystemMutated(res.mapTo(LinkedHashSet()) { it.original })
       toast(
         if (res.size == 1)
           str(
@@ -7590,6 +7694,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         s.copy(directoryIndex = paths.fold(s.directoryIndex) { idx, p -> idx.removedWithin(p) })
       }
       scanLocalMediaPaths(paths)
+      cleanController.onFilesystemMutated((paths + originals).toSet())
     }
   }
 
@@ -7626,6 +7731,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       involvedPaths = paths,
     ) { restored ->
       scanLocalMediaPaths(restored)
+      cleanController.onFilesystemMutated()
       toast(icuStr(com.droid.wayfinder.R.string.toast_restored_plural, restored.size))
       viewModelScope.launch(Dispatchers.IO) {
         com.droid.wayfinder.widget.CollectionWidgetProvider.refreshAll(app)
@@ -8237,8 +8343,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     emit(UiEvent.CopyText(p.joinToString("\n"), str(com.droid.wayfinder.R.string.copy_label_path)))
   }
 
-  fun showProperties() {
-    val sel = tab.selectedEntries(hidden)
+  fun showProperties(explicitEntries: List<FileEntry>? = null) {
+    val sel = explicitEntries ?: tab.selectedEntries(hidden)
     viewModelScope.launch {
       val entries = sel.ifEmpty {
         listOfNotNull(
@@ -9171,6 +9277,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     ) { inverse ->
       if (inverse != null) to.addLast(inverse)
       syncUndo()
+      cleanController.onFilesystemMutated()
       viewModelScope.launch(Dispatchers.IO) {
         com.droid.wayfinder.widget.CollectionWidgetProvider.refreshAll(app)
         com.droid.wayfinder.widget.ShortcutWidgetProvider.refreshAll(app)
@@ -9518,6 +9625,16 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           source = DirectorySource.VIRTUAL,
         ),
       )
+      if (pickerMode == null) {
+        add(
+          IndexedDirectory(
+            FsPath.CLEAN_ROOT,
+            str(com.droid.wayfinder.R.string.nav_clean),
+            depth = 0,
+            source = DirectorySource.VIRTUAL,
+          ),
+        )
+      }
       add(
         IndexedDirectory(
           FsPath.TRASH_ROOT,
@@ -11994,6 +12111,95 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
     if (!FileInfo.isSymlink(norm) && isPrivatePath(norm)) return true
     return false
+  }
+
+  private fun sanitizeCleanActionPaths(
+    paths: List<String>,
+    allowTrashItems: Boolean = false,
+  ): List<String> {
+    if (picker != null || paths.isEmpty()) return emptyList()
+    val allowedVolumes =
+      _state.value.roots
+        .filter {
+          FsPath.isLocalFile(it.path) &&
+            !GooglebookEcosystem.isLinuxLocation(it.path, it.label, _state.value.linuxRootPath)
+        }
+        .map { FsPath.normalize(it.path) }
+        .ifEmpty { listOf(FsPath.normalize(primary)) }
+    return paths
+      .asSequence()
+      .filter { it.isNotBlank() && !it.contains('\u0000') }
+      .map { FsPath.normalize(it) }
+      .filter { norm ->
+        FsPath.isLocalFile(norm) &&
+          !isLexicalPrivateLocalPath(norm) &&
+          (allowTrashItems || !trash.isInTrash(norm)) &&
+          allowedVolumes.any { vol -> norm != vol && FsPath.isWithin(vol, norm) }
+      }
+      .distinct()
+      .toList()
+  }
+
+  fun cleanMovePathsToTrash(paths: List<String>) {
+    val valid = sanitizeCleanActionPaths(paths, allowTrashItems = false)
+    if (valid.isNotEmpty()) {
+      moveToTrash(valid)
+    }
+  }
+
+  fun cleanRequestPermanentDelete(paths: List<String>) {
+    val valid = sanitizeCleanActionPaths(paths, allowTrashItems = false)
+    if (valid.isNotEmpty()) {
+      showDialog(Dialog.Delete(valid))
+    }
+  }
+
+  fun executeCleanReviewAction(
+    pathsToTrash: List<String>,
+    clearAppCache: Boolean,
+    emptyTrash: Boolean,
+  ) {
+    if (picker != null) return
+    if (clearAppCache) {
+      cleanController.clearAppStagedCacheNow { freed ->
+        if (pathsToTrash.isEmpty() && !emptyTrash && freed > 0L) {
+          toast(
+            str(
+              com.droid.wayfinder.R.string.clean_toast_cleaned_size,
+              com.droid.wayfinder.data.formatSize(freed, app.activeLocale()),
+            ),
+          )
+        }
+      }
+    }
+    if (emptyTrash) {
+      emptyTrash()
+    }
+    if (pathsToTrash.isNotEmpty()) {
+      cleanMovePathsToTrash(pathsToTrash)
+    }
+  }
+
+  fun openCleanItem(entry: FileEntry) {
+    open(entry)
+  }
+
+  fun previewPathInQuickLook(path: String) {
+    val t = tab
+    val existingEntry =
+      t.entries.firstOrNull { it.path == path }
+        ?: cleanController.state.value.snapshot
+          ?.files
+          ?.firstOrNull { it.path == path }
+          ?.toFileEntry()
+    if (existingEntry != null && t.entries.none { it.path == path }) {
+      updateTab(t.id) { cur ->
+        cur.copy(entries = listOf(existingEntry) + cur.entries, focused = path)
+      }
+    } else {
+      updateTab(t.id) { cur -> cur.copy(focused = path) }
+    }
+    _state.update { it.copy(quickLook = path) }
   }
 }
 

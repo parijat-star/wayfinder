@@ -29,6 +29,75 @@
     <string name="empty_recents_title">No hay archivos recientes</string>
     <string name="empty_starred_title">No hay elementos destacados</string>
     <string name="empty_search_title">Sin resultados</string>
+    <string name="nav_clean">Limpiar</string>
+    <string name="palette_clean_desc">Analizar el uso del disco y liberar espacio</string>
+    <string name="shortcut_open_clean">Abrir Limpiar</string>
+    <string name="clean_rescan">Volver a analizar</string>
+    <string name="clean_scanning_title">Analizando almacenamiento interno…</string>
+    <string name="clean_scanning_progress_format">%1$s archivos · %2$s</string>
+    <string name="clean_storage_used_of_total">%1$s usados de %2$s · %3$s libres</string>
+    <string name="clean_segment_files">Archivos (%1$s)</string>
+    <string name="clean_segment_system">Sistema y apps (%1$s)</string>
+    <string name="clean_segment_free">Libre (%1$s)</string>
+    <string name="clean_include_hidden">Incluir ocultos</string>
+    <string name="clean_tab_recommendations">Recomendaciones</string>
+    <string name="clean_tab_storage_map">Mapa de espacio</string>
+    <string name="clean_expand_map">Ampliar mapa</string>
+    <string name="clean_show_split_view">Mostrar recomendaciones</string>
+    <string name="clean_color_by_folder">Color por carpeta</string>
+    <string name="clean_color_by_type">Color por tipo</string>
+    <string name="clean_zoom_into_folder">Entrar en la carpeta</string>
+    <string name="clean_zoom_out">Alejar nivel</string>
+    <string name="clean_root_files_label">Archivos en raíz</string>
+    <string name="clean_smaller_files_plural">{0, plural, =1 {# archivo pequeño} other {# archivos pequeños}}</string>
+    <string name="clean_inspector_share_format">%1$s · %2$s de la vista</string>
+    <string name="clean_inspector_hint">Selecciona un bloque para inspeccionarlo o haz doble clic en una carpeta para acercar</string>
+    <string name="clean_empty_storage_map">No hay archivos para mostrar en esta carpeta</string>
+    <string name="clean_reclaimable_summary_format">Se pueden liberar hasta %1$s</string>
+    <string name="clean_all_tidy_subtitle">No se encontraron archivos innecesarios</string>
+    <string name="clean_action_review">Revisar y limpiar</string>
+    <string name="clean_cat_junk_title">Archivos temporales y basura</string>
+    <string name="clean_cat_junk_desc">Archivos temporales, miniaturas, descargas incompletas y caché temporal</string>
+    <string name="clean_cat_duplicates_title">Archivos duplicados</string>
+    <string name="clean_cat_duplicates_desc">Copias idénticas verificadas con SHA-256 — los originales se conservan</string>
+    <string name="clean_cat_screenshots_title">Capturas antiguas</string>
+    <string name="clean_cat_screenshots_desc">Capturas de pantalla que quizá ya no necesites</string>
+    <string name="clean_cat_large_title">Archivos grandes</string>
+    <string name="clean_cat_large_desc">Vídeos, archivos comprimidos y grabaciones que ocupan más espacio</string>
+    <string name="clean_cat_downloads_title">Descargas antiguas</string>
+    <string name="clean_cat_downloads_desc">Archivos descargados que no has modificado recientemente</string>
+    <string name="clean_cat_apks_title">Instaladores APK descargados</string>
+    <string name="clean_cat_apks_desc">Paquetes APK residuales guardados en el almacenamiento</string>
+    <string name="clean_cat_unused_apps_title">Aplicaciones sin usar</string>
+    <string name="clean_cat_unused_apps_desc">Revisa y desinstala aplicaciones que no hayas abierto recientemente en Ajustes de Android</string>
+    <string name="clean_action_open_unused_apps">Gestionar apps sin usar</string>
+    <string name="clean_toast_unused_apps_unavailable">No se pudieron abrir los ajustes de aplicaciones de Android</string>
+    <string name="clean_filter_older_30d">30+ días</string>
+    <string name="clean_filter_older_90d">90+ días</string>
+    <string name="clean_filter_all_ages">Todo</string>
+    <string name="clean_filter_size_min_format">%1$s+</string>
+    <string name="clean_dup_original_badge">Original · conservado</string>
+    <string name="clean_dup_select_copies">Seleccionar duplicados</string>
+    <string name="clean_dup_all_selected_warning_plural">{0, plural, =1 {Todas las copias seleccionadas en # grupo — desmarca una para conservar el original.} other {Todas las copias seleccionadas en # grupos — desmarca una por grupo para conservar los originales.}}</string>
+    <string name="clean_junk_app_cache_row">Caché temporal y miniaturas de Wayfinder</string>
+    <string name="clean_junk_trash_row_plural">{0, plural, =1 {Vaciar papelera (# elemento)} other {Vaciar papelera (# elementos)}}</string>
+    <string name="clean_move_size_to_trash">Mover %1$s a la papelera</string>
+    <string name="clean_clean_size_now">Limpiar %1$s</string>
+    <string name="clean_toast_cleaned_size">Se liberaron %1$s</string>
+    <string name="clean_prompt_title">Analizar almacenamiento interno</string>
+    <string name="clean_prompt_body">Analiza el almacenamiento para crear el mapa visual de uso de disco y encontrar sugerencias de limpieza. En dispositivos con cientos de miles de archivos, el análisis puede tardar varios minutos.</string>
+    <string name="clean_action_start_scan">Analizar almacenamiento</string>
+    <string name="clean_action_cancel_scan">Cancelar análisis</string>
+    <string name="clean_last_scanned_just_now">Último análisis hace un momento</string>
+    <string name="clean_last_scanned_minutes_plural">{0, plural, =1 {Último análisis hace # minuto} other {Último análisis hace # minutos}}</string>
+    <string name="clean_last_scanned_hours_plural">{0, plural, =1 {Último análisis hace # hora} other {Último análisis hace # horas}}</string>
+    <string name="clean_stale_recommendations_title">Recomendaciones en pausa</string>
+    <string name="clean_stale_recommendations_body">Las sugerencias de limpieza están ocultas porque el último análisis no está actualizado. Vuelve a analizar el almacenamiento para evitar actuar sobre archivos obsoletos.</string>
+    <string name="clean_filter_empty_title">Ningún archivo coincide con este filtro</string>
+    <string name="clean_cat_trash_title">Elementos en la papelera</string>
+    <string name="clean_cat_trash_desc">Los archivos en la papelera siguen ocupando espacio hasta que se vacían permanentemente</string>
+    <string name="clean_action_open_trash">Abrir papelera</string>
+    <string name="clean_trash_confirm_body_plural">{0, plural, =1 {¿Eliminar permanentemente # elemento ({1}) de la papelera? Esta acción no se puede deshacer.} other {¿Eliminar permanentemente # elementos ({1}) de la papelera? Esta acción no se puede deshacer.}}</string>
     <string name="action_open">Abrir</string>
     <string name="action_open_in_new_tab">Abrir en una pestaña nueva</string>
     <string name="action_open_in_new_window">Abrir en una ventana nueva</string>

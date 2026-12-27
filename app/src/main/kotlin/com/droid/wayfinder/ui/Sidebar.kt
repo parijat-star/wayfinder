@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddToDrive
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Dns
@@ -414,7 +415,8 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
   val locStart = remember { IntArray(1) }
   val hasLinuxMountPrompt =
     vis.linuxFiles && s.linuxProviderAuthority != null && s.linuxRootPath == null
-  val pinScrollIdx = 4
+  val showCleanItem = s.picker == null
+  val pinScrollIdx = if (showCleanItem) 5 else 4
   val locHeaderScrollIdx = pinScrollIdx + 1 + maxOf(1, s.pins.size) + 1
   val locEndIdx =
     locHeaderScrollIdx +
@@ -592,6 +594,21 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
         )
       }
       n++
+      if (showCleanItem) {
+        item {
+          SidebarItem(
+            stringResource(R.string.nav_clean),
+            Icons.Outlined.CleaningServices,
+            0,
+            activePath == FsPath.CLEAN_ROOT,
+            null,
+            onClick = { vm.navigate(FsPath.CLEAN_ROOT) },
+            onMiddle = { vm.newTab(FsPath.CLEAN_ROOT, activate = false) },
+            onSecondary = { menu.show(it, sidebarMenu(vm, s, FsPath.CLEAN_ROOT, false)) },
+          )
+        }
+        n++
+      }
       item { Divider() }
       n++
       item {

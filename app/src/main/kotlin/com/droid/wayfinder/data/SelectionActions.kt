@@ -33,7 +33,9 @@ fun selectionToolbarState(
   tabPath: String,
   selectedEntries: List<FileEntry>,
   inTrash: Boolean = tabPath == FsPath.TRASH_ROOT || FsPath.isWithin(FsPath.TRASH_ROOT, tabPath),
+  hasSearchResults: Boolean = false,
 ): SelectionToolbarState {
+  if (tabPath == FsPath.CLEAN_ROOT && !hasSearchResults) return SelectionToolbarState()
   val actionable = selectedEntries.filter {
     !it.isServer && !it.isShare && !FsPath.isVirtual(it.path)
   }

@@ -29,6 +29,75 @@
     <string name="empty_recents_title">Geen recente bestanden</string>
     <string name="empty_starred_title">Geen items met ster</string>
     <string name="empty_search_title">Geen resultaten</string>
+    <string name="nav_clean">Opschonen</string>
+    <string name="palette_clean_desc">Schijfgebruik analyseren en opslagruimte vrijmaken</string>
+    <string name="shortcut_open_clean">Opschonen openen</string>
+    <string name="clean_rescan">Opslag opnieuw scannen</string>
+    <string name="clean_scanning_title">Interne opslag analyseren…</string>
+    <string name="clean_scanning_progress_format">%1$s bestanden · %2$s</string>
+    <string name="clean_storage_used_of_total">%1$s gebruikt van %2$s · %3$s vrij</string>
+    <string name="clean_segment_files">Bestanden (%1$s)</string>
+    <string name="clean_segment_system">Systeem &amp; apps (%1$s)</string>
+    <string name="clean_segment_free">Vrij (%1$s)</string>
+    <string name="clean_include_hidden">Verborgen tonen</string>
+    <string name="clean_tab_recommendations">Aanbevelingen</string>
+    <string name="clean_tab_storage_map">Opslagkaart</string>
+    <string name="clean_expand_map">Kaart vergroten</string>
+    <string name="clean_show_split_view">Aanbevelingen tonen</string>
+    <string name="clean_color_by_folder">Kleur per map</string>
+    <string name="clean_color_by_type">Kleur per bestandstype</string>
+    <string name="clean_zoom_into_folder">Inzoomen op map</string>
+    <string name="clean_zoom_out">Uitzoomen</string>
+    <string name="clean_root_files_label">Bestanden in hoofdmap</string>
+    <string name="clean_smaller_files_plural">{0, plural, =1 {# kleiner bestand} other {# kleinere bestanden}}</string>
+    <string name="clean_inspector_share_format">%1$s · %2$s van weergave</string>
+    <string name="clean_inspector_hint">Selecteer een blok om te inspecteren of dubbelklik op een map om in te zoomen</string>
+    <string name="clean_empty_storage_map">Geen bestanden om weer te geven in deze map</string>
+    <string name="clean_reclaimable_summary_format">Tot %1$s kan worden vrijgemaakt</string>
+    <string name="clean_all_tidy_subtitle">Geen overbodige bestanden gevonden</string>
+    <string name="clean_action_review">Controleren &amp; opschonen</string>
+    <string name="clean_cat_junk_title">Tijdelijke &amp; overbodige bestanden</string>
+    <string name="clean_cat_junk_desc">Achtergebleven tijdelijke bestanden, miniaturen, onvoltooide downloads en tijdelijke cache</string>
+    <string name="clean_cat_duplicates_title">Dubbele bestanden</string>
+    <string name="clean_cat_duplicates_desc">Identieke kopieën geverifieerd met SHA-256 — originelen blijven behouden</string>
+    <string name="clean_cat_screenshots_title">Oude screenshots</string>
+    <string name="clean_cat_screenshots_desc">Screenshots die u mogelijk niet meer nodig hebt</string>
+    <string name="clean_cat_large_title">Grote bestanden</string>
+    <string name="clean_cat_large_desc">Grote video’s, archieven en opnamen die veel ruimte innemen</string>
+    <string name="clean_cat_downloads_title">Oude downloads</string>
+    <string name="clean_cat_downloads_desc">Gedownloade bestanden die recent niet zijn gewijzigd</string>
+    <string name="clean_cat_apks_title">Gedownloade APK-installatiebestanden</string>
+    <string name="clean_cat_apks_desc">Achtergebleven APK-pakketbestanden in opslag</string>
+    <string name="clean_cat_unused_apps_title">Ongebruikte apps</string>
+    <string name="clean_cat_unused_apps_desc">Bekijk en verwijder ongebruikte apps in de Android-instellingen</string>
+    <string name="clean_action_open_unused_apps">Ongebruikte apps beheren</string>
+    <string name="clean_toast_unused_apps_unavailable">Kan Android-appinstellingen niet openen op dit apparaat</string>
+    <string name="clean_filter_older_30d">30+ dagen</string>
+    <string name="clean_filter_older_90d">90+ dagen</string>
+    <string name="clean_filter_all_ages">Alles</string>
+    <string name="clean_filter_size_min_format">%1$s+</string>
+    <string name="clean_dup_original_badge">Origineel · behouden</string>
+    <string name="clean_dup_select_copies">Duplicaten selecteren</string>
+    <string name="clean_dup_all_selected_warning_plural">{0, plural, =1 {Alle kopieën geselecteerd in # groep — vink één kopie uit om een origineel te behouden.} other {Alle kopieën geselecteerd in # groepen — vink per groep één kopie uit om originelen te behouden.}}</string>
+    <string name="clean_junk_app_cache_row">Tijdelijke cache &amp; miniaturen van Wayfinder</string>
+    <string name="clean_junk_trash_row_plural">{0, plural, =1 {Prullenbak legen (# item)} other {Prullenbak legen (# items)}}</string>
+    <string name="clean_move_size_to_trash">%1$s naar Prullenbak</string>
+    <string name="clean_clean_size_now">%1$s opschonen</string>
+    <string name="clean_toast_cleaned_size">%1$s vrijgemaakt</string>
+    <string name="clean_prompt_title">Interne opslag analyseren</string>
+    <string name="clean_prompt_body">Scan de opslag om de visuele schijfgebruikskaart op te bouwen en opruimsuggesties te vinden. Op apparaten met honderdduizenden bestanden kan het scannen enkele minuten duren.</string>
+    <string name="clean_action_start_scan">Opslag scannen</string>
+    <string name="clean_action_cancel_scan">Scan annuleren</string>
+    <string name="clean_last_scanned_just_now">Zojuist gescand</string>
+    <string name="clean_last_scanned_minutes_plural">{0, plural, =1 {Laatst gescand: # minuut geleden} other {Laatst gescand: # minuten geleden}}</string>
+    <string name="clean_last_scanned_hours_plural">{0, plural, =1 {Laatst gescand: # uur geleden} other {Laatst gescand: # uur geleden}}</string>
+    <string name="clean_stale_recommendations_title">Aanbevelingen gepauzeerd</string>
+    <string name="clean_stale_recommendations_body">Opruimsuggesties zijn verborgen omdat de laatste scan verouderd is. Scan de opslag opnieuw om te voorkomen dat u verouderde bestanden bewerkt.</string>
+    <string name="clean_filter_empty_title">Geen bestanden komen overeen met dit filter</string>
+    <string name="clean_cat_trash_title">Items in Prullenbak</string>
+    <string name="clean_cat_trash_desc">Verwijderde bestanden in de Prullenbak gebruiken nog opslagruimte totdat deze wordt geleegd</string>
+    <string name="clean_action_open_trash">Prullenbak openen</string>
+    <string name="clean_trash_confirm_body_plural">{0, plural, =1 {# item ({1}) definitief verwijderen uit de Prullenbak? Dit kan niet ongedaan worden gemaakt.} other {# items ({1}) definitief verwijderen uit de Prullenbak? Dit kan niet ongedaan worden gemaakt.}}</string>
     <string name="action_open">Openen</string>
     <string name="action_open_in_new_tab">Openen in nieuw tabblad</string>
     <string name="action_open_in_new_window">Openen in nieuw venster</string>

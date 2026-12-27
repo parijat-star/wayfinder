@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cloud
@@ -163,6 +164,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.AddressSuggestion
 import com.droid.wayfinder.data.DirectoryIndex
@@ -238,9 +240,22 @@ fun Toolbar(
       tab.query.isBlank() && tab.path == FsPath.RECENTS_ROOT && !showExpandedCompactAddress
     val hasSubFilterRow = tab.query.isNotBlank() || showRecentsFilterRow
     val tabInTrash = remember(tab.path) { vm.isInTrash(tab.path) }
+    val isCleanView = tab.path == FsPath.CLEAN_ROOT && tab.searchResults == null
+    val cleanCanGoUp =
+      if (isCleanView) {
+        val cleanSt by vm.cleanController.state.collectAsStateWithLifecycle()
+        cleanSt.activeReviewCategory != null || cleanSt.canZoomOut
+      } else {
+        false
+      }
     val selectionActions =
-      remember(tab.path, selectedEntries, tabInTrash) {
-        selectionToolbarState(tab.path, selectedEntries, inTrash = tabInTrash)
+      remember(tab.path, tab.searchResults != null, selectedEntries, tabInTrash) {
+        selectionToolbarState(
+          tabPath = tab.path,
+          selectedEntries = selectedEntries,
+          inTrash = tabInTrash,
+          hasSearchResults = tab.searchResults != null,
+        )
       }
     val inputTakesPrecedence =
       s.addressEditing ||
@@ -379,7 +394,7 @@ fun Toolbar(
               icon = Icons.Outlined.ArrowUpward,
               tooltip = stringResource(R.string.tooltip_up),
               contentDesc = stringResource(R.string.action_up),
-              enabled = FsPath.parent(tab.path) != null,
+              enabled = FsPath.parent(tab.path) != null || cleanCanGoUp,
             ) {
               vm.up()
             }
@@ -452,16 +467,17 @@ fun Toolbar(
             if (wide > 960.dp) {
               if (selectionActions.showToolbarActions && !fileOpsRow)
                 SelectionActions(vm, selectionActions)
-              else
+              else if (!isCleanView)
                 ViewToggle(vm, tab.viewMode, s.dualPane, spotlightActive = s.onboarding.isSpotlight)
             }
-            if (wide > 760.dp) SortButton(vm, s)
+            if (wide > 760.dp && !isCleanView) SortButton(vm, s)
             OverflowMenu(
               vm = vm,
               s = s,
               showViewItems =
-                wide <= 960.dp || (selectionActions.showToolbarActions && !fileOpsRow),
-              showSortItems = wide <= 760.dp,
+                !isCleanView &&
+                  (wide <= 960.dp || (selectionActions.showToolbarActions && !fileOpsRow)),
+              showSortItems = !isCleanView && wide <= 760.dp,
               hasDesktopCaption = hasDesktopCaption,
               isCompactViewport = isCompact,
               showCompactNavItems = isNarrowCompact,
@@ -566,6 +582,7 @@ internal fun resolveAddress(
     t.equals("network", true) -> return FsPath.SMB_ROOT
     t.equals("recents", true) || t == FsPath.RECENTS_ROOT -> return FsPath.RECENTS_ROOT
     t.equals("starred", true) || t == FsPath.STARRED_ROOT -> return FsPath.STARRED_ROOT
+    t.equals("clean", true) || t.equals(FsPath.CLEAN_ROOT, true) -> return FsPath.CLEAN_ROOT
     t.startsWith(FsPath.TAG_PREFIX) && FsPath.tagOf(t) != null -> return t
     FsPath.isPhone(t) -> {
       val sub = t.removePrefix(FsPath.PHONE_ROOT).trim('/')
@@ -1103,6 +1120,7 @@ private fun PathBar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                       path == FsPath.TRASH_ROOT -> Icons.Outlined.Delete
                       path == FsPath.RECENTS_ROOT -> Icons.Outlined.History
                       path == FsPath.STARRED_ROOT -> Icons.Outlined.StarOutline
+                      path == FsPath.CLEAN_ROOT -> Icons.Outlined.CleaningServices
                       com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(path) ->
                         Icons.Outlined.Smartphone
                       FsPath.tagOf(path) != null -> Icons.Filled.Circle
@@ -1261,6 +1279,7 @@ private fun AddressSuggestionsDropdown(
                 when {
                   item.path == FsPath.RECENTS_ROOT -> Icons.Outlined.History
                   item.path == FsPath.STARRED_ROOT -> Icons.Outlined.StarOutline
+                  item.path == FsPath.CLEAN_ROOT -> Icons.Outlined.CleaningServices
                   item.path == FsPath.TRASH_ROOT -> Icons.Outlined.Delete
                   item.path == FsPath.SMB_ROOT -> Icons.Outlined.Dns
                   com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(item.path) ->

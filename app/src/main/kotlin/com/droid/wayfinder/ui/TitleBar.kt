@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.FolderZip
@@ -960,6 +961,7 @@ private fun TabPathIcon(path: String, s: AppState, selected: Boolean) {
         path == FsPath.TRASH_ROOT -> Icons.Outlined.Delete
         path == FsPath.RECENTS_ROOT -> Icons.Outlined.History
         path == FsPath.STARRED_ROOT -> Icons.Outlined.StarOutline
+        path == FsPath.CLEAN_ROOT -> Icons.Outlined.CleaningServices
         FsPath.tagOf(path) != null -> Icons.AutoMirrored.Outlined.Label
         FsPath.isZip(path) -> Icons.Outlined.FolderZip
         else -> pinIcon(path)

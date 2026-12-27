@@ -930,6 +930,10 @@ fun AppRoot(vm: BrowserViewModel) {
           if (e.nativeKeyEvent.repeatCount == 0) vm.moveTabToNewWindow(st.active.id)
           return true
         }
+        if (alt && !ctrl && shift && k == Key.C && st.picker == null) {
+          vm.navigate(FsPath.CLEAN_ROOT)
+          return true
+        }
         if (alt && !ctrl && k == Key.D) {
           vm.setAddressEditing(true)
           return true
@@ -1281,6 +1285,8 @@ fun AppRoot(vm: BrowserViewModel) {
             }
             Key.Escape -> {
               if (st.compactSidebarOpen) vm.setCompactSidebarOpen(false)
+              else if (tab.path == FsPath.CLEAN_ROOT && vm.cleanController.closeCategoryReview())
+                Unit
               else focusCoord.focusFileList()
               return true
             }
@@ -1310,6 +1316,7 @@ fun AppRoot(vm: BrowserViewModel) {
           Key.Forward -> vm.forward()
           Key.Escape ->
             if (st.compactSidebarOpen) vm.setCompactSidebarOpen(false)
+            else if (tab.path == FsPath.CLEAN_ROOT && vm.cleanController.closeCategoryReview()) Unit
             else if (tab.selectedEntries(st.showHidden).isNotEmpty()) vm.clearSelection()
             else if (tab.query.isNotEmpty()) vm.setQuery("") else return false
           Key.DirectionDown -> vm.moveFocus(cols, shift)

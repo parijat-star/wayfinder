@@ -29,6 +29,75 @@
     <string name="empty_recents_title">Žádné nedávné soubory</string>
     <string name="empty_starred_title">Žádné položky s hvězdičkou</string>
     <string name="empty_search_title">Žádné výsledky</string>
+    <string name="nav_clean">Vyčistit</string>
+    <string name="palette_clean_desc">Analyzovat využití disku a uvolnit úložiště</string>
+    <string name="shortcut_open_clean">Otevřít Vyčistit</string>
+    <string name="clean_rescan">Znovu prohledat</string>
+    <string name="clean_scanning_title">Analýza interního úložiště…</string>
+    <string name="clean_scanning_progress_format">%1$s souborů · %2$s</string>
+    <string name="clean_storage_used_of_total">Využito %1$s z %2$s · %3$s volných</string>
+    <string name="clean_segment_files">Soubory (%1$s)</string>
+    <string name="clean_segment_system">Systém a aplikace (%1$s)</string>
+    <string name="clean_segment_free">Volné (%1$s)</string>
+    <string name="clean_include_hidden">Včetně skrytých</string>
+    <string name="clean_tab_recommendations">Doporučení</string>
+    <string name="clean_tab_storage_map">Mapa úložiště</string>
+    <string name="clean_expand_map">Zvětšit mapu</string>
+    <string name="clean_show_split_view">Zobrazit doporučení</string>
+    <string name="clean_color_by_folder">Barvy podle složky</string>
+    <string name="clean_color_by_type">Barvy podle typu</string>
+    <string name="clean_zoom_into_folder">Přiblížit složku</string>
+    <string name="clean_zoom_out">Oddálit</string>
+    <string name="clean_root_files_label">Soubory v kořeni</string>
+    <string name="clean_smaller_files_plural">{0, plural, =1 {# menší soubor} few {# menší soubory} other {# menších souborů}}</string>
+    <string name="clean_inspector_share_format">%1$s · %2$s zobrazení</string>
+    <string name="clean_inspector_hint">Kliknutím blok prozkoumáte, dvojklikem na složku ji přiblížíte</string>
+    <string name="clean_empty_storage_map">V této složce nejsou žádné soubory k zobrazení</string>
+    <string name="clean_reclaimable_summary_format">Lze uvolnit až %1$s</string>
+    <string name="clean_all_tidy_subtitle">Nebyly nalezeny žádné zbytečné soubory</string>
+    <string name="clean_action_review">Zkontrolovat a vyčistit</string>
+    <string name="clean_cat_junk_title">Dočasné a nepotřebné soubory</string>
+    <string name="clean_cat_junk_desc">Zbytkové dočasné soubory, miniatury, nedokončená stahování a dočasná mezipaměť</string>
+    <string name="clean_cat_duplicates_title">Duplicitní soubory</string>
+    <string name="clean_cat_duplicates_desc">Identické kopie ověřené pomocí SHA-256 — originály zůstanou zachovány</string>
+    <string name="clean_cat_screenshots_title">Staré snímky obrazovky</string>
+    <string name="clean_cat_screenshots_desc">Snímky obrazovky, které už možná nepotřebujete</string>
+    <string name="clean_cat_large_title">Velké soubory</string>
+    <string name="clean_cat_large_desc">Objemná videa, archivy a nahrávky zabírající nejvíce místa</string>
+    <string name="clean_cat_downloads_title">Staré stažené soubory</string>
+    <string name="clean_cat_downloads_desc">Stažené soubory, které jste delší dobu neupravili</string>
+    <string name="clean_cat_apks_title">Stažené instalační balíčky APK</string>
+    <string name="clean_cat_apks_desc">Zbytkové instalační soubory APK v úložišti</string>
+    <string name="clean_cat_unused_apps_title">Nepoužívané aplikace</string>
+    <string name="clean_cat_unused_apps_desc">Zkontrolujte a odinstalujte nepoužívané aplikace v Nastavení Androidu</string>
+    <string name="clean_action_open_unused_apps">Spravovat nepoužívané aplikace</string>
+    <string name="clean_toast_unused_apps_unavailable">Nastavení aplikací Android se na tomto zařízení nepodařilo otevřít</string>
+    <string name="clean_filter_older_30d">30+ dní</string>
+    <string name="clean_filter_older_90d">90+ dní</string>
+    <string name="clean_filter_all_ages">Vše</string>
+    <string name="clean_filter_size_min_format">%1$s+</string>
+    <string name="clean_dup_original_badge">Originál · ponechán</string>
+    <string name="clean_dup_select_copies">Vybrat duplikáty</string>
+    <string name="clean_dup_all_selected_warning_plural">{0, plural, =1 {V # skupině jsou vybrány všechny kopie — zrušte výběr jedné pro zachování originálu.} few {Ve # skupinách jsou vybrány všechny kopie — zrušte výběr jedné ve skupině pro zachování originálů.} other {V # skupinách jsou vybrány všechny kopie — zrušte výběr jedné ve skupině pro zachování originálů.}}</string>
+    <string name="clean_junk_app_cache_row">Dočasná mezipaměť a miniatury Wayfinderu</string>
+    <string name="clean_junk_trash_row_plural">{0, plural, =1 {Vysypat Koš (# položka)} few {Vysypat Koš (# položky)} other {Vysypat Koš (# položek)}}</string>
+    <string name="clean_move_size_to_trash">Přesunout %1$s do Koše</string>
+    <string name="clean_clean_size_now">Vyčistit %1$s</string>
+    <string name="clean_toast_cleaned_size">Uvolněno %1$s</string>
+    <string name="clean_prompt_title">Analyzovat interní úložiště</string>
+    <string name="clean_prompt_body">Naskenujte úložiště pro vytvoření vizuální mapy využití disku a vyhledání návrhů na vyčištění. Na zařízeních se stovkami tisíc souborů může skenování trvat několik minut.</string>
+    <string name="clean_action_start_scan">Skenovat úložiště</string>
+    <string name="clean_action_cancel_scan">Zrušit skenování</string>
+    <string name="clean_last_scanned_just_now">Naposledy skenováno právě teď</string>
+    <string name="clean_last_scanned_minutes_plural">{0, plural, =1 {Naposledy skenováno před # minutou} few {Naposledy skenováno před # minutami} other {Naposledy skenováno před # minutami}}</string>
+    <string name="clean_last_scanned_hours_plural">{0, plural, =1 {Naposledy skenováno před # hodinou} few {Naposledy skenováno před # hodinami} other {Naposledy skenováno před # hodinami}}</string>
+    <string name="clean_stale_recommendations_title">Doporučení pozastavena</string>
+    <string name="clean_stale_recommendations_body">Návrhy na vyčištění souborů jsou skryté, protože poslední skenování je zastaralé. Naskenujte úložiště znovu, abyste nepracovali s neaktuálními soubory.</string>
+    <string name="clean_filter_empty_title">Tomuto filtru neodpovídají žádné soubory</string>
+    <string name="clean_cat_trash_title">Položky v Koši</string>
+    <string name="clean_cat_trash_desc">Smazané soubory v Koši stále zabírají místo v úložišti, dokud Koš nevysypete</string>
+    <string name="clean_action_open_trash">Otevřít Koš</string>
+    <string name="clean_trash_confirm_body_plural">{0, plural, =1 {Trvale smazat # položku ({1}) z Koše? Tuto akci nelze vrátit zpět.} few {Trvale smazat # položky ({1}) z Koše? Tuto akci nelze vrátit zpět.} other {Trvale smazat # položek ({1}) z Koše? Tuto akci nelze vrátit zpět.}}</string>
     <string name="action_open">Otevřít</string>
     <string name="action_open_in_new_tab">Otevřít na nové kartě</string>
     <string name="action_open_in_new_window">Otevřít v novém okně</string>

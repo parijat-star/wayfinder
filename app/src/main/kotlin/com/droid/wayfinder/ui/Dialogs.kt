@@ -1732,6 +1732,7 @@ private fun shortcutGroups(): List<Pair<String, List<Pair<String, String>>>> {
         stringResource(R.string.shortcut_autocomplete_address) to "↑↓ / Tab / → / Enter",
         stringResource(R.string.shortcut_search) to stringResource(R.string.shortcut_chord_search),
         stringResource(R.string.shortcut_refresh) to "F5 / Ctrl+R",
+        stringResource(R.string.shortcut_open_clean) to "Alt+Shift+C",
         stringResource(R.string.shortcut_connect_server) to "Ctrl+Shift+K",
       ),
     stringResource(R.string.shortcuts_group_quick_look) to

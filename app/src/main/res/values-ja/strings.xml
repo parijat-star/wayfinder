@@ -29,6 +29,75 @@
     <string name="empty_recents_title">最近のファイルはありません</string>
     <string name="empty_starred_title">スター付きの項目はありません</string>
     <string name="empty_search_title">結果はありません</string>
+    <string name="nav_clean">クリーン</string>
+    <string name="palette_clean_desc">ディスク使用量を分析してストレージの空き容量を増やす</string>
+    <string name="shortcut_open_clean">クリーンを開く</string>
+    <string name="clean_rescan">ストレージを再スキャン</string>
+    <string name="clean_scanning_title">内部ストレージを分析中…</string>
+    <string name="clean_scanning_progress_format">%1$s 個のファイル · %2$s</string>
+    <string name="clean_storage_used_of_total">%2$s 中 %1$s 使用 · 空き %3$s</string>
+    <string name="clean_segment_files">ファイル (%1$s)</string>
+    <string name="clean_segment_system">システムとアプリ (%1$s)</string>
+    <string name="clean_segment_free">空き (%1$s)</string>
+    <string name="clean_include_hidden">隠しファイルを含める</string>
+    <string name="clean_tab_recommendations">おすすめ</string>
+    <string name="clean_tab_storage_map">ストレージマップ</string>
+    <string name="clean_expand_map">マップを拡大</string>
+    <string name="clean_show_split_view">おすすめを表示</string>
+    <string name="clean_color_by_folder">フォルダ別に色分け</string>
+    <string name="clean_color_by_type">種類別に色分け</string>
+    <string name="clean_zoom_into_folder">フォルダにズームイン</string>
+    <string name="clean_zoom_out">ズームアウト</string>
+    <string name="clean_root_files_label">ルート直下のファイル</string>
+    <string name="clean_smaller_files_plural">{0, plural, =1 {他 # 個の小さいファイル} other {他 # 個の小さいファイル}}</string>
+    <string name="clean_inspector_share_format">%1$s · 表示領域の %2$s</string>
+    <string name="clean_inspector_hint">ブロックを選択して詳細を確認、またはフォルダをダブルクリックしてズームイン</string>
+    <string name="clean_empty_storage_map">このフォルダにはマップ表示できるファイルがありません</string>
+    <string name="clean_reclaimable_summary_format">最大 %1$s の空き容量を確保できます</string>
+    <string name="clean_all_tidy_subtitle">不要なファイルは見つかりませんでした</string>
+    <string name="clean_action_review">確認して整理</string>
+    <string name="clean_cat_junk_title">一時ファイル・不要ファイル</string>
+    <string name="clean_cat_junk_desc">残った一時ファイル、サムネイル、未完了のダウンロード、一時キャッシュ</string>
+    <string name="clean_cat_duplicates_title">重複ファイル</string>
+    <string name="clean_cat_duplicates_desc">SHA-256 で検証された同一コピー（元のファイルは保持されます）</string>
+    <string name="clean_cat_screenshots_title">古いスクリーンショット</string>
+    <string name="clean_cat_screenshots_desc">不要になった可能性のあるスクリーンショット</string>
+    <string name="clean_cat_large_title">大容量ファイル</string>
+    <string name="clean_cat_large_desc">容量を大きく占めている動画、アーカイブ、録画ファイル</string>
+    <string name="clean_cat_downloads_title">古いダウンロードファイル</string>
+    <string name="clean_cat_downloads_desc">長期間更新されていないダウンロード済みファイル</string>
+    <string name="clean_cat_apks_title">ダウンロード済み APK</string>
+    <string name="clean_cat_apks_desc">ストレージに残っている APK インストーラファイル</string>
+    <string name="clean_cat_unused_apps_title">未使用のアプリ</string>
+    <string name="clean_cat_unused_apps_desc">Android の設定で最近開いていないアプリを確認・アンインストールします</string>
+    <string name="clean_action_open_unused_apps">未使用のアプリを管理</string>
+    <string name="clean_toast_unused_apps_unavailable">このデバイスでは Android のアプリ設定を開けませんでした</string>
+    <string name="clean_filter_older_30d">30日以上前</string>
+    <string name="clean_filter_older_90d">90日以上前</string>
+    <string name="clean_filter_all_ages">すべて</string>
+    <string name="clean_filter_size_min_format">%1$s 以上</string>
+    <string name="clean_dup_original_badge">元のファイル · 保持</string>
+    <string name="clean_dup_select_copies">重複を選択</string>
+    <string name="clean_dup_all_selected_warning_plural">{0, plural, =1 {# 件のグループですべてのコピーが選択されています — 元のファイルを残すには1つ選択を解除してください。} other {# 件のグループですべてのコピーが選択されています — 元のファイルを残すには各グループで1つ選択を解除してください。}}</string>
+    <string name="clean_junk_app_cache_row">Wayfinder の一時キャッシュとサムネイル</string>
+    <string name="clean_junk_trash_row_plural">{0, plural, =1 {ゴミ箱を空にする (# 件)} other {ゴミ箱を空にする (# 件)}}</string>
+    <string name="clean_move_size_to_trash">%1$s をゴミ箱へ移動</string>
+    <string name="clean_clean_size_now">%1$s を整理</string>
+    <string name="clean_toast_cleaned_size">%1$s の空き容量を確保しました</string>
+    <string name="clean_prompt_title">内部ストレージを分析</string>
+    <string name="clean_prompt_body">ストレージをスキャンしてディスク使用量マップを作成し、クリーンアップの提案を検出します。数十万個のファイルがあるデバイスでは、スキャンに数分かかる場合があります。</string>
+    <string name="clean_action_start_scan">ストレージをスキャン</string>
+    <string name="clean_action_cancel_scan">スキャンをキャンセル</string>
+    <string name="clean_last_scanned_just_now">前回のスキャン: たった今</string>
+    <string name="clean_last_scanned_minutes_plural">{0, plural, =1 {前回のスキャン: # 分前} other {前回のスキャン: # 分前}}</string>
+    <string name="clean_last_scanned_hours_plural">{0, plural, =1 {前回のスキャン: # 時間前} other {前回のスキャン: # 時間前}}</string>
+    <string name="clean_stale_recommendations_title">おすすめを一時停止中</string>
+    <string name="clean_stale_recommendations_body">前回のスキャンから時間が経過しているため、ファイルのクリーンアップ提案を非表示にしています。古い情報での操作を防ぐため、再スキャンしてください。</string>
+    <string name="clean_filter_empty_title">このフィルターに一致するファイルはありません</string>
+    <string name="clean_cat_trash_title">ゴミ箱内のアイテム</string>
+    <string name="clean_cat_trash_desc">ゴミ箱内の削除済みファイルは、完全に空にするまでストレージ容量を消費し続けます</string>
+    <string name="clean_action_open_trash">ゴミ箱を開く</string>
+    <string name="clean_trash_confirm_body_plural">{0, plural, =1 {ゴミ箱から # 件のアイテム ({1}) を完全に削除しますか？この操作は元に戻せません。} other {ゴミ箱から # 件のアイテム ({1}) を完全に削除しますか？この操作は元に戻せません。}}</string>
     <string name="action_open">開く</string>
     <string name="action_open_in_new_tab">新しいタブで開く</string>
     <string name="action_open_in_new_window">新しいウィンドウで開く</string>

@@ -5,6 +5,15 @@
     <string name="color_tags_section">Colour tags</string>
     <string name="nav_trash">Bin</string>
     <string name="empty_trash_title">Bin is empty</string>
+    <string name="clean_color_by_folder">Colour by folder</string>
+    <string name="clean_color_by_type">Colour by file type</string>
+    <string name="clean_prompt_title">Analyse internal storage</string>
+    <string name="clean_junk_trash_row_plural">{0, plural, =1 {Empty bin (# item)} other {Empty bin (# items)}}</string>
+    <string name="clean_move_size_to_trash">Move %1$s to bin</string>
+    <string name="clean_cat_trash_title">Items in the bin</string>
+    <string name="clean_cat_trash_desc">Deleted files in the bin still use storage until permanently emptied</string>
+    <string name="clean_action_open_trash">Open bin</string>
+    <string name="clean_trash_confirm_body_plural">{0, plural, =1 {Permanently delete # item ({1}) from the bin? This cannot be undone.} other {Permanently delete # items ({1}) from the bin? This cannot be undone.}}</string>
     <string name="action_empty_trash">Empty bin</string>
     <string name="palette_move_to_trash">Move to bin</string>
     <string name="palette_delete_permanently_desc">Delete without using the bin</string>

@@ -29,6 +29,75 @@
     <string name="empty_recents_title">Keine aktuellen Dateien</string>
     <string name="empty_starred_title">Keine markierten Elemente</string>
     <string name="empty_search_title">Keine Ergebnisse</string>
+    <string name="nav_clean">Bereinigen</string>
+    <string name="palette_clean_desc">Speicherbelegung analysieren und Speicherplatz freigeben</string>
+    <string name="shortcut_open_clean">Bereinigen öffnen</string>
+    <string name="clean_rescan">Speicher neu scannen</string>
+    <string name="clean_scanning_title">Interner Speicher wird analysiert…</string>
+    <string name="clean_scanning_progress_format">%1$s Dateien · %2$s</string>
+    <string name="clean_storage_used_of_total">%1$s von %2$s belegt · %3$s frei</string>
+    <string name="clean_segment_files">Dateien (%1$s)</string>
+    <string name="clean_segment_system">System &amp; Apps (%1$s)</string>
+    <string name="clean_segment_free">Frei (%1$s)</string>
+    <string name="clean_include_hidden">Versteckte einbeziehen</string>
+    <string name="clean_tab_recommendations">Empfehlungen</string>
+    <string name="clean_tab_storage_map">Speicherkarte</string>
+    <string name="clean_expand_map">Karte maximieren</string>
+    <string name="clean_show_split_view">Empfehlungen anzeigen</string>
+    <string name="clean_color_by_folder">Farbe nach Ordner</string>
+    <string name="clean_color_by_type">Farbe nach Dateityp</string>
+    <string name="clean_zoom_into_folder">In Ordner hineinzoomen</string>
+    <string name="clean_zoom_out">Herauszoomen</string>
+    <string name="clean_root_files_label">Dateien im Stammordner</string>
+    <string name="clean_smaller_files_plural">{0, plural, =1 {# kleinere Datei} other {# kleinere Dateien}}</string>
+    <string name="clean_inspector_share_format">%1$s · %2$s der Ansicht</string>
+    <string name="clean_inspector_hint">Klicken Sie auf einen Block zum Prüfen oder doppelklicken Sie auf einen Ordner zum Hineinzoomen</string>
+    <string name="clean_empty_storage_map">Keine Dateien in diesem Ordner vorhanden</string>
+    <string name="clean_reclaimable_summary_format">Bis zu %1$s können freigegeben werden</string>
+    <string name="clean_all_tidy_subtitle">Keine unnötigen Dateien gefunden</string>
+    <string name="clean_action_review">Prüfen &amp; bereinigen</string>
+    <string name="clean_cat_junk_title">Temporäre &amp; Junk-Dateien</string>
+    <string name="clean_cat_junk_desc">Übrig gebliebene Temp-Dateien, Vorschaubilder, unvollständige Downloads und Zwischenspeicher</string>
+    <string name="clean_cat_duplicates_title">Doppelte Dateien</string>
+    <string name="clean_cat_duplicates_desc">Identische Kopien per SHA-256 geprüft — Originale bleiben geschützt</string>
+    <string name="clean_cat_screenshots_title">Alte Screenshots</string>
+    <string name="clean_cat_screenshots_desc">Screenshots, die Sie möglicherweise nicht mehr benötigen</string>
+    <string name="clean_cat_large_title">Große Dateien</string>
+    <string name="clean_cat_large_desc">Große Videos, Archive und Aufnahmen mit hohem Speicherbedarf</string>
+    <string name="clean_cat_downloads_title">Alte Downloads</string>
+    <string name="clean_cat_downloads_desc">Heruntergeladene Dateien, die lange nicht geändert wurden</string>
+    <string name="clean_cat_apks_title">Heruntergeladene App-Installer</string>
+    <string name="clean_cat_apks_desc">Übrig gebliebene APK-Paketdateien im Speicher</string>
+    <string name="clean_cat_unused_apps_title">Unbenutzte Apps</string>
+    <string name="clean_cat_unused_apps_desc">Selten genutzte Apps in den Android-Einstellungen prüfen und deinstallieren</string>
+    <string name="clean_action_open_unused_apps">Unbenutzte Apps verwalten</string>
+    <string name="clean_toast_unused_apps_unavailable">Android-App-Einstellungen konnten auf diesem Gerät nicht geöffnet werden</string>
+    <string name="clean_filter_older_30d">30+ Tage</string>
+    <string name="clean_filter_older_90d">90+ Tage</string>
+    <string name="clean_filter_all_ages">Alle</string>
+    <string name="clean_filter_size_min_format">%1$s+</string>
+    <string name="clean_dup_original_badge">Original · behalten</string>
+    <string name="clean_dup_select_copies">Duplikate auswählen</string>
+    <string name="clean_dup_all_selected_warning_plural">{0, plural, =1 {Alle Kopien in # Gruppe ausgewählt — lassen Sie eine Kopie frei, um das Original zu behalten.} other {Alle Kopien in # Gruppen ausgewählt — lassen Sie pro Gruppe eine Kopie frei, um Originale zu behalten.}}</string>
+    <string name="clean_junk_app_cache_row">Temporärer Cache &amp; Vorschaubilder von Wayfinder</string>
+    <string name="clean_junk_trash_row_plural">{0, plural, =1 {Papierkorb leeren (# Element)} other {Papierkorb leeren (# Elemente)}}</string>
+    <string name="clean_move_size_to_trash">%1$s in den Papierkorb</string>
+    <string name="clean_clean_size_now">%1$s bereinigen</string>
+    <string name="clean_toast_cleaned_size">%1$s freigegeben</string>
+    <string name="clean_prompt_title">Internen Speicher analysieren</string>
+    <string name="clean_prompt_body">Scannen Sie den Speicher, um die visuelle Speicherbelegungskarte zu erstellen und Bereinigungsvorschläge zu finden. Auf Geräten mit Hunderttausenden Dateien kann der Scan mehrere Minuten dauern.</string>
+    <string name="clean_action_start_scan">Speicher scannen</string>
+    <string name="clean_action_cancel_scan">Scan abbrechen</string>
+    <string name="clean_last_scanned_just_now">Gerade eben gescannt</string>
+    <string name="clean_last_scanned_minutes_plural">{0, plural, =1 {Zuletzt vor # Minute gescannt} other {Zuletzt vor # Minuten gescannt}}</string>
+    <string name="clean_last_scanned_hours_plural">{0, plural, =1 {Zuletzt vor # Stunde gescannt} other {Zuletzt vor # Stunden gescannt}}</string>
+    <string name="clean_stale_recommendations_title">Empfehlungen pausiert</string>
+    <string name="clean_stale_recommendations_body">Vorschläge zur Dateibereinigung sind ausgeblendet, da der letzte Scan veraltet ist. Scannen Sie den Speicher erneut, um veraltete Dateieinträge zu vermeiden.</string>
+    <string name="clean_filter_empty_title">Keine Dateien entsprechen diesem Filter</string>
+    <string name="clean_cat_trash_title">Elemente im Papierkorb</string>
+    <string name="clean_cat_trash_desc">Gelöschte Dateien im Papierkorb belegen weiterhin Speicherplatz, bis er geleert wird</string>
+    <string name="clean_action_open_trash">Papierkorb öffnen</string>
+    <string name="clean_trash_confirm_body_plural">{0, plural, =1 {# Element ({1}) endgültig aus dem Papierkorb löschen? Dies kann nicht rückgängig gemacht werden.} other {# Elemente ({1}) endgültig aus dem Papierkorb löschen? Dies kann nicht rückgängig gemacht werden.}}</string>
     <string name="action_open">Öffnen</string>
     <string name="action_open_in_new_tab">In neuem Tab öffnen</string>
     <string name="action_open_in_new_window">In neuem Fenster öffnen</string>
