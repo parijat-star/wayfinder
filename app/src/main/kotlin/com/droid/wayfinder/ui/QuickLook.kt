@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -88,6 +89,7 @@ import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FileKind
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.MediaPreviewSupport
+import com.droid.wayfinder.data.QuickLookAiSupport
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.sortEntries
 import java.io.File
@@ -99,37 +101,24 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-private const val TEXT_PREVIEW_BYTES = 256 * 1024
+internal const val QUICKLOOK_TEXT_PREVIEW_BYTES = 256 * 1024
 private const val PDF_PREVIEW_PAGES = 8
-private val TEXT_EXTS =
-  setOf(
-    "csv",
-    "tsv",
-    "srt",
-    "properties",
-    "toml",
-    "env",
-    "gitignore",
-    "bat",
-    "ps1",
-    "sql",
-    "ts",
-    "tsx",
-    "jsx",
-    "swift",
-    "rb",
-    "php",
-    "cs",
-  )
+private val TEXT_EXTS = QuickLookAiSupport.TEXT_EXTS
 
 /** macOS-style Quick Look overlay: Space opens/closes, arrows step through items, Enter opens. */
 @Composable
 fun QuickLook(vm: BrowserViewModel, s: AppState) {
-  BackHandler(enabled = s.quickLook != null) { vm.closeQuickLook() }
-  val path = s.quickLook ?: return
+  QuickLookBatchAiRenameConfirmDialog(vm)
+  val path = s.quickLook
+  LaunchedEffect(vm.quickLookAi, path == null) {
+    if (path == null) vm.quickLookAi.onEntryChanged(null)
+  }
+  BackHandler(enabled = path != null) { vm.closeQuickLook() }
+  if (path == null) return
   val entry = (s.active.searchResults ?: s.active.entries).firstOrNull { it.path == path }
   LaunchedEffect(entry == null) { if (entry == null) vm.closeQuickLook() }
   if (entry == null) return
+  SyncQuickLookAiEntry(vm, entry)
   val cs = MaterialTheme.colorScheme
   val noRipple = remember { MutableInteractionSource() }
 
@@ -155,7 +144,7 @@ fun QuickLook(vm: BrowserViewModel, s: AppState) {
     ) {
       Column(Modifier.fillMaxSize()) {
         Header(vm, entry)
-        Box(
+        BoxWithConstraints(
           Modifier.weight(1f)
             .fillMaxWidth()
             .padding(horizontal = if (compact) 8.dp else 16.dp)
@@ -164,6 +153,12 @@ fun QuickLook(vm: BrowserViewModel, s: AppState) {
           contentAlignment = Alignment.Center,
         ) {
           Body(vm, entry)
+          QuickLookSpatialOcrOverlay(
+            vm = vm,
+            containerWidth = maxWidth,
+            containerHeight = maxHeight,
+          )
+          QuickLookAiOverlaySheet(vm = vm, maxSheetHeight = maxHeight * 0.62f)
         }
         val mediaMode =
           LocalFocusCoordinator.current.activeQuickLookMediaActions?.mode ?: QuickLookMediaMode.None
@@ -255,6 +250,7 @@ private fun Header(vm: BrowserViewModel, e: FileEntry) {
           horizontalArrangement = Arrangement.End,
           verticalAlignment = Alignment.CenterVertically,
         ) {
+          QuickLookAiHeaderButton(vm.quickLookAi)
           ActionTooltip(prevTooltip) {
             IconButton({ vm.quickLookMove(-1) }, Modifier.size(48.dp).focusRing(CircleShape)) {
               Icon(Icons.AutoMirrored.Outlined.ArrowBack, prevDesc)
@@ -285,6 +281,8 @@ private fun Header(vm: BrowserViewModel, e: FileEntry) {
         }
       }
     } else {
+      val aiState by vm.quickLookAi.state.collectAsState()
+      val sparkleVisible = aiState.isSparkleVisible
       Row(
         Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -305,10 +303,16 @@ private fun Header(vm: BrowserViewModel, e: FileEntry) {
             overflow = TextOverflow.Ellipsis,
           )
         }
+        QuickLookAiHeaderButton(
+          controller = vm.quickLookAi,
+          firstFocusRequester = if (sparkleVisible) firstReq else null,
+        )
         ActionTooltip(prevTooltip) {
           IconButton(
             { vm.quickLookMove(-1) },
-            Modifier.size(48.dp).focusRequester(firstReq).focusRing(CircleShape),
+            Modifier.size(48.dp)
+              .then(if (!sparkleVisible) Modifier.focusRequester(firstReq) else Modifier)
+              .focusRing(CircleShape),
           ) {
             Icon(Icons.AutoMirrored.Outlined.ArrowBack, prevDesc)
           }
@@ -955,7 +959,7 @@ private fun TextPreview(e: FileEntry) {
         withContext(Dispatchers.IO) {
           runCatching {
             File(e.path).inputStream().use { input ->
-              val buf = ByteArray(TEXT_PREVIEW_BYTES)
+              val buf = ByteArray(QUICKLOOK_TEXT_PREVIEW_BYTES)
               var n = 0
               while (n < buf.size) {
                 val r = input.read(buf, n, buf.size - n)
@@ -963,7 +967,7 @@ private fun TextPreview(e: FileEntry) {
                 n += r
               }
               val s = String(buf, 0, n, Charsets.UTF_8)
-              if (e.size > TEXT_PREVIEW_BYTES)
+              if (e.size > QUICKLOOK_TEXT_PREVIEW_BYTES)
                 "$s\n\n${res.getString(R.string.quicklook_preview_truncated)}"
               else s
             }

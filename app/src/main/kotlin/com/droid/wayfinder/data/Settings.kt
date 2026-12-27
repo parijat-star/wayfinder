@@ -137,6 +137,11 @@ class Settings(context: Context) {
     get() = p.getBoolean("hideStatusBar", false)
     set(v) = p.edit().putBoolean("hideStatusBar", v).apply()
 
+  /** Whether on-device Quick Look AI features are enabled (disabled by default until opted in). */
+  var aiFeaturesEnabled: Boolean
+    get() = p.getBoolean("aiFeaturesEnabled", false)
+    set(v) = p.edit().putBoolean("aiFeaturesEnabled", v).apply()
+
   var columnOrder: List<SortKey>
     get() = parseColumnOrder(p.getString("columnOrder", null))
     set(v) =

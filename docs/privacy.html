@@ -123,6 +123,10 @@
       Used solely on your device so you can browse, search, preview, archive, extract, copy, move, rename, and organize files and folders across shared internal storage and removable USB/SD storage volumes.
     </li>
     <li>
+      <strong>On-Device AI Features (Google ML Kit &amp; Android AICore):</strong>
+      Disabled by default until you turn on <strong>Enable AI features</strong> in Settings. When enabled and you explicitly invoke AI actions in Quick Look or the context menu (image text selection and entity extraction, image description, AI-suggested or batch AI file renaming, or text document summarization), all inference executes locally on your device via Google ML Kit and Android AICore (Gemini Nano). If an on-device model is not yet installed, Wayfinder asks before downloading the model through Google Play Services; neither your files nor their contents are uploaded to the cloud.
+    </li>
+    <li>
       <strong>Nearby Devices (<code>BLUETOOTH_CONNECT</code> with <code>neverForLocation</code>):</strong>
       Optional runtime permission used strictly to detect whether a paired smartphone is currently connected so Wayfinder can display Cross-Device or USB file-transfer mount shortcuts in the sidebar. Bluetooth is never used to infer, derive, or track physical location.
     </li>

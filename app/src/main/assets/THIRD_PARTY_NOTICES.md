@@ -7,6 +7,7 @@ Wayfinder's APK includes the libraries below. All of them allow redistribution i
 | AndroidX (Core, Activity, Lifecycle, Compose UI/Foundation/Material 3, Material Icons Extended, Media3 Common/Common KTX/Container/Database/DataSource/Decoder/ExoPlayer/Extractor/Inspector/UI Compose, ExifInterface) | `androidx.*` | Apache-2.0 |
 | Kotlin standard library & kotlinx.coroutines | `org.jetbrains.kotlin*`, `org.jetbrains.kotlinx*` | Apache-2.0 |
 | Coil 3 (compose, video) | `io.coil-kt.coil3:*` | Apache-2.0 |
+| Google ML Kit & Google Play Services client SDKs (Text Recognition v2, Entity Extraction, GenAI Image Description, GenAI Summarization, ModuleInstall) | `com.google.android.gms:play-services-*`, `com.google.mlkit:*` | ML Kit Terms of Service / Google APIs Terms of Service |
 | SMBJ | `com.hierynomus:smbj` | Apache-2.0 |
 | ASN.1 (transitive via SMBJ) | `com.hierynomus:asn-one` | Apache-2.0 |
 | MBassador event bus (transitive via SMBJ) | `net.engio:mbassador` | MIT — Copyright (c) 2012 Benjamin Diedrichsen |

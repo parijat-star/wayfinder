@@ -61,7 +61,11 @@ android {
     // monotonically.
     versionCode = 24
     versionName = "3.4"
-    // Pure Kotlin/JVM app: no native libs, so the single APK runs on x86_64 and arm64-v8a.
+    ndk {
+      // Keep 64-bit Intel and Snapdragon targets for ML Kit Entity Extraction while omitting unused
+      // 32-bit .so libs.
+      abiFilters += listOf("arm64-v8a", "x86_64")
+    }
   }
 
   signingConfigs {
@@ -194,6 +198,11 @@ dependencies {
   implementation(libs.androidx.media3.inspector)
   implementation(libs.androidx.media3.ui.compose)
   implementation(libs.androidx.exifinterface)
+  implementation(libs.play.services.base)
+  implementation(libs.play.services.mlkit.text.recognition)
+  implementation(libs.mlkit.entity.extraction)
+  implementation(libs.mlkit.genai.image.description)
+  implementation(libs.mlkit.genai.summarization)
 
   implementation("com.hierynomus:smbj:0.14.0")
   implementation("com.rapid7.client:dcerpc:0.12.0")

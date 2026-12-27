@@ -46,6 +46,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddToDrive
 import androidx.compose.material.icons.outlined.AppRegistration
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentCut
@@ -63,6 +64,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Preview
@@ -815,6 +817,48 @@ fun tagsItem(
     },
   ) {}
 
+/**
+ * "AI actions ›" flyout submenu for images ("Describe image", "Suggest rename") mirroring
+ * [tagsItem].
+ */
+private fun imageAiMenuItem(
+  vm: BrowserViewModel,
+  entry: FileEntry,
+  back: (() -> List<MenuEntry>)?,
+): MenuEntry =
+  MenuEntry.Item(
+    label = vm.str(R.string.quicklook_ai_actions),
+    icon = Icons.Outlined.AutoAwesome,
+    submenu = {
+      buildList {
+        if (back != null) {
+          add(
+            MenuEntry.Item(
+              vm.str(R.string.action_back),
+              Icons.AutoMirrored.Outlined.ArrowBack,
+              submenu = back,
+            ) {},
+          )
+        }
+        add(
+          MenuEntry.Item(vm.str(R.string.quicklook_ai_describe_image), Icons.Outlined.ImageSearch) {
+            vm.runContextMenuAiAction(entry, QuickLookAiAction.DescribeImage)
+          },
+        )
+        if (vm.canAiRename(entry)) {
+          add(
+            MenuEntry.Item(
+              vm.str(R.string.quicklook_ai_suggest_rename),
+              Icons.Outlined.DriveFileRenameOutline,
+            ) {
+              vm.runContextMenuAiAction(entry, QuickLookAiAction.SuggestRename)
+            },
+          )
+        }
+      }
+    },
+  ) {}
+
 val StarColor = Color(0xFFF4B400)
 
 /**
@@ -915,8 +959,32 @@ fun fileMenu(vm: BrowserViewModel, s: AppState, entry: FileEntry): List<MenuEntr
           vm.newWindow(entry.path)
         },
       )
-    if (single && !entry.isDir && !entry.isServer && !entry.isShare)
+    if (single && !entry.isDir && !entry.isServer && !entry.isShare) {
       add(item(vm.str(R.string.action_open_with), Icons.Outlined.AppRegistration) { vm.openWith() })
+      val aiState = vm.quickLookAi.state.value
+      if (aiState.aiFeaturesEnabled) {
+        when (
+          com.droid.wayfinder.data.QuickLookAiSupport.classify(
+            entry,
+            canPreviewRemoteImage = vm.canThumbnail(entry),
+          )
+        ) {
+          com.droid.wayfinder.data.QuickLookAiTarget.Text ->
+            if (aiState.textSummarizationSupported) {
+              add(
+                item(vm.str(R.string.quicklook_ai_summarize_document), Icons.Outlined.AutoAwesome) {
+                  vm.runContextMenuAiAction(entry, QuickLookAiAction.SummarizeDocument)
+                },
+              )
+            }
+          com.droid.wayfinder.data.QuickLookAiTarget.Image ->
+            if (aiState.imageGenAiSupported) {
+              add(imageAiMenuItem(vm, entry) { self() })
+            }
+          com.droid.wayfinder.data.QuickLookAiTarget.Unsupported -> Unit
+        }
+      }
+    }
     if (single && FsPath.isOneDrive(entry.path)) {
       add(
         item(vm.str(R.string.onedrive_action_open_web), Icons.AutoMirrored.Outlined.OpenInNew) {
@@ -1008,7 +1076,7 @@ fun fileMenu(vm: BrowserViewModel, s: AppState, entry: FileEntry): List<MenuEntr
         vm.requestRename()
       },
     )
-    if (sel.size > 1 && local && !readOnlyHere)
+    if (sel.size > 1 && local && !readOnlyHere) {
       add(
         item(
           vm.icuStr(R.string.menu_batch_rename_plural, sel.size),
@@ -1018,6 +1086,26 @@ fun fileMenu(vm: BrowserViewModel, s: AppState, entry: FileEntry): List<MenuEntr
           vm.requestBatchRename()
         },
       )
+      val aiState = vm.quickLookAi.state.value
+      if (
+        aiState.aiFeaturesEnabled &&
+          aiState.imageGenAiSupported &&
+          com.droid.wayfinder.data.QuickLookAiSupport.isStrictImageBatch(
+            sel,
+            vm::canThumbnail,
+            vm::canAiRename,
+          )
+      ) {
+        add(
+          item(
+            vm.icuStr(R.string.menu_batch_rename_ai_plural, sel.size),
+            Icons.Outlined.AutoAwesome,
+          ) {
+            vm.requestBatchAiRename()
+          },
+        )
+      }
+    }
     add(
       item(
         vm.str(R.string.action_compress_to_zip),
