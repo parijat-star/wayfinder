@@ -266,7 +266,7 @@ class TabTearingAndMovingUiTest {
     assertEquals(setOf(tearFile.path), spawned.s.active.selection)
 
     // Replay from Android Recents (session already claimed, no EXTRA_PATH in PendingIntent) falls
-    // back safely to Recents!
+    // back safely to Home!
     val recentsReplay =
       newHarness(
         mapOf(
@@ -276,7 +276,7 @@ class TabTearingAndMovingUiTest {
         ),
       )
     idle(recentsReplay)
-    assertEquals(FsPath.RECENTS_ROOT, recentsReplay.s.active.path)
+    assertEquals(FsPath.HOME_ROOT, recentsReplay.s.active.path)
   }
 
   @Test

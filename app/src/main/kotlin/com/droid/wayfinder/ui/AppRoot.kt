@@ -381,7 +381,7 @@ fun AppRoot(vm: BrowserViewModel) {
       val onboardingFocusTrap = remember { OnboardingFocusTrap() }
       var contentZoneFocused by remember { mutableStateOf(false) }
 
-      val nonListFocused =
+      val chromeFocused =
         titleZoneFocused ||
           pickerZoneFocused ||
           toolbarZoneFocused ||
@@ -389,10 +389,10 @@ fun AppRoot(vm: BrowserViewModel) {
           previewZoneFocused ||
           drawerZoneFocused ||
           quickLookZoneFocused ||
-          onboardingZoneFocused ||
-          focusCoord.contentAuxControlsFocused
+          onboardingZoneFocused
+      val nonListFocused = chromeFocused || focusCoord.contentAuxControlsFocused
       val anyChildFocused = nonListFocused || contentZoneFocused
-      SideEffect { focusCoord.nonListZoneFocused = nonListFocused }
+      SideEffect { focusCoord.chromeZoneFocused = chromeFocused }
       var wasQuickLookOpen by remember { mutableStateOf(s.quickLook != null) }
       LaunchedEffect(s.quickLook != null) {
         val open = s.quickLook != null
@@ -1245,6 +1245,8 @@ fun AppRoot(vm: BrowserViewModel) {
             Key.DirectionLeft -> vm.back()
             Key.DirectionRight -> vm.forward()
             Key.DirectionUp -> vm.up()
+            Key.MoveHome -> vm.navigate(FsPath.HOME_ROOT)
+            Key.H -> if (shift) vm.navigate(FsPath.HOME_ROOT) else return false
             Key.P -> vm.togglePreview()
             Key.L -> if (shift) vm.locateInTree() else return false
             Key.Enter,
@@ -1745,6 +1747,7 @@ private fun PickerBanner(vm: BrowserViewModel, s: AppState) {
                 s.active.searchResults,
                 s.active.recentsFilter,
                 s.active.recentsNowMs,
+                s.active.homeCategory,
                 s.showHidden,
               ) {
                 vm.pickableSelection()

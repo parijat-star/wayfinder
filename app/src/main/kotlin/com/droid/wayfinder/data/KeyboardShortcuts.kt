@@ -85,6 +85,7 @@ object KeyboardShortcuts {
             add(
               KeyboardShortcutEntry(R.string.shortcut_up_one_level, KeyEvent.KEYCODE_DPAD_UP, ALT),
             )
+            add(KeyboardShortcutEntry(R.string.shortcut_go_home, KeyEvent.KEYCODE_MOVE_HOME, ALT))
             add(KeyboardShortcutEntry(R.string.shortcut_open, KeyEvent.KEYCODE_ENTER))
             add(KeyboardShortcutEntry(R.string.shortcut_quick_look, KeyEvent.KEYCODE_SPACE))
             add(KeyboardShortcutEntry(R.string.shortcut_address_bar, KeyEvent.KEYCODE_L, CTRL))

@@ -57,6 +57,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Link
@@ -900,6 +901,16 @@ fun paletteCommands(
     )
     add(
       c(
+        vm.str(R.string.nav_home),
+        vm.str(R.string.palette_home_desc),
+        "Alt+Home",
+        Icons.Outlined.Home,
+      ) {
+        vm.navigate(FsPath.HOME_ROOT)
+      },
+    )
+    add(
+      c(
         vm.str(R.string.nav_recents),
         vm.str(R.string.palette_recents_desc),
         null,
@@ -1183,7 +1194,10 @@ fun paletteCommands(
         },
       )
     }
-    if (one != null && (tab.searchResults != null || FsPath.isCollection(tab.path))) {
+    if (
+      one != null &&
+        (tab.searchResults != null || FsPath.isCollection(tab.path) || tab.path == FsPath.HOME_ROOT)
+    ) {
       add(
         c(
           vm.str(R.string.action_show_in_enclosing_folder),
@@ -1296,6 +1310,7 @@ fun paletteFolders(vm: BrowserViewModel, s: AppState): List<PaletteItem> {
       }
   }
   val vis = s.sidebarVisibility
+  add(FsPath.HOME_ROOT, vm.str(R.string.quick_access_section))
   s.pins.forEach { add(it, vm.str(R.string.pinned_section)) }
   s.roots
     .filter {
@@ -1353,6 +1368,7 @@ fun CommandPalette(
       s.active.path,
       s.active.entries,
       s.active.recentsFilter,
+      s.active.homeCategory,
       s.active.selection,
       s.active.viewMode,
       s.active.sortKey,

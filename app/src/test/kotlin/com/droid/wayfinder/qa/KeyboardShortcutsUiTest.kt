@@ -95,7 +95,7 @@ class KeyboardShortcutsUiTest {
     idle()
     assertEquals(3, h.s.tabs.size)
     key(Key.Tab, ctrl = true)
-    assertEquals("Ctrl+Tab wraps", com.droid.wayfinder.data.FsPath.RECENTS_ROOT, h.s.active.path)
+    assertEquals("Ctrl+Tab wraps", com.droid.wayfinder.data.FsPath.HOME_ROOT, h.s.active.path)
     key(Key.Tab, ctrl = true, shift = true)
     assertEquals("Ctrl+Shift+Tab", h.pathOf("B"), h.s.active.path)
     key(Key.PageUp, ctrl = true)
@@ -103,7 +103,7 @@ class KeyboardShortcutsUiTest {
     key(Key.PageDown, ctrl = true)
     assertEquals("Ctrl+PgDn", h.pathOf("B"), h.s.active.path)
     key(Key.One, alt = true)
-    assertEquals("Alt+1", com.droid.wayfinder.data.FsPath.RECENTS_ROOT, h.s.active.path)
+    assertEquals("Alt+1", com.droid.wayfinder.data.FsPath.HOME_ROOT, h.s.active.path)
     key(Key.Nine, alt = true)
     assertEquals("Alt+9 = last", h.pathOf("B"), h.s.active.path)
     key(Key.W, ctrl = true)
@@ -114,7 +114,7 @@ class KeyboardShortcutsUiTest {
     key(Key.N, ctrl = true)
     assertEquals(
       "Ctrl+N",
-      com.droid.wayfinder.data.FsPath.RECENTS_ROOT,
+      com.droid.wayfinder.data.FsPath.HOME_ROOT,
       h.events.filterIsInstance<UiEvent.NewWindow>().single().path,
     )
     key(Key.K, ctrl = true)

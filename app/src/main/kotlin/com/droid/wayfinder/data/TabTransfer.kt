@@ -77,6 +77,7 @@ data class TransferredTab(
   val recentsFilter: RecentsFilter = RecentsFilter(),
   val recentsNowMs: Long = 0L,
   val external: Boolean = false,
+  val homeCategory: HomeRecentsCategory = HomeRecentsCategory.All,
   /**
    * True when moving the last tab out of the primary window so the receiving window takes over tab
    * persistence.

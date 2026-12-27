@@ -108,6 +108,7 @@ import com.droid.wayfinder.data.FileOpsBarMode
 import com.droid.wayfinder.data.SettingsSection
 import com.droid.wayfinder.data.SidebarModule
 import com.droid.wayfinder.data.SortKey
+import com.droid.wayfinder.data.StartupLocation
 import com.droid.wayfinder.data.ThemeMode
 import com.droid.wayfinder.data.TouchHold
 import com.droid.wayfinder.data.normalizeColumnOrder
@@ -987,6 +988,26 @@ private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
           elevation = null,
           modifier = btnMod,
           label = { Text(mode.label, maxLines = 1, softWrap = false) },
+        )
+      }
+    }
+  }
+
+  SettingsCard(
+    title = stringResource(R.string.settings_startup_title),
+    subtitle = stringResource(R.string.settings_startup_subtitle),
+  ) {
+    FlowRow(
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      StartupLocation.entries.forEach { loc ->
+        FilterChip(
+          selected = s.startupLocation == loc,
+          onClick = { vm.setStartupLocation(loc) },
+          elevation = null,
+          modifier = btnMod.focusRing(RoundedCornerShape(8.dp)),
+          label = { Text(loc.localizedLabel(), maxLines = 2, overflow = TextOverflow.Ellipsis) },
         )
       }
     }

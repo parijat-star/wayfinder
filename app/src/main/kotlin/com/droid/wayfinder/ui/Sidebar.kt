@@ -44,6 +44,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderShared
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MyLocation
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
@@ -414,7 +415,7 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
   val locStart = remember { IntArray(1) }
   val hasLinuxMountPrompt =
     vis.linuxFiles && s.linuxProviderAuthority != null && s.linuxRootPath == null
-  val pinScrollIdx = 4
+  val pinScrollIdx = 5
   val locHeaderScrollIdx = pinScrollIdx + 1 + maxOf(1, s.pins.size) + 1
   val locEndIdx =
     locHeaderScrollIdx +
@@ -555,23 +556,36 @@ fun Sidebar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
       item { SectionTitle(stringResource(R.string.quick_access_section)) }
       n++
       item {
-        val recentsFocus = remember { FocusRequester() }
-        androidx.compose.runtime.DisposableEffect(recentsFocus) {
-          focusCoord.activeSidebarRequester = recentsFocus
+        val homeFocus = remember { FocusRequester() }
+        androidx.compose.runtime.DisposableEffect(homeFocus) {
+          focusCoord.activeSidebarRequester = homeFocus
           onDispose {
-            if (focusCoord.activeSidebarRequester === recentsFocus) {
+            if (focusCoord.activeSidebarRequester === homeFocus) {
               focusCoord.activeSidebarRequester = null
             }
           }
         }
+        SidebarItem(
+          stringResource(R.string.nav_home),
+          Icons.Outlined.Home,
+          0,
+          activePath == FsPath.HOME_ROOT,
+          null,
+          focusRequester = homeFocus,
+          onFocusChanged = { focusCoord.firstSidebarItemFocused = it },
+          onClick = { vm.navigate(FsPath.HOME_ROOT) },
+          onMiddle = { vm.newTab(FsPath.HOME_ROOT, activate = false) },
+          onSecondary = { menu.show(it, sidebarMenu(vm, s, FsPath.HOME_ROOT, false)) },
+        )
+      }
+      n++
+      item {
         SidebarItem(
           stringResource(R.string.nav_recents),
           Icons.Outlined.History,
           0,
           activePath == FsPath.RECENTS_ROOT,
           null,
-          focusRequester = recentsFocus,
-          onFocusChanged = { focusCoord.firstSidebarItemFocused = it },
           onClick = { vm.navigate(FsPath.RECENTS_ROOT) },
           onMiddle = { vm.newTab(FsPath.RECENTS_ROOT, activate = false) },
           onSecondary = { menu.show(it, sidebarMenu(vm, s, FsPath.RECENTS_ROOT, false)) },

@@ -246,6 +246,10 @@ private fun Pane(
 
 @Composable
 private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active: Boolean) {
+  if (tab.path == FsPath.HOME_ROOT && tab.searchResults == null) {
+    HomeView(vm = vm, s = s, tab = tab, active = active)
+    return
+  }
   val locale = activeLocale()
   val res = LocalResources.current
   val visible =
@@ -254,6 +258,7 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
       tab.searchResults,
       tab.recentsFilter,
       tab.recentsNowMs,
+      tab.homeCategory,
       tab.sortKey,
       tab.sortAsc,
       s.showHidden,
@@ -2241,6 +2246,7 @@ private fun StatusBar(vm: BrowserViewModel, s: AppState) {
       tab.searchResults,
       tab.recentsFilter,
       tab.recentsNowMs,
+      tab.homeCategory,
       s.showHidden,
       locale,
       res,

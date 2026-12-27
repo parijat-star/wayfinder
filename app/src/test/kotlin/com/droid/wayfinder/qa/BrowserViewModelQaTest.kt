@@ -53,7 +53,7 @@ class BrowserViewModelQaTest {
   fun startsAtPrimaryStorageWithOneTab() {
     val h = harness()
     assertEquals(1, h.s.tabs.size)
-    assertEquals(FsPath.RECENTS_ROOT, h.s.active.path)
+    assertEquals(FsPath.HOME_ROOT, h.s.active.path)
     assertTrue(h.s.roots.isNotEmpty())
   }
 
@@ -116,14 +116,14 @@ class BrowserViewModelQaTest {
     h.vm.newTab(h.pathOf("three"), activate = false)
     h.settle()
     assertEquals(
-      listOf(FsPath.RECENTS_ROOT, h.pathOf("one"), h.pathOf("two"), h.pathOf("three")),
+      listOf(FsPath.HOME_ROOT, h.pathOf("one"), h.pathOf("two"), h.pathOf("three")),
       h.s.tabs.map { it.path },
     )
     assertEquals(h.pathOf("two"), h.s.active.path)
     h.vm.cycleTab(1)
     assertEquals(h.pathOf("three"), h.s.active.path)
     h.vm.cycleTab(1)
-    assertEquals(FsPath.RECENTS_ROOT, h.s.active.path) // wraps
+    assertEquals(FsPath.HOME_ROOT, h.s.active.path) // wraps
     h.vm.cycleTab(-1)
     assertEquals(h.pathOf("three"), h.s.active.path)
     h.vm.selectTabIndex(1)
@@ -138,7 +138,7 @@ class BrowserViewModelQaTest {
     h.settle()
     assertEquals(h.pathOf("three"), h.s.active.path)
     h.vm.moveTab(0, 3)
-    assertEquals(FsPath.RECENTS_ROOT, h.s.tabs.last().path)
+    assertEquals(FsPath.HOME_ROOT, h.s.tabs.last().path)
     h.vm.closeOtherTabs(h.s.activeId)
     assertEquals(listOf(h.pathOf("three")), h.s.tabs.map { it.path })
     h.vm.closeTab(h.s.activeId)
@@ -168,7 +168,7 @@ class BrowserViewModelQaTest {
     h.close()
     harnesses.remove(h)
     val again = harness()
-    assertEquals(listOf(FsPath.RECENTS_ROOT, h.pathOf("keep")), again.s.tabs.map { it.path })
+    assertEquals(listOf(FsPath.HOME_ROOT, h.pathOf("keep")), again.s.tabs.map { it.path })
     assertEquals(h.pathOf("keep"), again.s.active.path)
     again.close()
     harnesses.remove(again)
@@ -192,10 +192,10 @@ class BrowserViewModelQaTest {
   fun newWindowEmitsEventWithCurrentPath() {
     val h = harness()
     h.vm.newWindow()
-    assertEquals(FsPath.RECENTS_ROOT, h.events.filterIsInstance<UiEvent.NewWindow>().single().path)
+    assertEquals(FsPath.HOME_ROOT, h.events.filterIsInstance<UiEvent.NewWindow>().single().path)
     val extraDefault = harness(mapOf(BrowserViewModel.EXTRA_NEW_WINDOW to true))
     assertTrue(extraDefault.s.secondaryWindow)
-    assertEquals(listOf(FsPath.RECENTS_ROOT), extraDefault.s.tabs.map { it.path })
+    assertEquals(listOf(FsPath.HOME_ROOT), extraDefault.s.tabs.map { it.path })
   }
 
   // ------------------------------------------------------------------ selection

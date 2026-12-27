@@ -29,6 +29,10 @@ class Settings(context: Context) {
     get() = p.getInt("activeTab", 0)
     set(v) = p.edit().putInt("activeTab", v).apply()
 
+  var startupLocation: StartupLocation
+    get() = StartupLocation.parse(p.getString("startupLocation", null))
+    set(v) = p.edit().putString("startupLocation", v.serialize()).apply()
+
   var showHidden: Boolean
     get() = p.getBoolean("showHidden", false)
     set(v) = p.edit().putBoolean("showHidden", v).apply()

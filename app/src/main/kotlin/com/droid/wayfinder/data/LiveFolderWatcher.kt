@@ -581,6 +581,7 @@ object LiveFolderWatchPlanner {
   fun isLocalOrCollectionPath(path: String): Boolean {
     val norm = normalizeLocalSlashes(path)
     return FsPath.isLocalFile(norm) ||
+      norm == FsPath.HOME_ROOT ||
       norm == FsPath.RECENTS_ROOT ||
       norm == FsPath.STARRED_ROOT ||
       norm == FsPath.TRASH_ROOT ||
@@ -747,7 +748,7 @@ object LiveFolderWatchPlanner {
                   if (tab.isVisible) reloadLocal += tab.id else staleBg += tab.id
                 }
               }
-              tabPath == FsPath.RECENTS_ROOT -> {
+              tabPath == FsPath.RECENTS_ROOT || tabPath == FsPath.HOME_ROOT -> {
                 if (affectsRecents) {
                   if (tab.isVisible) reloadRecents += tab.id else staleBg += tab.id
                 }
@@ -776,7 +777,7 @@ object LiveFolderWatchPlanner {
                   if (tab.isVisible) reloadLocal += tab.id else staleBg += tab.id
                 }
               }
-              tabPath == FsPath.RECENTS_ROOT -> {
+              tabPath == FsPath.RECENTS_ROOT || tabPath == FsPath.HOME_ROOT -> {
                 if (tab.isVisible) reloadRecents += tab.id else staleBg += tab.id
               }
               tabPath == FsPath.STARRED_ROOT || FsPath.tagOf(tabPath) != null -> {

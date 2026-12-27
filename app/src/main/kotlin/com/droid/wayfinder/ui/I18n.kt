@@ -20,10 +20,13 @@ import com.droid.wayfinder.data.ColorTag
 import com.droid.wayfinder.data.Conflict
 import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FileKind
+import com.droid.wayfinder.data.HomeFolderKind
+import com.droid.wayfinder.data.HomeRecentsCategory
 import com.droid.wayfinder.data.ModifiedRange
 import com.droid.wayfinder.data.SearchCategory
 import com.droid.wayfinder.data.SearchScope
 import com.droid.wayfinder.data.SortKey
+import com.droid.wayfinder.data.StartupLocation
 import com.droid.wayfinder.data.ThemeMode
 import com.droid.wayfinder.data.formatSize
 import java.util.Locale
@@ -231,6 +234,46 @@ fun Conflict.labelRes(): Int =
   }
 
 @Composable @ReadOnlyComposable fun Conflict.localizedLabel(): String = stringResource(labelRes())
+
+@StringRes
+fun StartupLocation.labelRes(): Int =
+  when (this) {
+    StartupLocation.RecentFolders -> R.string.settings_startup_recent_folders
+    StartupLocation.Home -> R.string.settings_startup_home
+  }
+
+@Composable
+@ReadOnlyComposable
+fun StartupLocation.localizedLabel(): String = stringResource(labelRes())
+
+@StringRes
+fun HomeRecentsCategory.labelRes(): Int =
+  when (this) {
+    HomeRecentsCategory.All -> R.string.filter_cat_all
+    HomeRecentsCategory.Images -> R.string.filter_cat_images
+    HomeRecentsCategory.Videos -> R.string.filter_cat_videos
+    HomeRecentsCategory.Audio -> R.string.filter_cat_audio
+    HomeRecentsCategory.Documents -> R.string.shortcut_documents
+  }
+
+@Composable
+@ReadOnlyComposable
+fun HomeRecentsCategory.localizedLabel(): String = stringResource(labelRes())
+
+@StringRes
+fun HomeFolderKind.labelRes(): Int =
+  when (this) {
+    HomeFolderKind.Downloads -> R.string.shortcut_downloads
+    HomeFolderKind.Documents -> R.string.shortcut_documents
+    HomeFolderKind.Pictures -> R.string.shortcut_pictures
+    HomeFolderKind.Videos -> R.string.shortcut_movies
+    HomeFolderKind.Audio -> R.string.shortcut_music
+    HomeFolderKind.Screenshots -> R.string.home_folder_screenshots
+  }
+
+@Composable
+@ReadOnlyComposable
+fun HomeFolderKind.localizedLabel(): String = stringResource(labelRes())
 
 /** One selectable language declared in `res/xml/locales_config.xml`. */
 data class AppLocaleOption(
