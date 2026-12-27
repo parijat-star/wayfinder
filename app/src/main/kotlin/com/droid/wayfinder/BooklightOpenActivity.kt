@@ -137,7 +137,7 @@ internal object BooklightDirectOpener {
         val primaryRoot = primaryStorageRoot()
         val rawNorm = FsPath.normalize(resolved.path)
         val rawLeaf = FsPath.name(rawNorm)
-        if (MainActivity.isApkName(rawLeaf)) {
+        if (!FsPath.isDoc(rawNorm) && MainActivity.isApkName(rawLeaf)) {
             forwardToMainActivity(activity, resolved.path, revealInFolder = false)
             return
         }
@@ -155,15 +155,25 @@ internal object BooklightDirectOpener {
                         localizeTargetPath(rawNorm, primaryRoot)
                     }
                     val locLeaf = FsPath.name(localized)
-                    if (MainActivity.isApkName(locLeaf)) {
-                        forwardToMainActivity(activity, resolved.path, revealInFolder = false)
-                        return@launch
-                    }
                     if (FsPath.isLocalFile(localized)) {
-                        if (MainActivity.isSupportedArchiveName(locLeaf) ||
-                            FileInfo.isSymlink(localized) ||
-                            MainActivity.isPrivateAppPath(activity, localized) ||
-                            !FileInfo.isRegularFileNoFollow(localized)
+                        val trashRoot = File(primaryRoot, ".Wayfinder-Trash").path
+                        val (safeLocal, isRegularFile) = withContext(Dispatchers.IO) {
+                            val safe = BooklightAppSearchSync.isSafeLocalFileOrDirectory(
+                                context = appCtx,
+                                path = localized,
+                                trashRoot = trashRoot,
+                            )
+                            val regular = safe &&
+                                !FileInfo.isSymlink(localized) &&
+                                FileInfo.isRegularFileNoFollow(localized)
+                            safe to regular
+                        }
+                        if (!safeLocal) {
+                            return@launch
+                        }
+                        if (MainActivity.isApkName(locLeaf) ||
+                            MainActivity.isSupportedArchiveName(locLeaf) ||
+                            !isRegularFile
                         ) {
                             forwardToMainActivity(activity, resolved.path, revealInFolder = false)
                             return@launch
@@ -183,6 +193,10 @@ internal object BooklightDirectOpener {
                             forwardToMainActivity(activity, resolved.path, revealInFolder = false)
                             return@launch
                         }
+                        return@launch
+                    }
+                    if (MainActivity.isApkName(locLeaf)) {
+                        forwardToMainActivity(activity, resolved.path, revealInFolder = false)
                         return@launch
                     }
                     if (AppShortcuts.looksLikeRegularFileName(locLeaf)) {
@@ -382,43 +396,47 @@ internal object BooklightDirectOpener {
         val safeName = FileInfo.sanitizeFileName(leaf.ifBlank { "file" }, "file")
         val dstDir = File(ctx.cacheDir, "remote-open/$key").apply { mkdirs() }
         val dstFile = File(dstDir, safeName)
-        val tmpFile = File(dstDir, ".stage-${System.nanoTime()}-$safeName")
+        var tmpFile: File? = null
         return try {
+            val stageTmp = File.createTempFile(".stage-", ".part", dstDir).also { tmpFile = it }
             val buf = ByteArray(STAGE_COPY_BUFFER_BYTES)
             var copied = 0L
             srcFile.inputStream().use { inp ->
-                tmpFile.outputStream().use { out ->
+                stageTmp.outputStream().use { out ->
                     while (true) {
                         currentCoroutineContext().ensureActive()
                         val n = inp.read(buf)
                         if (n < 0) break
                         copied += n
                         if (copied > MAX_TRAMPOLINE_STAGE_BYTES) {
-                            tmpFile.delete()
+                            stageTmp.delete()
                             return null
                         }
                         out.write(buf, 0, n)
                     }
                 }
             }
-            if (dstFile.exists()) {
-                dstFile.setWritable(true, false)
+            val dstIsSymlink = FileInfo.isSymlink(dstFile.path)
+            if (dstFile.exists() || dstIsSymlink) {
+                if (!dstIsSymlink) {
+                    dstFile.setWritable(true, false)
+                }
                 if (!dstFile.delete()) {
-                    tmpFile.delete()
+                    stageTmp.delete()
                     return null
                 }
             }
-            if (!tmpFile.renameTo(dstFile)) {
-                tmpFile.delete()
+            if (!stageTmp.renameTo(dstFile)) {
+                stageTmp.delete()
                 return null
             }
             dstFile.setWritable(false, false)
             dstFile.path
         } catch (e: CancellationException) {
-            tmpFile.delete()
+            tmpFile?.delete()
             throw e
         } catch (_: Exception) {
-            tmpFile.delete()
+            tmpFile?.delete()
             null
         }
     }

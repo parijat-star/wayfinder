@@ -43,6 +43,7 @@ import com.droid.wayfinder.data.DropboxAccount
 import com.droid.wayfinder.data.DropboxAccountStore
 import com.droid.wayfinder.data.DropboxTokens
 import com.droid.wayfinder.data.FileEntry
+import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FileRepository
 import com.droid.wayfinder.data.FileSystem
 import com.droid.wayfinder.data.FsPath
@@ -60,7 +61,11 @@ import com.droid.wayfinder.ui.SharedUi
 import com.droid.wayfinder.ui.UiEvent
 import com.droid.wayfinder.ui.paletteCommands
 import com.droid.wayfinder.ui.theme.WayfinderTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -79,6 +84,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.Files
+import java.nio.file.Paths
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -794,6 +801,31 @@ class BooklightAppSearchIntegrationTest {
             } finally {
                 hugeFile.delete()
             }
+
+            // Near-255-byte filename must stage without ENAMETOOLONG from temp prefix
+            val longLeaf = "a".repeat(244) + ".pdf"
+            val longFile = File(docsDir, longLeaf).apply { writeText("long-pdf-bytes") }
+            try {
+                val longStage = BooklightDirectOpener.stageLocalExternalFile(app, longFile.path, longLeaf)
+                assertNotNull("Near-NAME_MAX filename must stage cleanly via short temp file", longStage)
+                assertEquals("long-pdf-bytes", File(longStage!!).readText())
+
+                // Pre-existing dangling symlink at dstFile (exists() == false, isSymlink() == true) must be replaced cleanly
+                val stagedFile = File(longStage)
+                stagedFile.setWritable(true, false)
+                assertTrue(stagedFile.delete())
+                Files.createSymbolicLink(Paths.get(longStage), Paths.get("/nonexistent/dangling-target"))
+                assertTrue("Precondition: dstFile must be a dangling symlink", FileInfo.isSymlink(longStage))
+                assertFalse("Precondition: dangling symlink reports exists() == false", stagedFile.exists())
+
+                val replacedStage = BooklightDirectOpener.stageLocalExternalFile(app, longFile.path, longLeaf)
+                assertNotNull("stageLocalExternalFile must replace a dangling symlink at dstFile", replacedStage)
+                assertEquals(longStage, replacedStage)
+                assertFalse("Staged result must be a regular file, not a symlink", FileInfo.isSymlink(longStage))
+                assertEquals("long-pdf-bytes", File(longStage).readText())
+            } finally {
+                longFile.delete()
+            }
         }
     }
 
@@ -866,13 +898,18 @@ class BooklightAppSearchIntegrationTest {
                 launchToken = "a".repeat(64),
                 localFallbackPath = "/storage/emulated/0/Documents/test.pdf",
             )
-            fakeStore.sync(listOf(doc), listOf(playCertBytes))
-            BooklightAppSearchSync.writeLedger(app, listOf(doc))
-            val (publishedOk, pubStatus) = BooklightAppSearchSync.publishDocuments(app, listOf(doc))
-            assertFalse("publishDocuments must return false on UntrustedSigner", publishedOk)
-            assertEquals(BooklightCertStatus.UntrustedSigner, pubStatus)
-            assertTrue("UntrustedSigner must clear AppSearch store", fakeStore.documents.isEmpty())
-            assertTrue("UntrustedSigner must clear private ledger", BooklightAppSearchSync.readLedger(app).isEmpty())
+            Settings(app).booklightSearchEnabled = true
+            try {
+                fakeStore.sync(listOf(doc), listOf(playCertBytes))
+                BooklightAppSearchSync.writeLedger(app, listOf(doc))
+                val (publishedOk, pubStatus) = BooklightAppSearchSync.publishDocuments(app, listOf(doc))
+                assertFalse("publishDocuments must return false on UntrustedSigner", publishedOk)
+                assertEquals(BooklightCertStatus.UntrustedSigner, pubStatus)
+                assertTrue("UntrustedSigner must clear AppSearch store", fakeStore.documents.isEmpty())
+                assertTrue("UntrustedSigner must clear private ledger", BooklightAppSearchSync.readLedger(app).isEmpty())
+            } finally {
+                Settings(app).booklightSearchEnabled = false
+            }
         }
 
         // 4. Official Google Play release cert: trusted in BOTH release and debug builds
@@ -1026,6 +1063,10 @@ class BooklightAppSearchIntegrationTest {
     @Test
     fun syncFailurePropagatesErrorWithoutReportingSuccessAndRemoveBatchChecksFailureCodes() {
         assertTrue(PlatformAppSearchStore.isBenignRemoveBatchResult(isSuccess = true, failureResultCodes = emptyList()))
+        assertFalse(
+            "Empty failure list with isSuccess=false must not be treated as benign",
+            PlatformAppSearchStore.isBenignRemoveBatchResult(isSuccess = false, failureResultCodes = emptyList()),
+        )
         assertTrue(
             PlatformAppSearchStore.isBenignRemoveBatchResult(
                 isSuccess = false,
@@ -1256,6 +1297,301 @@ class BooklightAppSearchIntegrationTest {
             assertTrue(winB.s.booklightIndexedCount > 0)
             assertEquals(BooklightCertStatus.Trusted, winB.s.booklightCertStatus)
         } finally {
+            winB.close()
+        }
+    }
+
+    @Test
+    fun publishDocumentsAndDisableRaceCannotResurrectLedgerOrLaunchSecretAcrossWindows() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val playCertBytes = BooklightAppSearch.hexToSha256Bytes(BooklightAppSearch.BOOKLIGHT_PLAY_RELEASE_CERT_SHA256)!!
+        BooklightAppSearchSync.debugBuildOverride = false
+        BooklightAppSearchSync.packageCertDigestsOverride = { _, pkg ->
+            if (pkg == BooklightAppSearch.BOOKLIGHT_PACKAGE) listOf(playCertBytes) else emptyList()
+        }
+
+        val dummyDoc = BooklightIndexedDocument(
+            id = "wf_race_doc",
+            targetPath = "/storage/emulated/0/Documents/Race.pdf",
+            name = "Race.pdf",
+            subtitle = "Documents",
+            keywords = "pdf",
+            snippet = null,
+            kind = "Pdf",
+            mimeType = "application/pdf",
+            isDirectory = false,
+            sizeBytes = 12L,
+            lastModifiedMillis = 1_000L,
+            score = 500,
+            launchToken = "b".repeat(64),
+            localFallbackPath = "/storage/emulated/0/Documents/Race.pdf",
+        )
+
+        runBlocking {
+            // 1. Disabled: getOrCreateLaunchSecretIfEnabled and publishDocuments must never create secret or ledger
+            Settings(app).booklightSearchEnabled = false
+            assertNull(BooklightAppSearchSync.getOrCreateLaunchSecretIfEnabled(app))
+            assertNull(BooklightAppSearchSync.currentLaunchSecret(app))
+            val (disabledOk, _) = BooklightAppSearchSync.publishDocuments(app, listOf(dummyDoc))
+            assertFalse(disabledOk)
+            assertNull("publishDocuments while disabled must not write KEY_LAUNCH_SECRET", BooklightAppSearchSync.currentLaunchSecret(app))
+            assertTrue("publishDocuments while disabled must not write ledger", BooklightAppSearchSync.readLedger(app).isEmpty())
+            assertTrue("publishDocuments while disabled must not touch AppSearch store", fakeStore.documents.isEmpty())
+
+            // 2. Stale secret from before disable/re-enable rotation must be rejected without overwriting rotated secret
+            Settings(app).booklightSearchEnabled = true
+            val staleSecret = BooklightAppSearchSync.getOrCreateLaunchSecretIfEnabled(app)
+            assertNotNull(staleSecret)
+            Settings(app).booklightSearchEnabled = false
+            BooklightAppSearchSync.disableAndClear(app)
+            Settings(app).booklightSearchEnabled = true
+            val freshSecret = BooklightAppSearchSync.getOrCreateLaunchSecretIfEnabled(app)
+            assertNotNull(freshSecret)
+            assertFalse("Re-enabling must rotate launch secret", staleSecret == freshSecret)
+
+            val (staleOk, _) = BooklightAppSearchSync.publishDocuments(app, listOf(dummyDoc), launchSecret = staleSecret)
+            assertFalse("Stale pre-disable launchSecret must be rejected", staleOk)
+            assertEquals("Fresh launch secret must remain intact", freshSecret, BooklightAppSearchSync.currentLaunchSecret(app))
+            assertTrue("Stale sync must not resurrect ledger entries", BooklightAppSearchSync.readLedger(app).isEmpty())
+            assertTrue("Stale sync must not resurrect AppSearch documents", fakeStore.documents.isEmpty())
+
+            // 3. Already-cancelled coroutine entering uncontended publishMutex must throw CancellationException without touching disk
+            val cancelledJob = Job().apply { cancel() }
+            var sawCancellation = false
+            try {
+                withContext(cancelledJob) {
+                    BooklightAppSearchSync.publishDocuments(app, listOf(dummyDoc), launchSecret = freshSecret)
+                }
+            } catch (_: CancellationException) {
+                sawCancellation = true
+            }
+            assertTrue("Cancelled coroutine must abort inside publishMutex.withLock", sawCancellation)
+            assertTrue("Cancelled coroutine must not write ledger", BooklightAppSearchSync.readLedger(app).isEmpty())
+            assertTrue("Cancelled coroutine must not write AppSearch store", fakeStore.documents.isEmpty())
+
+            Settings(app).booklightSearchEnabled = false
+            BooklightAppSearchSync.disableAndClear(app)
+        }
+
+        // 4. Cross-window disable while Window B has an in-flight sync must cancel Window B and leave ledger + secret wiped
+        val syncEntered = CompletableDeferred<Unit>()
+        val allowSyncFinish = CompletableDeferred<Unit>()
+        var blockNextSync = false
+        BooklightAppSearchSync.storeFactoryOverride = {
+            object : BooklightSearchStore {
+                override suspend fun sync(
+                    documents: List<BooklightIndexedDocument>,
+                    allowedBooklightCerts: List<ByteArray>,
+                ): Boolean {
+                    if (blockNextSync) {
+                        blockNextSync = false
+                        syncEntered.complete(Unit)
+                        allowSyncFinish.await()
+                    }
+                    return fakeStore.sync(documents, allowedBooklightCerts)
+                }
+
+                override suspend fun removeByIds(ids: Collection<String>): Boolean = fakeStore.removeByIds(ids)
+                override suspend fun clear(): Boolean = fakeStore.clear()
+            }
+        }
+
+        val winA = VmHarness().also { h = it }
+        val winB = VmHarness()
+        try {
+            winA.dir("Documents")
+            winA.file("Documents/CrossWindowRace.pdf", "pdf-bytes")
+            winA.settle()
+            winB.settle()
+
+            winA.vm.setBooklightSearchEnabled(true)
+            winA.settle()
+            winB.settle()
+            assertTrue(winB.s.booklightSearchEnabled)
+
+            // Pause Window B mid-publish, then disable from Window A before releasing Window B
+            blockNextSync = true
+            winB.vm.rebuildBooklightIndex()
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (!syncEntered.isCompleted && System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (!syncEntered.isCompleted) Thread.sleep(10)
+            }
+            assertTrue("Window B sync should have reached store.sync()", syncEntered.isCompleted)
+
+            winA.vm.setBooklightSearchEnabled(false)
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            allowSyncFinish.complete(Unit)
+            winA.settle()
+            winB.settle()
+
+            assertFalse(Settings(app).booklightSearchEnabled)
+            assertFalse(winA.s.booklightSearchEnabled)
+            assertFalse(winB.s.booklightSearchEnabled)
+            assertFalse(winA.s.booklightSyncing)
+            assertFalse(winB.s.booklightSyncing)
+            assertNull("Disable must wipe KEY_LAUNCH_SECRET even when another window was mid-sync", BooklightAppSearchSync.currentLaunchSecret(app))
+            assertTrue("Disable must leave ledger empty", BooklightAppSearchSync.readLedger(app).isEmpty())
+            assertTrue("Disable must leave AppSearch store empty", fakeStore.documents.isEmpty())
+        } finally {
+            allowSyncFinish.complete(Unit)
+            winB.close()
+        }
+    }
+
+    @Test
+    fun booklightOpenActivityRejectsLocalizedDocTargetsInsideNoMediaAndTrash() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val root = Environment.getExternalStorageDirectory().apply { mkdirs() }
+        val docsDir = File(root, "Documents").apply { mkdirs() }
+        val noMediaDir = File(root, "Pictures/HiddenPack").apply { mkdirs() }
+        val trashDir = File(root, ".trash-storage").apply { mkdirs() }
+        val safePdf = File(docsDir, "DocBridgeSafe.pdf").apply { writeText("safe-pdf") }
+        val noMediaMarker = File(noMediaDir, ".nomedia").apply { writeText("") }
+        val hiddenPdf = File(noMediaDir, "sticker.pdf").apply { writeText("hidden-pdf") }
+        val trashedPdf = File(trashDir, "deleted.pdf").apply { writeText("trashed-pdf") }
+
+        try {
+            Settings(app).booklightSearchEnabled = true
+            val secretKey = BooklightAppSearchSync.getOrCreateLaunchSecret(app)
+            val hiddenDocPath = "doc://com.example.docs/Pictures/HiddenPack/sticker.pdf"
+            val trashedDocPath = "doc://com.example.docs/.trash-storage/deleted.pdf"
+            val safeDocPath = "doc://com.example.docs/Documents/DocBridgeSafe.pdf"
+
+            val hiddenId = BooklightAppSearch.documentId(hiddenDocPath, secretKey)
+            val hiddenToken = BooklightAppSearch.computeLaunchToken(secretKey, hiddenId, hiddenDocPath)
+            val trashedId = BooklightAppSearch.documentId(trashedDocPath, secretKey)
+            val trashedToken = BooklightAppSearch.computeLaunchToken(secretKey, trashedId, trashedDocPath)
+            val safeId = BooklightAppSearch.documentId(safeDocPath, secretKey)
+            val safeToken = BooklightAppSearch.computeLaunchToken(secretKey, safeId, safeDocPath)
+
+            app.getSharedPreferences(BooklightAppSearchSync.LEDGER_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(hiddenId, hiddenDocPath)
+                .putString(trashedId, trashedDocPath)
+                .putString(safeId, safeDocPath)
+                .commit()
+
+            fun launchAndAwait(id: String, token: String): Intent? {
+                val intent = Intent(BooklightAppSearch.ACTION_OPEN_APPSEARCH_ITEM)
+                    .setClass(app, BooklightOpenActivity::class.java)
+                    .putExtra(BooklightAppSearch.EXTRA_APPSEARCH_ID, id)
+                    .putExtra(BooklightAppSearch.EXTRA_APPSEARCH_TOKEN, token)
+                    .putExtra(BooklightAppSearch.EXTRA_APPSEARCH_REVEAL, false)
+                return Robolectric.buildActivity(BooklightOpenActivity::class.java, intent).create().use { ctrl ->
+                    val act = ctrl.get()
+                    val deadline = System.currentTimeMillis() + 5_000L
+                    while (!act.isFinishing && System.currentTimeMillis() < deadline) {
+                        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                        if (!act.isFinishing) Thread.sleep(10)
+                    }
+                    assertTrue("BooklightOpenActivity must finish cleanly", act.isFinishing)
+                    Shadows.shadowOf(act).nextStartedActivity
+                }
+            }
+
+            assertNull(
+                "Localized doc:// inside .nomedia must neither open a viewer nor forward to MainActivity",
+                launchAndAwait(hiddenId, hiddenToken),
+            )
+            assertNull(
+                "Localized doc:// inside .trash-storage must neither open a viewer nor forward to MainActivity",
+                launchAndAwait(trashedId, trashedToken),
+            )
+            val startedSafe = launchAndAwait(safeId, safeToken)
+            assertNotNull("Safe localized doc:// regular file must launch directly", startedSafe)
+            assertEquals(Intent.ACTION_VIEW, startedSafe!!.action)
+            assertEquals("application/pdf", startedSafe.type)
+        } finally {
+            noMediaMarker.delete()
+            hiddenPdf.delete()
+            trashedPdf.delete()
+            safePdf.delete()
+        }
+    }
+
+    @Test
+    fun multiWindowDebouncedPassiveLoadDoesNotClearActiveSyncIndicatorOfAnotherWindow() {
+        val playCertBytes = BooklightAppSearch.hexToSha256Bytes(BooklightAppSearch.BOOKLIGHT_PLAY_RELEASE_CERT_SHA256)!!
+        BooklightAppSearchSync.debugBuildOverride = false
+        BooklightAppSearchSync.packageCertDigestsOverride = { _, pkg ->
+            if (pkg == BooklightAppSearch.BOOKLIGHT_PACKAGE) listOf(playCertBytes) else emptyList()
+        }
+
+        val syncEntered = CompletableDeferred<Unit>()
+        val allowSyncFinish = CompletableDeferred<Unit>()
+        var blockNextSync = false
+        BooklightAppSearchSync.storeFactoryOverride = {
+            object : BooklightSearchStore {
+                override suspend fun sync(
+                    documents: List<BooklightIndexedDocument>,
+                    allowedBooklightCerts: List<ByteArray>,
+                ): Boolean {
+                    if (blockNextSync) {
+                        blockNextSync = false
+                        syncEntered.complete(Unit)
+                        allowSyncFinish.await()
+                    }
+                    return fakeStore.sync(documents, allowedBooklightCerts)
+                }
+
+                override suspend fun removeByIds(ids: Collection<String>): Boolean = fakeStore.removeByIds(ids)
+                override suspend fun clear(): Boolean = fakeStore.clear()
+            }
+        }
+
+        val winA = VmHarness().also { h = it }
+        val winB = VmHarness()
+        try {
+            winA.dir("Documents")
+            winA.dir("Pictures")
+            winA.file("Documents/WindowSyncCheck.pdf", "pdf-bytes")
+            winA.settle()
+            winB.settle()
+
+            winA.vm.setBooklightSearchEnabled(true)
+            winA.settle()
+            winB.settle()
+
+            // Start an active sync in Window A and hold it open inside store.sync()
+            blockNextSync = true
+            winA.vm.rebuildBooklightIndex()
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (!syncEntered.isCompleted && System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (!syncEntered.isCompleted) Thread.sleep(10)
+            }
+            assertTrue("Window A sync must be actively running", syncEntered.isCompleted)
+            assertTrue(SharedUi.booklightStatus.value.syncing)
+            assertTrue(winA.s.booklightSyncing)
+            assertTrue(winB.s.booklightSyncing)
+
+            // Trigger a debounced passive load in Window B (navigating to Pictures)
+            winB.vm.navigate(winB.pathOf("Pictures"))
+            val navDeadline = System.currentTimeMillis() + 3_000L
+            while (winB.s.active.path != winB.pathOf("Pictures") && System.currentTimeMillis() < navDeadline) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                if (winB.s.active.path != winB.pathOf("Pictures")) Thread.sleep(10)
+            }
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            assertTrue(
+                "Window B debounced passive load must not clear Window A's active syncing flag",
+                SharedUi.booklightStatus.value.syncing,
+            )
+            assertTrue(
+                "Window A must still report booklightSyncing=true while its sync is active",
+                winA.s.booklightSyncing,
+            )
+
+            allowSyncFinish.complete(Unit)
+            winA.settle()
+            winB.settle()
+            assertFalse(SharedUi.booklightStatus.value.syncing)
+            assertFalse(winA.s.booklightSyncing)
+            assertFalse(winB.s.booklightSyncing)
+        } finally {
+            allowSyncFinish.complete(Unit)
             winB.close()
         }
     }

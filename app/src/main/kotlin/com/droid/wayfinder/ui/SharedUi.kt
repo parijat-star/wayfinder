@@ -37,6 +37,7 @@ object SharedUi {
     private val _rootAccess = MutableStateFlow(false)
     private val _booklightSearchEnabled = MutableStateFlow(false)
     private val _booklightStatus = MutableStateFlow(BooklightStatusSnapshot())
+    private val booklightSyncOwners = LinkedHashSet<String>()
     val marks: StateFlow<Marks> = _marks.asStateFlow()
     val theme: StateFlow<ThemeMode> = _theme.asStateFlow()
     val hideStatusBar: StateFlow<Boolean> = _hideStatusBar.asStateFlow()
@@ -65,6 +66,7 @@ object SharedUi {
         _sidebarVisibility.value = s.sidebarVisibility
         _rootAccess.value = s.rootAccess
         _booklightSearchEnabled.value = s.booklightSearchEnabled
+        booklightSyncOwners.clear()
         _booklightStatus.value = BooklightStatusSnapshot()
     }
 
@@ -104,16 +106,33 @@ object SharedUi {
         return next
     }
 
+    @Synchronized
     fun setBooklightSearchEnabled(enabled: Boolean) {
-        _booklightSearchEnabled.value = enabled
         settings?.booklightSearchEnabled = enabled
         if (!enabled) {
-            _booklightStatus.value = BooklightStatusSnapshot()
+            _booklightStatus.value = BooklightStatusSnapshot(syncing = booklightSyncOwners.isNotEmpty())
         }
+        _booklightSearchEnabled.value = enabled
     }
 
+    @Synchronized
+    fun setBooklightSyncActive(ownerKey: String, active: Boolean): Boolean {
+        val changed = if (active) {
+            booklightSyncOwners.add(ownerKey)
+        } else {
+            booklightSyncOwners.remove(ownerKey)
+        }
+        val syncing = booklightSyncOwners.isNotEmpty()
+        if (changed || _booklightStatus.value.syncing != syncing) {
+            _booklightStatus.value = _booklightStatus.value.copy(syncing = syncing)
+        }
+        return syncing
+    }
+
+    @Synchronized
     fun updateBooklightStatus(f: (BooklightStatusSnapshot) -> BooklightStatusSnapshot) {
-        _booklightStatus.updateAndGet(f)
+        val next = f(_booklightStatus.value)
+        _booklightStatus.value = next.copy(syncing = booklightSyncOwners.isNotEmpty())
     }
 
     @Synchronized

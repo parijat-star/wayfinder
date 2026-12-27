@@ -35,8 +35,13 @@ import com.droid.wayfinder.data.RemoteUri
 import com.droid.wayfinder.data.ServerStore
 import com.droid.wayfinder.data.Settings
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -48,8 +53,10 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Collections
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 /** Abstraction over Android's `AppSearchManager` so indexing can be verified headlessly on the JVM. */
@@ -327,7 +334,8 @@ class PlatformAppSearchStore(context: Context) : BooklightSearchStore {
         internal fun isBenignRemoveBatchResult(
             isSuccess: Boolean,
             failureResultCodes: Collection<Int>,
-        ): Boolean = isSuccess || failureResultCodes.all { it == AppSearchResult.RESULT_NOT_FOUND }
+        ): Boolean = isSuccess ||
+            (failureResultCodes.isNotEmpty() && failureResultCodes.all { it == AppSearchResult.RESULT_NOT_FOUND })
 
         fun buildSchema(): AppSearchSchema {
             val exactTokenizer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -482,6 +490,7 @@ object BooklightAppSearchSync {
     private val secretLock = Any()
     private val secureRandom = SecureRandom()
     internal val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val pendingDisableJob = AtomicReference<Job?>(null)
 
     @Volatile internal var storeFactoryOverride: ((Context) -> BooklightSearchStore)? = null
     @Volatile internal var debugBuildOverride: Boolean? = null
@@ -516,11 +525,11 @@ object BooklightAppSearchSync {
      * Returns the current per-enablement launch secret from [LEDGER_PREFS], or `null` when
      * Booklight search has been disabled / cleared (revoking all previously issued launch tokens).
      */
-    internal fun currentLaunchSecret(context: Context): String? {
+    internal fun currentLaunchSecret(context: Context): String? = synchronized(secretLock) {
         val appCtx = context.applicationContext ?: context
         val prefs = appCtx.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE)
         val existing = prefs.getString(KEY_LAUNCH_SECRET, null)
-        return existing?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+        existing?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
     }
 
     /** Returns the active per-enablement launch secret, generating and persisting a fresh one if absent. */
@@ -534,6 +543,19 @@ object BooklightAppSearchSync {
             .putString(KEY_LAUNCH_SECRET, generated)
             .commit()
         generated
+    }
+
+    /**
+     * Acquires (or creates) the active launch secret under [publishMutex] strictly while Booklight
+     * search is enabled and the calling coroutine is active, waiting for any in-flight disable wipe first.
+     */
+    internal suspend fun getOrCreateLaunchSecretIfEnabled(context: Context): String? {
+        pendingDisableJob.get()?.join()
+        return publishMutex.withLock {
+            currentCoroutineContext().ensureActive()
+            if (!isSupported() || !Settings(context).booklightSearchEnabled) return@withLock null
+            getOrCreateLaunchSecret(context)
+        }
     }
 
     /** Extracts `(hasMultipleSigners, sha256Digests)` of the current APK signer(s) for [packageName]. */
@@ -615,24 +637,59 @@ object BooklightAppSearchSync {
 
     /**
      * Persists the private `docId -> targetPath` ledger synchronously (`commit()`) and synchronizes
-     * [documents] into [store]. When [BooklightCertStatus.UntrustedSigner] is detected, clears the
-     * ledger and AppSearch namespace instead of publishing documents.
+     * [documents] into [store]. When Booklight search is disabled, the coroutine is cancelled, or
+     * [launchSecret] has been cleared/rotated by [disableAndClear], aborts without touching disk.
+     * When [BooklightCertStatus.UntrustedSigner] is detected, clears the ledger and AppSearch namespace.
      */
     suspend fun publishDocuments(
         context: Context,
         documents: List<BooklightIndexedDocument>,
-        launchSecret: String = getOrCreateLaunchSecret(context),
+        launchSecret: String? = null,
     ): Pair<Boolean, BooklightCertStatus> = publishMutex.withLock {
-        if (!isSupported()) return@withLock false to BooklightCertStatus.NotInstalled
+        currentCoroutineContext().ensureActive()
+        if (!isSupported() || !Settings(context).booklightSearchEnabled) {
+            return@withLock false to BooklightCertStatus.NotInstalled
+        }
         val (certStatus, certs) = resolveAuthorizedBooklightCerts(context)
         if (certStatus == BooklightCertStatus.UntrustedSigner) {
             clearLedger(context)
             store(context).clear()
             return@withLock false to BooklightCertStatus.UntrustedSigner
         }
-        writeLedger(context, documents, launchSecret)
+        currentCoroutineContext().ensureActive()
+        val wroteLedger = synchronized(secretLock) {
+            if (!Settings(context).booklightSearchEnabled) return@synchronized false
+            val effectiveSecret = if (launchSecret != null) {
+                if (currentLaunchSecret(context) != launchSecret) return@synchronized false
+                launchSecret
+            } else {
+                getOrCreateLaunchSecret(context)
+            }
+            writeLedger(context, documents, effectiveSecret)
+            true
+        }
+        if (!wroteLedger) {
+            return@withLock false to BooklightCertStatus.NotInstalled
+        }
         val ok = store(context).sync(documents, certs)
         ok to certStatus
+    }
+
+    /** Schedules [disableAndClear] on process-scoped [cleanupScope] and tracks it for rapid off/on ordering. */
+    internal fun enqueueDisableAndClear(context: Context, onFinally: () -> Unit = {}): Job {
+        val appCtx = context.applicationContext ?: context
+        lateinit var job: Job
+        job = cleanupScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                disableAndClear(appCtx)
+            } finally {
+                pendingDisableJob.compareAndSet(job, null)
+                onFinally()
+            }
+        }
+        pendingDisableJob.set(job)
+        job.start()
+        return job
     }
 
     /** Wipes both the AppSearch `PlatformStorage` namespace and Wayfinder's private target ledger / launch secret. */
@@ -727,17 +784,19 @@ object BooklightAppSearchSync {
         documents: List<BooklightIndexedDocument>,
         launchSecret: String = getOrCreateLaunchSecret(context),
     ) {
-        val appCtx = context.applicationContext ?: context
-        val prefs = appCtx.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE)
-        val editor = prefs.edit().clear()
-        editor.putString(KEY_LAUNCH_SECRET, launchSecret)
-        for (doc in documents) {
-            editor.putString(doc.id, doc.targetPath)
+        synchronized(secretLock) {
+            val appCtx = context.applicationContext ?: context
+            val prefs = appCtx.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE)
+            val editor = prefs.edit().clear()
+            editor.putString(KEY_LAUNCH_SECRET, launchSecret)
+            for (doc in documents) {
+                editor.putString(doc.id, doc.targetPath)
+            }
+            editor.commit()
         }
-        editor.commit()
     }
 
-    internal fun readLedger(context: Context): Map<String, String> {
+    internal fun readLedger(context: Context): Map<String, String> = synchronized(secretLock) {
         val appCtx = context.applicationContext ?: context
         val prefs = appCtx.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE)
         val out = HashMap<String, String>()
@@ -746,12 +805,14 @@ object BooklightAppSearchSync {
                 out[k] = v
             }
         }
-        return out
+        out
     }
 
     internal fun clearLedger(context: Context) {
-        val appCtx = context.applicationContext ?: context
-        appCtx.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        synchronized(secretLock) {
+            val appCtx = context.applicationContext ?: context
+            appCtx.getSharedPreferences(LEDGER_PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        }
     }
 
     /** Builds the explicit launch [Intent] targeting [BooklightOpenActivity] when the user selects a Wayfinder item. */
@@ -814,7 +875,7 @@ object BooklightAppSearchSync {
     fun resolveBooklightCommandPath(
         target: String?,
         primaryStorageRoot: String = runCatching { Environment.getExternalStorageDirectory().path }.getOrDefault("/storage/emulated/0"),
-    ): String? = when (target?.trim()?.lowercase()) {
+    ): String? = when (target?.trim()?.lowercase(Locale.ROOT)) {
         BooklightAppSearch.CMD_RECENTS -> FsPath.RECENTS_ROOT
         BooklightAppSearch.CMD_STARRED -> FsPath.STARRED_ROOT
         BooklightAppSearch.CMD_DOWNLOADS ->
