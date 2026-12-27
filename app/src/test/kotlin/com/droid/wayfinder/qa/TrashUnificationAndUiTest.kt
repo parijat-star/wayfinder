@@ -1076,4 +1076,323 @@ class TrashUnificationAndUiTest {
       sandbox.deleteRecursively()
     }
   }
+
+  @Test
+  fun persistedClockSkewAnchorProtectsAcrossProcessRestartsAndRebootsAndSettingsRoundTrips() {
+    val sandbox = Files.createTempDirectory("wf-persisted-skew-").toFile()
+    try {
+      val ctx = ApplicationProvider.getApplicationContext<Context>()
+      val settings = Settings(ctx)
+      settings.trashClockAnchor = null
+
+      var wallMs = 1_750_000_000_000L
+      var elapsedMs = 20_000L
+      var bootToken = "10"
+      val trashRoot = File(sandbox, TrashManager.TRASH_DIR_NAME)
+
+      val store =
+        object : com.droid.wayfinder.data.TrashClockAnchorStore {
+          override fun read() = settings.trashClockAnchor
+
+          override fun write(anchor: com.droid.wayfinder.data.TrashClockAnchor) {
+            settings.trashClockAnchor = anchor
+          }
+        }
+
+      fun newProcessTrashManager() =
+        TrashManager(
+          root = trashRoot,
+          clockMillis = { wallMs },
+          elapsedRealtimeMillis = { elapsedMs },
+          sdkIntProvider = { 35 },
+          bootTokenProvider = { bootToken },
+          clockAnchorStore = store,
+        )
+
+      // 1. Cold start with NO prior persisted anchor skips .trash-storage pruning even if an
+      // externally trashed item looks expired
+      val externalPreExisting =
+        File(trashRoot, "Documents/.trashed-${(wallMs / 1000L) - 60}-external.txt").apply {
+          parentFile!!.mkdirs()
+          writeText("other-app-trashed")
+        }
+      val coldProcess = newProcessTrashManager()
+      assertEquals(
+        "First unanchored startup must skip .trash-storage pruning and seed anchor",
+        0,
+        coldProcess.pruneExpired(wallMs),
+      )
+      assertTrue(externalPreExisting.isFile)
+      assertNotNull(settings.trashClockAnchor)
+      externalPreExisting.delete()
+
+      // Trash a Wayfinder item at t0 (expires at t0 + 30d)
+      val doc =
+        File(sandbox, "Documents/keep_safe.txt").apply {
+          parentFile!!.mkdirs()
+          writeText("important")
+        }
+      coldProcess.moveToTrash(listOf(doc.path))
+      assertEquals(listOf("keep_safe.txt"), coldProcess.list().map { it.name })
+
+      // 2. App process closes; clock jumps forward +45 days on the SAME boot; new process starts up
+      wallMs += 45L * 24L * 3600_000L
+      elapsedMs += 15_000L
+      val restartedSameBoot = newProcessTrashManager()
+      assertEquals(
+        "Persisted boot-wall anchor must block pruning after closed-app clock jump",
+        0,
+        restartedSameBoot.pruneExpired(wallMs),
+      )
+      // Even a second restart on the same skewed boot must stay suppressed
+      elapsedMs += 10_000L
+      wallMs += 10_000L
+      assertEquals(0, newProcessTrashManager().pruneExpired(wallMs))
+      assertEquals(listOf("keep_safe.txt"), restartedSameBoot.list().map { it.name })
+
+      // User fixes system clock back to normal on the same boot
+      wallMs = 1_750_000_000_000L + 30_000L
+      elapsedMs = 50_000L
+      assertEquals(0, newProcessTrashManager().pruneExpired(wallMs))
+
+      // 3. Device REBOOTS (bootToken increments, elapsedRealtime resets) AND clock jumps +45 days
+      // across the reboot
+      bootToken = "11"
+      elapsedMs = 12_000L
+      wallMs = 1_750_000_000_000L + 45L * 24L * 3600_000L
+      val afterSkewedReboot = newProcessTrashManager()
+      assertEquals(
+        "Cross-reboot forward clock jump must suppress .trash-storage pruning",
+        0,
+        afterSkewedReboot.pruneExpired(wallMs),
+      )
+      // Subsequent process restart 5 minutes later on the skewed reboot still suppresses pruning
+      elapsedMs += 5 * 60_000L
+      wallMs += 5 * 60_000L
+      assertEquals(0, newProcessTrashManager().pruneExpired(wallMs))
+      assertEquals(listOf("keep_safe.txt"), afterSkewedReboot.list().map { it.name })
+
+      // 4. User corrects clock back to real time on boot 11, then 31 real days pass across a normal
+      // reboot (boot 12)
+      wallMs = 1_750_000_000_000L + 10 * 60_000L
+      elapsedMs += 60_000L
+      assertEquals(0, newProcessTrashManager().pruneExpired(wallMs))
+      assertFalse(settings.trashClockAnchor!!.suspectBoot)
+
+      bootToken = "12"
+      val thirtyOneDaysMs = 31L * 24L * 3600_000L
+      elapsedMs = thirtyOneDaysMs
+      wallMs += 2 * 60_000L + thirtyOneDaysMs // 2-minute reboot gap + 31 days of real uptime
+      val afterReal31Days = newProcessTrashManager()
+      assertEquals(
+        "Legitimate 31-day expiry after normal reboot must prune item",
+        1,
+        afterReal31Days.pruneExpired(wallMs),
+      )
+      assertTrue(afterReal31Days.list().isEmpty())
+    } finally {
+      Settings(ApplicationProvider.getApplicationContext()).trashClockAnchor = null
+      sandbox.deleteRecursively()
+    }
+  }
+
+  @Test
+  fun soundReleaseConcurrencyNestedLinuxFilesRootDotSegmentsAndUnreadableEmptyAreHandledSafely() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val prevRinger = audioManager.ringerMode
+    val prevExec = TrashSoundEffects.executorOverride
+    val sandbox = Files.createTempDirectory("wf-round2-fixes-").toFile()
+    try {
+      audioManager.ringerMode = AudioManager.RINGER_MODE_NORMAL
+
+      // 1. TrashSoundEffects: OnCompletionListener/OnErrorListener run release() strictly on the
+      // background
+      // executor (never on the listener caller thread) and at most once even if playNow() already
+      // replaced activePlayer.
+      val queuedTasks = ArrayDeque<Runnable>()
+      TrashSoundEffects.executorOverride =
+        java.util.concurrent.Executor { r -> queuedTasks.addLast(r) }
+
+      val releaseCounts = java.util.IdentityHashMap<MediaPlayer, Int>()
+      val completionListeners =
+        java.util.IdentityHashMap<MediaPlayer, MediaPlayer.OnCompletionListener>()
+      val created = mutableListOf<MediaPlayer>()
+      var failOnStart = false
+
+      val factory: (Context, android.media.AudioAttributes) -> MediaPlayer = { _, _ ->
+        object : MediaPlayer() {
+            override fun setOnCompletionListener(listener: OnCompletionListener?) {
+              if (listener != null) completionListeners[this] = listener
+            }
+
+            override fun setOnErrorListener(listener: OnErrorListener?) {}
+
+            override fun start() {
+              if (failOnStart) throw IllegalStateException("AudioTrack init failed")
+            }
+
+            override fun stop() {}
+
+            override fun release() {
+              releaseCounts[this] = (releaseCounts[this] ?: 0) + 1
+              super.release()
+            }
+          }
+          .also { created += it }
+      }
+
+      assertTrue(TrashSoundEffects.playNow(ctx, factory))
+      val p1 = created[0]
+      assertEquals(0, releaseCounts[p1] ?: 0)
+
+      // Replace p1 via rapid second playNow(), THEN fire p1's late main-Looper OnCompletionListener
+      assertTrue(TrashSoundEffects.playNow(ctx, factory))
+      val p2 = created[1]
+      assertEquals("playNow replacement must release p1 once", 1, releaseCounts[p1])
+      completionListeners[p1]!!.onCompletion(p1)
+      while (queuedTasks.isNotEmpty()) queuedTasks.removeFirst().run()
+      assertEquals(
+        "Late OnCompletionListener for replaced player must NOT double-release p1",
+        1,
+        releaseCounts[p1],
+      )
+
+      // Firing OnCompletionListener for current player p2 clears activePlayer immediately and
+      // defers mp.release() to executor
+      completionListeners[p2]!!.onCompletion(p2)
+      assertFalse(TrashSoundEffects.hasActivePlayerForTest())
+      assertEquals(
+        "mp.release() must not run synchronously on the main-Looper listener callback",
+        0,
+        releaseCounts[p2] ?: 0,
+      )
+      assertEquals(1, queuedTasks.size)
+      queuedTasks.removeFirst().run()
+      assertEquals("mp.release() must run once on background executor", 1, releaseCounts[p2])
+
+      // start() throwing must immediately clear activePlayer and release the failed MediaPlayer
+      failOnStart = true
+      assertFalse(TrashSoundEffects.playNow(ctx, factory))
+      val p3 = created[2]
+      assertFalse(
+        "Failed start() must not leave activePlayer retained",
+        TrashSoundEffects.hasActivePlayerForTest(),
+      )
+      assertEquals("Failed start() must immediately release player once", 1, releaseCounts[p3])
+
+      // 2. Nested `<primary>/LinuxFiles` root must use `<primary>/.trash-storage/LinuxFiles/...`
+      // rather than a split nested bin
+      val primaryDir = File(sandbox, "primary").apply { mkdirs() }
+      val nestedLinuxFiles = File(primaryDir, "LinuxFiles").apply { mkdirs() }
+      val linuxScript =
+        File(nestedLinuxFiles, "project/build.sh").apply {
+          parentFile!!.mkdirs()
+          writeText("#!/bin/sh")
+        }
+      val sdDir = File(sandbox, "sdcard").apply { mkdirs() }
+      val sdFile =
+        File(sdDir, "Music/song.ogg").apply {
+          parentFile!!.mkdirs()
+          writeText("ogg")
+        }
+      val nestedTrash =
+        TrashManager(
+          root = File(primaryDir, TrashManager.TRASH_DIR_NAME),
+          volumeRootsProvider = { listOf(nestedLinuxFiles.path, primaryDir.path, sdDir.path) },
+        )
+      val trashedLinux = nestedTrash.moveToTrash(listOf(linuxScript.path)).single()
+      assertTrue(
+        "File under <primary>/LinuxFiles must go to <primary>/.trash-storage/LinuxFiles, got ${trashedLinux.trashed}",
+        trashedLinux.trashed.startsWith(
+          File(primaryDir, "${TrashManager.TRASH_DIR_NAME}/LinuxFiles/project/").path,
+        ),
+      )
+      assertFalse(
+        "Must never create split <primary>/LinuxFiles/.trash-storage bin",
+        File(nestedLinuxFiles, TrashManager.TRASH_DIR_NAME).exists(),
+      )
+
+      // Even if primary root is a symlink, trashing strictly on a secondary volume checks targetBin
+      // rather than failing unconditionally on primary root
+      File(primaryDir, TrashManager.TRASH_DIR_NAME).deleteRecursively()
+      val dummyTarget = File(sandbox, "dummy_link_target").apply { mkdirs() }
+      Files.createSymbolicLink(
+        File(primaryDir, TrashManager.TRASH_DIR_NAME).toPath(),
+        dummyTarget.toPath(),
+      )
+      val movedSd = nestedTrash.moveToTrash(listOf(sdFile.path)).single()
+      assertTrue(movedSd.trashed.startsWith(File(sdDir, TrashManager.TRASH_DIR_NAME).path))
+      File(primaryDir, TrashManager.TRASH_DIR_NAME).delete()
+
+      // 3. Android 17+ moveToTrash rejects `.` and `..` path segments before invoking
+      // systemBridge.trashFile
+      var bridgeCalled = false
+      val strictBridge =
+        object : SystemTrashBridge {
+          override fun trashFile(path: String): String {
+            bridgeCalled = true
+            return path
+          }
+        }
+      val api37Trash =
+        TrashManager(
+          root = File(primaryDir, TrashManager.TRASH_DIR_NAME),
+          systemBridge = strictBridge,
+          sdkIntProvider = { 37 },
+        )
+      val realDoc =
+        File(primaryDir, "Docs/a.txt").apply {
+          parentFile!!.mkdirs()
+          writeText("a")
+        }
+      assertTrue(
+        runCatching { api37Trash.moveToTrash(listOf("${primaryDir.path}/Docs/../Docs/a.txt")) }
+          .isFailure,
+      )
+      assertTrue(
+        runCatching { api37Trash.moveToTrash(listOf("${primaryDir.path}/Docs/./a.txt")) }.isFailure,
+      )
+      assertFalse(
+        "systemBridge.trashFile must never be called with uncollapsed '.' or '..' segments",
+        bridgeCalled,
+      )
+      assertTrue(realDoc.isFile)
+
+      // 4. empty() treats a null post-delete bin.list() (transient I/O or unmount error) as an
+      // unverified failure and skips onEmptyTrash
+      var onEmptyCalled = false
+      val emptyBridge =
+        object : SystemTrashBridge {
+          override fun onEmptyTrash(trashRootPath: String) {
+            onEmptyCalled = true
+          }
+        }
+      val flakyDir = File(sandbox, "flaky_bin").apply { mkdirs() }
+      val flakyItem = File(flakyDir, ".trashed-1900000000-temp.txt").apply { writeText("x") }
+      assertTrue(flakyItem.isFile)
+      val flakyBinFile =
+        object : File(flakyDir.path) {
+          override fun list(): Array<String>? = null
+        }
+      val flakyTrash = TrashManager(root = flakyBinFile, systemBridge = emptyBridge)
+      val emptyErr = runCatching { flakyTrash.empty() }.exceptionOrNull()
+      assertFalse(
+        "First listFiles() pass should have deleted flakyItem before post-check failed",
+        flakyItem.exists(),
+      )
+      assertTrue(
+        "empty() must throw IOException when post-delete bin.list() returns null, got $emptyErr",
+        emptyErr is java.io.IOException,
+      )
+      assertFalse(
+        "onEmptyTrash must not wipe MediaStore rows when post-delete bin.list() returns null",
+        onEmptyCalled,
+      )
+    } finally {
+      TrashSoundEffects.executorOverride = prevExec
+      audioManager.ringerMode = prevRinger
+      sandbox.deleteRecursively()
+    }
+  }
 }

@@ -29,6 +29,58 @@ interface SystemTrashBridge {
 }
 
 /**
+ * Persisted monotonic/wall-clock anchor used on Android 11–16 to detect forward clock jumps that
+ * happen while Wayfinder is closed or across device reboots before destructively auto-pruning
+ * `.trash-storage`.
+ */
+data class TrashClockAnchor(
+  val bootToken: String?,
+  val minBootWallMs: Long,
+  val verifiedWallMs: Long,
+  val lastElapsedMs: Long,
+  val suspectBoot: Boolean = false,
+) {
+  fun serialize(): String = buildString {
+    append(bootToken?.replace("|", "_")?.replace("\n", "")?.replace("\r", "").orEmpty())
+    append('|').append(minBootWallMs)
+    append('|').append(verifiedWallMs)
+    append('|').append(lastElapsedMs)
+    append('|').append(if (suspectBoot) '1' else '0')
+  }
+
+  companion object {
+    fun parse(raw: String?): TrashClockAnchor? {
+      val clean = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+      val parts = clean.split('|')
+      if (parts.size != 5) return null
+      val bootToken = parts[0].takeIf { it.isNotEmpty() }
+      val minBootWall = parts[1].toLongOrNull() ?: return null
+      val verifiedWall = parts[2].toLongOrNull() ?: return null
+      val lastElapsed = parts[3].toLongOrNull() ?: return null
+      val suspect =
+        when (parts[4]) {
+          "1" -> true
+          "0" -> false
+          else -> return null
+        }
+      return TrashClockAnchor(
+        bootToken = bootToken,
+        minBootWallMs = minBootWall,
+        verifiedWallMs = verifiedWall,
+        lastElapsedMs = lastElapsed,
+        suspectBoot = suspect,
+      )
+    }
+  }
+}
+
+interface TrashClockAnchorStore {
+  fun read(): TrashClockAnchor?
+
+  fun write(anchor: TrashClockAnchor)
+}
+
+/**
  * Recycle bin unified with Android's `.trash-storage` directory layout
  * (`<volumeRoot>/.trash-storage/<relParent>/.trashed-<expiresSec>-<name>`), supporting per-volume
  * `.trash-storage` across all mounted local storage volumes as well as read/restore/delete/prune
@@ -53,6 +105,8 @@ constructor(
   private val elapsedRealtimeMillis: (() -> Long)? = null,
   private val volumeRootsProvider: (() -> List<String>)? = null,
   private val sdkIntProvider: () -> Int = { Build.VERSION.SDK_INT },
+  private val bootTokenProvider: (() -> String?)? = null,
+  private val clockAnchorStore: TrashClockAnchorStore? = null,
 ) {
 
   data class ParsedTrashName(val expiresEpochSec: Long, val originalName: String)
@@ -81,11 +135,17 @@ constructor(
     ) : TrashItemLocation
   }
 
+  private enum class ClockPruneCheck {
+    Allow,
+    UnanchoredStartup,
+    ForwardSkew,
+  }
+
   private val primaryVolumeRoot: String = FsPath.normalize(root.parentFile?.path ?: "/")
 
   @Volatile private var minObservedBootWallMs: Long = Long.MIN_VALUE
 
-  private fun observeAndCheckForwardClockSkew(nowMillis: Long): Boolean {
+  private fun observeInMemoryForwardClockSkew(nowMillis: Long): Boolean {
     val elapsed = elapsedRealtimeMillis?.invoke() ?: return false
     if (elapsed < 0L) return false
     val currentBootWallEstimate = nowMillis - elapsed
@@ -103,6 +163,161 @@ constructor(
     }
   }
 
+  private fun observeClock(nowMillis: Long): ClockPruneCheck {
+    val store =
+      clockAnchorStore
+        ?: return if (observeInMemoryForwardClockSkew(nowMillis)) ClockPruneCheck.ForwardSkew
+        else ClockPruneCheck.Allow
+    if (nowMillis < MIN_PLAUSIBLE_WALL_CLOCK_MS) return ClockPruneCheck.ForwardSkew
+    val rawElapsed = elapsedRealtimeMillis?.invoke()
+    val hasElapsed = rawElapsed != null && rawElapsed >= 0L
+    val elapsed = rawElapsed?.coerceAtLeast(0L) ?: 0L
+    val bootToken = bootTokenProvider?.invoke()?.trim()?.takeIf { it.isNotEmpty() }
+    val bootWall = if (hasElapsed) nowMillis - elapsed else nowMillis
+
+    synchronized(this) {
+      val persisted = store.read()
+      if (persisted == null) {
+        store.write(
+          TrashClockAnchor(
+            bootToken = bootToken,
+            minBootWallMs = bootWall,
+            verifiedWallMs = nowMillis,
+            lastElapsedMs = if (hasElapsed) elapsed else -1L,
+            suspectBoot = false,
+          ),
+        )
+        return ClockPruneCheck.UnanchoredStartup
+      }
+
+      val sameBoot =
+        when {
+          bootToken != null && persisted.bootToken != null -> bootToken == persisted.bootToken
+          hasElapsed && persisted.lastElapsedMs >= 0L -> elapsed >= persisted.lastElapsedMs
+          else -> false
+        }
+
+      if (sameBoot) {
+        val deltaElapsed =
+          if (hasElapsed && persisted.lastElapsedMs >= 0L) {
+            (elapsed - persisted.lastElapsedMs).coerceAtLeast(0L)
+          } else {
+            0L
+          }
+        if (persisted.suspectBoot) {
+          val nextVerified = persisted.verifiedWallMs + deltaElapsed
+          return if (nowMillis <= nextVerified + MAX_ALLOWED_FORWARD_CLOCK_SKEW_MS) {
+            store.write(
+              TrashClockAnchor(
+                bootToken = bootToken ?: persisted.bootToken,
+                minBootWallMs = bootWall,
+                verifiedWallMs = nowMillis,
+                lastElapsedMs = if (hasElapsed) elapsed else -1L,
+                suspectBoot = false,
+              ),
+            )
+            ClockPruneCheck.Allow
+          } else {
+            store.write(
+              persisted.copy(
+                bootToken = bootToken ?: persisted.bootToken,
+                verifiedWallMs = nextVerified,
+                lastElapsedMs = if (hasElapsed) elapsed else persisted.lastElapsedMs,
+                suspectBoot = true,
+              ),
+            )
+            ClockPruneCheck.ForwardSkew
+          }
+        }
+
+        if (hasElapsed) {
+          if (bootWall < persisted.minBootWallMs) {
+            store.write(
+              TrashClockAnchor(
+                bootToken = bootToken ?: persisted.bootToken,
+                minBootWallMs = bootWall,
+                verifiedWallMs = nowMillis,
+                lastElapsedMs = elapsed,
+                suspectBoot = false,
+              ),
+            )
+            return ClockPruneCheck.Allow
+          }
+          if (bootWall - persisted.minBootWallMs > MAX_ALLOWED_FORWARD_CLOCK_SKEW_MS) {
+            store.write(
+              persisted.copy(
+                bootToken = bootToken ?: persisted.bootToken,
+                lastElapsedMs = maxOf(persisted.lastElapsedMs, elapsed),
+              ),
+            )
+            return ClockPruneCheck.ForwardSkew
+          }
+          store.write(
+            persisted.copy(
+              bootToken = bootToken ?: persisted.bootToken,
+              verifiedWallMs = maxOf(persisted.verifiedWallMs, nowMillis),
+              lastElapsedMs = elapsed,
+            ),
+          )
+          return ClockPruneCheck.Allow
+        }
+
+        if (nowMillis - persisted.verifiedWallMs > MAX_ALLOWED_FORWARD_CLOCK_SKEW_MS) {
+          return ClockPruneCheck.ForwardSkew
+        }
+        store.write(
+          persisted.copy(
+            bootToken = bootToken ?: persisted.bootToken,
+            minBootWallMs = nowMillis,
+            verifiedWallMs = maxOf(persisted.verifiedWallMs, nowMillis),
+          ),
+        )
+        return ClockPruneCheck.Allow
+      }
+
+      // Device rebooted since last persisted anchor: check boot wall-clock timestamp against last
+      // verified wall clock.
+      val rebootGapMs = bootWall - persisted.verifiedWallMs
+      if (rebootGapMs <= MAX_ALLOWED_FORWARD_CLOCK_SKEW_MS) {
+        store.write(
+          TrashClockAnchor(
+            bootToken = bootToken,
+            minBootWallMs = bootWall,
+            verifiedWallMs = nowMillis,
+            lastElapsedMs = if (hasElapsed) elapsed else -1L,
+            suspectBoot = false,
+          ),
+        )
+        return ClockPruneCheck.Allow
+      }
+
+      val nextVerified = persisted.verifiedWallMs + (if (hasElapsed) elapsed else 0L)
+      return if (nowMillis <= nextVerified + MAX_ALLOWED_FORWARD_CLOCK_SKEW_MS) {
+        store.write(
+          TrashClockAnchor(
+            bootToken = bootToken,
+            minBootWallMs = bootWall,
+            verifiedWallMs = nowMillis,
+            lastElapsedMs = if (hasElapsed) elapsed else -1L,
+            suspectBoot = false,
+          ),
+        )
+        ClockPruneCheck.Allow
+      } else {
+        store.write(
+          TrashClockAnchor(
+            bootToken = bootToken,
+            minBootWallMs = bootWall,
+            verifiedWallMs = nextVerified,
+            lastElapsedMs = if (hasElapsed) elapsed else -1L,
+            suspectBoot = true,
+          ),
+        )
+        ClockPruneCheck.ForwardSkew
+      }
+    }
+  }
+
   private fun activeVolumes(): List<VolumeTrashBins> {
     val primaryLegacy = legacyRoot?.takeIf {
       !FsPath.normalize(it.path).equals(FsPath.normalize(root.path), ignoreCase = true)
@@ -116,9 +331,9 @@ constructor(
         storageBin = root,
         legacyBin = primaryLegacy,
       )
-    val extras = volumeRootsProvider?.invoke().orEmpty()
-    for (rawVol in extras) {
-      val normVol = FsPath.normalize(rawVol)
+    val candidateExtras =
+      volumeRootsProvider?.invoke().orEmpty().map { FsPath.normalize(it) }.sortedBy { it.length }
+    for (normVol in candidateExtras) {
       if (!normVol.startsWith("/") || normVol == "/") continue
       if (normVol.split('/').any { it == "." || it == ".." || isTrashDirName(it) }) continue
       if (
@@ -130,6 +345,11 @@ constructor(
       }
       if (forbiddenRoots.any { isWithinIgnoreCase(it, normVol) }) continue
       if (!seenLower.add(normVol.lowercase(Locale.ROOT))) continue
+      // Ignore subdirectories strictly nested inside primary storage or an already-registered outer
+      // volume root
+      // (e.g. `<primary>/LinuxFiles` fallback), preventing split `.trash-storage` bins inside the
+      // same volume.
+      if (out.any { existing -> isWithinIgnoreCase(existing.volumeRoot, normVol) }) continue
       out +=
         VolumeTrashBins(
           volumeRoot = normVol,
@@ -430,18 +650,18 @@ constructor(
 
   fun moveToTrash(paths: List<String>): List<Trashed> {
     val nowMs = clockMillis()
-    observeAndCheckForwardClockSkew(nowMs)
+    observeClock(nowMs)
     val volumes = activeVolumes()
     val bins = allTrashRoots()
-    if (FileInfo.isSymlink(root.path)) {
-      throw IOException("Refusing to use symbolic link Trash folder")
-    }
     val out = mutableListOf<Trashed>()
     for (p in paths) {
       if (p.contains('\u0000') || p.split('/').any { it == "." || it == ".." }) {
         throw IOException("Invalid path for Trash")
       }
       val src = File(FsPath.normalize(p))
+      if (src.path.split('/').any { it == "." || it == ".." }) {
+        throw IOException("Invalid path for Trash")
+      }
       if (!FsPath.isSafeName(src.name)) throw IOException("Invalid name for Trash")
       val resolvedSrc = resolveLexicalDotSegments(src.path)
       if (isInTrash(resolvedSrc) || bins.any { isWithinIgnoreCase(resolvedSrc, it.path) }) {
@@ -607,7 +827,10 @@ constructor(
    */
   fun pruneExpired(nowMillis: Long = clockMillis()): Int {
     if (nowMillis < MIN_PLAUSIBLE_WALL_CLOCK_MS) return 0
-    if (observeAndCheckForwardClockSkew(nowMillis)) return 0
+    val clockCheck = observeClock(nowMillis)
+    if (clockCheck == ClockPruneCheck.ForwardSkew) return 0
+    val sdkInt = sdkIntProvider()
+    if (sdkInt < 37 && clockCheck != ClockPruneCheck.Allow) return 0
 
     val nowSec = nowMillis / 1000L
     val minPlausibleExpiresSec = MIN_PLAUSIBLE_WALL_CLOCK_MS / 1000L
@@ -648,7 +871,7 @@ constructor(
       }
     }
 
-    if (sdkIntProvider() < 37) {
+    if (sdkInt < 37) {
       for (storageBin in storageTrashRoots()) {
         walkAndPrune(storageBin, storageBin, 0)
       }
@@ -913,7 +1136,10 @@ constructor(
         }
         if (binAllDeleted) {
           val remaining = bin.list()
-          if (remaining != null && remaining.isNotEmpty()) {
+          if (remaining == null) {
+            binAllDeleted = false
+            failedItems += bin.name
+          } else if (remaining.isNotEmpty()) {
             binAllDeleted = false
             remaining.forEach { failedItems += cleanTrashPrefix(it) }
           } else {

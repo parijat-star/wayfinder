@@ -260,6 +260,14 @@ class Settings(context: Context) {
     set(v) = p.edit().putBoolean("trashSound", v).apply()
 
   /**
+   * Persisted monotonic/wall-clock anchor guarding Android 11–16 `.trash-storage` auto-pruning
+   * across restarts.
+   */
+  var trashClockAnchor: TrashClockAnchor?
+    get() = TrashClockAnchor.parse(p.getString("trashClockAnchor", null))
+    set(v) = p.edit().putString("trashClockAnchor", v?.serialize()).apply()
+
+  /**
    * Last observed Cross-Device `QuickAccessDocumentsProvider` `COLUMN_ROOT_ID` (`<deviceId>`) for
    * `EXTRA_INITIAL_URI`.
    */

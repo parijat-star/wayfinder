@@ -76,13 +76,20 @@ internal object TrashSoundEffects {
           activePlayer = player
         }
         player.setOnCompletionListener { mp ->
-          releaseIfCurrent(mp)
+          releaseIfCurrentAsync(mp)
         }
         player.setOnErrorListener { mp, _, _ ->
-          releaseIfCurrent(mp)
+          releaseIfCurrentAsync(mp)
           true
         }
-        player.start()
+        try {
+          player.start()
+        } catch (t: Throwable) {
+          if (claimIfCurrent(player)) {
+            runCatching { player.release() }
+          }
+          throw t
+        }
         true
       }
       .getOrDefault(false)
@@ -91,13 +98,26 @@ internal object TrashSoundEffects {
   @VisibleForTesting
   internal fun hasActivePlayerForTest(): Boolean = synchronized(lock) { activePlayer != null }
 
-  private fun releaseIfCurrent(mp: MediaPlayer) {
+  private fun claimIfCurrent(mp: MediaPlayer): Boolean =
     synchronized(lock) {
       if (activePlayer === mp) {
         activePlayer = null
+        true
+      } else {
+        false
       }
     }
-    runCatching { mp.release() }
+
+  private fun releaseIfCurrentAsync(mp: MediaPlayer) {
+    if (!claimIfCurrent(mp)) return
+    val executor = executorOverride ?: defaultExecutor
+    try {
+      executor.execute {
+        runCatching { mp.release() }
+      }
+    } catch (_: Throwable) {
+      runCatching { mp.release() }
+    }
   }
 }
 

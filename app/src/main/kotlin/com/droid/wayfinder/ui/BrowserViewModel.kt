@@ -400,6 +400,25 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           .orEmpty()
         (listOf(primary) + liveRoots + extraTrashVolumeRootsForTest).distinct()
       },
+      bootTokenProvider = {
+        runCatching {
+          android.provider.Settings.Global.getInt(
+              app.contentResolver,
+              android.provider.Settings.Global.BOOT_COUNT,
+            )
+            .toString()
+        }
+          .getOrNull()
+      },
+      clockAnchorStore =
+        object : com.droid.wayfinder.data.TrashClockAnchorStore {
+          override fun read(): com.droid.wayfinder.data.TrashClockAnchor? =
+            settings.trashClockAnchor
+
+          override fun write(anchor: com.droid.wayfinder.data.TrashClockAnchor) {
+            settings.trashClockAnchor = anchor
+          }
+        },
     )
   internal var trashSoundPlayer: () -> Unit = { playSystemTrashSound(app) }
   private val discovery = NetworkDiscovery(app, viewModelScope)
@@ -579,9 +598,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   init {
     com.droid.wayfinder.data.CacheJanitor.registerSession(vmSessionId)
     SharedUi.init(app)
-    // Downloaded network files / extracted archive entries may be sensitive: don't keep them around
-    // forever.
-    viewModelScope.launch(Dispatchers.IO) { cleanCaches() }
     syncPersistedSafMounts()
     if (openStartInNewTab || (startPath != null && !secondaryWindow && picker == null)) {
       handle.remove<Any>(EXTRA_OPEN_IN_NEW_TAB)
@@ -786,6 +802,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         localizedVirtualLabels = buildLocalizedVirtualLabels(),
         trashSound = settings.trashSound,
       )
+    // Launch cache & Trash expiry sweep only after `_state.value.roots` is populated so secondary
+    // volumes are included.
+    viewModelScope.launch(Dispatchers.IO) { cleanCaches() }
     refreshMounts()
     refreshDirectoryIndex()
     migrateLegacyDropboxAccounts()
