@@ -43,6 +43,7 @@ import com.droid.wayfinder.ui.BrowserViewModel
 import com.droid.wayfinder.ui.SharedUi
 import com.droid.wayfinder.ui.activeLocale
 import com.droid.wayfinder.ui.onSafeFolderAppStopped
+import com.droid.wayfinder.ui.recordSafeFolderUserActivity
 import com.droid.wayfinder.ui.theme.WayfinderTheme
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -99,7 +100,13 @@ class MainActivity : ComponentActivity() {
 
   override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
     com.droid.wayfinder.ui.PointerSource.update(ev)
+    vmOrNull?.recordSafeFolderUserActivity()
     return super.dispatchTouchEvent(ev)
+  }
+
+  override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+    vmOrNull?.recordSafeFolderUserActivity()
+    return super.dispatchKeyEvent(event)
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -257,7 +264,24 @@ class MainActivity : ComponentActivity() {
                 }
               }
             lifecycle.addObserver(observer)
+            val screenOffReceiver =
+              object : android.content.BroadcastReceiver() {
+                override fun onReceive(context: android.content.Context?, intent: Intent?) {
+                  if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                    vm.onSafeFolderAppStopped()
+                  }
+                }
+              }
+            runCatching {
+              androidx.core.content.ContextCompat.registerReceiver(
+                this@MainActivity,
+                screenOffReceiver,
+                android.content.IntentFilter(Intent.ACTION_SCREEN_OFF),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+              )
+            }
             onDispose {
+              runCatching { unregisterReceiver(screenOffReceiver) }
               lifecycle.removeObserver(observer)
               vm.setLiveWatchActive(false)
             }

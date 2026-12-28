@@ -18,8 +18,39 @@ class Settings(context: Context) {
 
   var tabs: List<String>
     get() = list("tabs").filterNot { FsPath.isSafe(it) }
-    set(v) =
-      p.edit().putString("tabs", v.filterNot { FsPath.isSafe(it) }.joinToString("\n")).apply()
+    set(v) {
+      val filtered = v.filterNot { FsPath.isSafe(it) }
+      p.edit().putString("tabs", filtered.joinToString("\n")).apply()
+      // Keep persisted activeTab index within bounds of the filtered non-safe tab list (L2).
+      val curActive = p.getInt("activeTab", 0)
+      if (filtered.isEmpty()) {
+        if (curActive != 0) p.edit().putInt("activeTab", 0).apply()
+      } else if (curActive !in filtered.indices) {
+        p.edit().putInt("activeTab", curActive.coerceIn(0, filtered.lastIndex)).apply()
+      }
+    }
+
+  /**
+   * Atomically persists [rawTabs] (filtering out any `safe://` entries) and remaps
+   * [rawActiveIndex].
+   */
+  fun saveTabsAndActive(rawTabs: List<String>, rawActiveIndex: Int) {
+    val filtered = ArrayList<String>(rawTabs.size)
+    var mappedActive = -1
+    for (i in rawTabs.indices) {
+      val tabPath = rawTabs[i]
+      if (FsPath.isSafe(tabPath)) continue
+      if (i == rawActiveIndex) mappedActive = filtered.size
+      filtered += tabPath
+    }
+    val finalActive =
+      when {
+        filtered.isEmpty() -> 0
+        mappedActive >= 0 -> mappedActive
+        else -> rawActiveIndex.coerceIn(0, filtered.lastIndex)
+      }
+    p.edit().putString("tabs", filtered.joinToString("\n")).putInt("activeTab", finalActive).apply()
+  }
 
   /** The [tabs] another app asked for, which root mode never serves. */
   var externalTabs: List<String>
@@ -323,6 +354,22 @@ class Settings(context: Context) {
   var showSafeFolderInSidebar: Boolean
     get() = p.getBoolean("showSafeFolderInSidebar", true)
     set(v) = p.edit().putBoolean("showSafeFolderInSidebar", v).apply()
+
+  /**
+   * Inactivity auto-lock duration (ms) while Safe Folder is unlocked in a visible window (default 5
+   * minutes; 0 disables inactivity auto-lock while keeping tab-switch/ON_STOP/screen-off locks).
+   */
+  var safeFolderIdleTimeoutMs: Long
+    get() =
+      p.getLong("safeFolderIdleTimeoutMs", DEFAULT_SAFE_FOLDER_IDLE_TIMEOUT_MS).coerceAtLeast(0L)
+    set(v) = p.edit().putLong("safeFolderIdleTimeoutMs", v.coerceAtLeast(0L)).apply()
+
+  companion object {
+    const val SAFE_FOLDER_IDLE_1_MIN_MS = 60_000L
+    const val DEFAULT_SAFE_FOLDER_IDLE_TIMEOUT_MS = 5L * 60_000L
+    const val SAFE_FOLDER_IDLE_15_MIN_MS = 15L * 60_000L
+    const val SAFE_FOLDER_IDLE_NEVER_MS = 0L
+  }
 }
 
 fun normalizeColumnOrder(order: List<SortKey>): List<SortKey> {

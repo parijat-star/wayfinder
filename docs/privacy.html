@@ -156,7 +156,7 @@
     </li>
     <li>
       <strong>Safe Folder Storage &amp; Lock Verifier:</strong>
-      When you set up Safe Folder, your separate PIN or password verifier is derived locally with <code>PBKDF2WithHmacSHA256</code> and encrypted with an AES-256-GCM key in the hardware-backed <code>AndroidKeyStore</code> (<code>safe_folder_auth.xml</code>). Files and folders moved into Safe Folder are stored locally on your device inside Wayfinder's private, app-sandboxed data directory inaccessible to other apps; Wayfinder does not encrypt the files themselves. If you forget your PIN or password, reset Safe Folder, clear app data, or uninstall Wayfinder, files stored in Safe Folder are permanently deleted and cannot be recovered.
+      When you set up Safe Folder, your separate PIN or password verifier is derived locally with <code>PBKDF2WithHmacSHA256</code> (600,000 iterations) and encrypted with an AES-256-GCM key in the hardware-backed <code>AndroidKeyStore</code> (<code>safe_folder_auth.xml</code>). Files and folders moved into Safe Folder are stored locally on your device inside Wayfinder's private, app-sandboxed data directory inaccessible to other apps; Wayfinder does not encrypt the files themselves. If you forget your PIN or password, reset Safe Folder, clear app data, or uninstall Wayfinder, files stored in Safe Folder are permanently deleted and cannot be recovered. Safe Folder is excluded from Android backups and device-to-device transfers (move files out or export an AES-256 password-protected backup ZIP before switching devices or factory resetting), and moving items into Safe Folder does not automatically remove existing copies in cloud backups or cloud trash.
     </li>
     <li>
       <strong>Temporary Staging Caches:</strong>

@@ -62,6 +62,7 @@ class SafeFolderSecurityFuzzTest {
     context = ApplicationProvider.getApplicationContext()
     sharedStorage = temp.newFolder("shared")
     SafeFolderDragGrantRegistry.clearForTesting()
+    SafeFolderManager.clearInstancesForTesting()
     OutboundDragResolver.invalidateCache()
     val vaultDir = File(context.filesDir, SafeFolderManager.VAULT_DIR_NAME)
     vaultDir.deleteRecursively()
@@ -163,7 +164,9 @@ class SafeFolderSecurityFuzzTest {
 
   @Test
   fun indexesMarksSettingsAndSelectionActionsNeverExposeSafeFolderItems() {
-    // 1. DirectoryIndex rejects both virtual safe:// and physical safe_folder paths.
+    // 1. DirectoryIndex rejects virtual safe:// and app-private safe_folder paths,
+    //    while NOT falsely excluding an ordinary public folder named "safe_folder" (L3).
+    val publicSafeNamedDir = File(sharedStorage, "safe_folder").path
     val idx =
       DirectoryIndex.EMPTY.withEntries(
         listOf(
@@ -179,10 +182,12 @@ class SafeFolderSecurityFuzzTest {
             "Documents",
             source = DirectorySource.STANDARD,
           ),
+          IndexedDirectory(publicSafeNamedDir, "safe_folder", source = DirectorySource.INDEXED),
         ),
       )
-    assertEquals(1, idx.entriesByPath.size)
-    assertTrue(idx.suggest("Safe", emptyMap()).isEmpty())
+    assertEquals(2, idx.entriesByPath.size)
+    assertTrue(idx.entriesByPath.containsKey(FsPath.normalize(publicSafeNamedDir)))
+    assertFalse(idx.entriesByPath.containsKey(FsPath.normalize(manager.rootDir.path)))
     assertTrue(idx.suggest("Taxes", emptyMap()).isEmpty())
 
     // 2. Marks.removePathsWithin scrubs both direct files and nested folder children.

@@ -6,8 +6,13 @@ package com.droid.wayfinder.data
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.StatFs
 import android.os.SystemClock
+import android.os.storage.StorageManager
+import android.system.Os
+import android.system.OsConstants
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileInputStream
@@ -15,10 +20,22 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.channels.FileChannel
+import java.nio.file.FileAlreadyExistsException
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 
 /**
@@ -26,6 +43,10 @@ import org.json.JSONObject
  * locked.
  */
 class SafeFolderLockedException : IOException("Safe Folder is locked")
+
+/** Thrown when a short `safe://<name>` path matches more than one top-level Safe Folder item. */
+class SafeFolderAmbiguousPathException(val itemName: String) :
+  IOException("Multiple Safe Folder items are named \"$itemName\"; select a specific item")
 
 /**
  * Thrown when internal or destination storage lacks free space to complete a Safe Folder transfer
@@ -36,12 +57,46 @@ class SafeFolderInsufficientSpaceException(
   val availableBytes: Long,
 ) : IOException("Not enough storage space to move items safely")
 
-/** Outcome of moving one item into Safe Folder. */
+/**
+ * Per-item failure detail carried by partial batch exceptions so successful items are never
+ * discarded.
+ */
+data class SafeFolderTransferFailure(
+  val sourcePath: String,
+  val name: String,
+  val reason: String,
+)
+
+/**
+ * Thrown when a multi-item move/copy into Safe Folder encounters per-item errors or cannot delete
+ * one or more original source files after the vault copies were durably committed.
+ *
+ * Committed vault copies are NEVER rolled back on source-deletion failure; callers MUST still run
+ * index cleanup for every entry in [moved] whose original was deleted (or outside
+ * [leftoverOriginals]).
+ */
+class SafeFolderPartialMoveException(
+  message: String,
+  val moved: List<SafeFolderMovedIn>,
+  val leftoverOriginals: List<String>,
+  val failures: List<SafeFolderTransferFailure>,
+) : IOException(message)
+
+/** Thrown when moving items out of Safe Folder partially succeeds and one or more items fail. */
+class SafeFolderPartialMoveOutException(
+  message: String,
+  val restored: List<SafeFolderMovedOut>,
+  val failures: List<SafeFolderTransferFailure>,
+) : IOException(message)
+
+/** Outcome of moving or copying one item into Safe Folder. */
 data class SafeFolderMovedIn(
   val originalPath: String,
   val safePath: String,
   val name: String,
   val isDir: Boolean,
+  val copyOnly: Boolean = false,
+  val hasSkippedNewOrModifiedFiles: Boolean = false,
 )
 
 /** Outcome of moving one item out of Safe Folder back to shared storage. */
@@ -57,9 +112,9 @@ data class SafeFolderMovedOut(
  * In-memory allowlist gating cross-app read access to `safe_drag` URIs served by
  * [com.droid.wayfinder.WayfinderFileProvider].
  *
- * External callers (`Binder.getCallingUid() != Process.myUid()`) can query or open a `safe_drag`
- * URI ONLY when the exact canonical file was registered during an active user-initiated outbound
- * drag from an unlocked Safe Folder view, and never in write mode.
+ * Callers can query or open a `safe_drag` URI ONLY when the exact canonical file was registered
+ * during an active user-initiated outbound drag from an unlocked Safe Folder view, and never in
+ * write mode.
  */
 object SafeFolderDragGrantRegistry {
   const val SAFE_DRAG_PATH_SEGMENT = "safe_drag"
@@ -175,29 +230,47 @@ internal fun isCanonicalStrictlyInside(canonicalRoot: File, canonicalCandidate: 
 }
 
 /**
- * Crash-safe app-private vault storing Safe Folder files and folder trees under
- * `<context.filesDir>/safe_folder/items/<slotId>/payload/<rootName>`.
+ * Crash-safe, process-wide coordinated app-private vault storing Safe Folder files and folder trees
+ * under `<context.filesDir>/safe_folder/items/<slotId>/payload/<rootName>`.
  *
- * All transfers use a two-phase Copy -> `FileDescriptor.sync()` + recursive byte/file-count
- * verification -> Commit -> Delete-source protocol so interrupted transfers or disk-full errors
- * never cause user data loss and never leave silent public copies behind when moving in.
+ * Data-safety guarantees:
+ * - Single process-wide instance per vault root (via [forContext]) serialized by a single [Mutex]
+ *   and shared synchronous lock so multi-window operations and startup recovery can never race.
+ * - Streaming SHA-256 verification + `FileDescriptor.sync()` + directory `fsync` before commit.
+ * - Manifest-driven post-commit source deletion that re-`lstat`s every file against copied size &
+ *   mtime, removes directories bottom-up only when empty, and NEVER deletes a committed vault copy
+ *   if deleting an original source fails.
+ * - Non-destructive startup recovery that promotes committed payloads if power was lost after
+ *   source deletion or between `.meta` rename and `.staging` removal, and sweeps orphaned volume
+ *   staging temp files (`.wayfinder-staging/`).
  */
 class SafeFolderManager(
   val rootDir: File,
-  private val usableSpaceProvider: (File) -> Long = ::defaultUsableSpace,
+  private val usableSpaceProvider: ((File) -> Long)? = null,
   private val freeSpaceHeadroomBytes: Long = DEFAULT_FREE_HEADROOM_BYTES,
+  private val appContext: Context? = null,
 ) {
   val itemsDir: File = File(rootDir, "items")
   private val random = SecureRandom()
+  private val vaultMutex = Mutex()
+  private val ioLock = Any()
+  private val activeSlotIds = ConcurrentHashMap.newKeySet<String>()
+  private val activeStagingFileNames = ConcurrentHashMap.newKeySet<String>()
+  private val recoveryDone = AtomicBoolean(false)
 
   companion object {
     const val VAULT_DIR_NAME = "safe_folder"
-    const val DEFAULT_FREE_HEADROOM_BYTES = 8L * 1024 * 1024 // 8 MiB safety reserve on /data
+    const val VOLUME_STAGING_DIR_NAME = ".wayfinder-staging"
+    const val DEFAULT_FREE_HEADROOM_BYTES = 256L * 1024L * 1024L // 256 MiB minimum reserve on /data
+    private const val PARTITION_RESERVE_PERCENT_DIVISOR = 50L // 2% of partition capacity
+    private const val BLOCK_OVERHEAD_PER_ENTRY_BYTES = 4096L
+    private const val STREAM_SPACE_CHECK_INTERVAL_BYTES = 1024L * 1024L // 1 MiB
     private const val META_FILE = ".meta"
     private const val STAGING_FILE = ".staging"
     private const val PAYLOAD_DIR = "payload"
     private const val COPY_BUFFER_BYTES = 64 * 1024
     private const val MAX_RESTORE_DISAMBIGUATIONS = 10_000
+    private const val MAX_EXPORT_NAME_DISAMBIGUATIONS = 10_000
 
     private val FORBIDDEN_SYSTEM_PREFIXES =
       listOf(
@@ -214,38 +287,196 @@ class SafeFolderManager(
         "/product",
       )
 
-    fun forContext(context: Context): SafeFolderManager =
-      SafeFolderManager(File(context.filesDir, VAULT_DIR_NAME))
+    private val STANDARD_TOP_LEVEL_FOLDER_NAMES =
+      setOf(
+        "dcim",
+        "download",
+        "downloads",
+        "documents",
+        "pictures",
+        "movies",
+        "music",
+        "podcasts",
+        "recordings",
+        "alarms",
+        "notifications",
+        "ringtones",
+        "audiobooks",
+      )
+
+    private val APP_PRIVATE_SAFE_FOLDER_REGEX =
+      Regex(
+        "^/data/(?:data|user/\\d+|user_de/\\d+)/[^/]+/files/safe_folder(?:/.*)?$",
+      )
+
+    private val instances = ConcurrentHashMap<String, SafeFolderManager>()
+    private val registeredVaultRoots = ConcurrentHashMap.newKeySet<String>()
+
+    /** Returns the single process-wide [SafeFolderManager] for [context]'s private vault root. */
+    fun forContext(context: Context): SafeFolderManager {
+      val appCtx = context.applicationContext ?: context
+      val dir = File(appCtx.filesDir, VAULT_DIR_NAME)
+      val key = runCatching { dir.canonicalPath }.getOrDefault(FsPath.normalize(dir.path))
+      return instances.computeIfAbsent(key) {
+        SafeFolderManager(
+          rootDir = dir,
+          appContext = appCtx,
+        )
+      }
+    }
+
+    @VisibleForTesting
+    internal fun clearInstancesForTesting() {
+      instances.clear()
+      registeredVaultRoots.clear()
+    }
 
     /**
-     * Returns true if [path] is inside Safe Folder (`safe://...` or physical `.../safe_folder/...`)
-     * and MUST NEVER be indexed in `DirectoryIndex`, `RecentFiles`, `Marks`, `Pins`, widgets,
-     * shortcuts, or `BooklightAppSearch`.
+     * Returns true if [path] is inside Safe Folder (`safe://...` or Wayfinder's private
+     * `<filesDir>/safe_folder/...`) and MUST NEVER be indexed in `DirectoryIndex`, `RecentFiles`,
+     * `Marks`, `Pins`, widgets, shortcuts, or `BooklightAppSearch`.
+     *
+     * Does NOT falsely exclude ordinary user folders named `safe_folder` in shared storage.
      */
     fun isExcludedFromIndexes(path: String, appFilesDir: File? = null): Boolean {
       if (path.isBlank() || path.contains('\u0000')) return true
       if (FsPath.isSafe(path)) return true
       val norm = FsPath.normalize(path)
-      if (norm.contains("/$VAULT_DIR_NAME/") || norm.endsWith("/$VAULT_DIR_NAME")) return true
+      if (APP_PRIVATE_SAFE_FOLDER_REGEX.matches(norm)) return true
       if (appFilesDir != null) {
-        val safePhys = File(appFilesDir, VAULT_DIR_NAME).path
+        val safePhys = FsPath.normalize(File(appFilesDir, VAULT_DIR_NAME).path)
         if (FsPath.isWithin(safePhys, norm)) return true
+        val safeCanon = runCatching { File(appFilesDir, VAULT_DIR_NAME).canonicalPath }.getOrNull()
+        if (safeCanon != null && FsPath.isWithin(FsPath.normalize(safeCanon), norm)) return true
+      }
+      for (registered in registeredVaultRoots) {
+        if (FsPath.isWithin(registered, norm)) return true
       }
       return false
     }
 
-    private fun defaultUsableSpace(dir: File): Long {
+    /**
+     * True when [path] is a direct top-level standard media/user folder directly beneath a storage
+     * volume root (e.g. `/storage/emulated/0/DCIM` or `/storage/emulated/0/Download`), warranting
+     * an explicit confirmation prompt before moving the entire folder into Safe Folder.
+     */
+    fun isStandardTopLevelFolder(path: String, validLocalRoots: Collection<String>): Boolean {
+      if (!FsPath.isLocalFile(path)) return false
+      val norm = FsPath.normalize(path)
+      val parent = FsPath.parent(norm) ?: return false
+      val nameLower = FsPath.name(norm).lowercase(Locale.ROOT)
+      if (nameLower !in STANDARD_TOP_LEVEL_FOLDER_NAMES) return false
+      return validLocalRoots.any { root ->
+        val normRoot = FsPath.normalize(root)
+        parent == normRoot ||
+          runCatching {
+              File(parent).canonicalPath == File(normRoot).canonicalPath
+            }
+            .getOrDefault(false)
+      }
+    }
+
+    /**
+     * True when [path] is `<volumeRoot>/Android` or any descendant (`Android/data`, `Android/obb`,
+     * `Android/media`), which belongs to other apps and must never be moved into or restored onto.
+     */
+    internal fun isUnderVolumeAndroidDir(
+      path: String,
+      validLocalRoots: Collection<String>,
+    ): Boolean {
+      if (!FsPath.isLocalFile(path)) return false
+      val norm = FsPath.normalize(path)
+      val canonCandidate = runCatching {
+        File(norm).canonicalPath
+      }
+        .getOrNull()
+        ?.let { FsPath.normalize(it) }
+      for (root in validLocalRoots) {
+        val normRoot = FsPath.normalize(root)
+        val androidPrefix = "${normRoot.trimEnd('/')}/Android"
+        if (equalsOrWithinIgnoreCaseSegment(androidPrefix, norm)) return true
+        val canonRoot = runCatching {
+          File(normRoot).canonicalPath
+        }
+          .getOrNull()
+          ?.let { FsPath.normalize(it) }
+        if (canonRoot != null && canonCandidate != null) {
+          val canonAndroid = "${canonRoot.trimEnd('/')}/Android"
+          if (equalsOrWithinIgnoreCaseSegment(canonAndroid, canonCandidate)) return true
+        }
+      }
+      return false
+    }
+
+    private fun equalsOrWithinIgnoreCaseSegment(
+      androidDirPath: String,
+      candidateNorm: String,
+    ): Boolean {
+      val parent = androidDirPath.substringBeforeLast('/')
+      val parentSlash = if (parent.isEmpty()) "/" else "$parent/"
+      if (!candidateNorm.startsWith(parentSlash)) return false
+      val rest = candidateNorm.removePrefix(parentSlash)
+      val firstSeg = rest.substringBefore('/')
+      return firstSeg.equals("Android", ignoreCase = true)
+    }
+
+    private fun resolveExistingAncestor(dir: File): File? {
       var probe: File? = dir
       while (probe != null && !probe.exists()) {
         probe = probe.parentFile
       }
-      val existing = probe ?: return Long.MAX_VALUE
+      return probe
+    }
+
+    private fun defaultUsableSpace(dir: File, ctx: Context?): Long {
+      val existing = resolveExistingAncestor(dir) ?: return Long.MAX_VALUE
+      if (ctx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        val allocatable = runCatching {
+          val sm = ctx.getSystemService(StorageManager::class.java)
+          if (sm != null) {
+            val uuid = sm.getUuidForPath(existing)
+            sm.getAllocatableBytes(uuid)
+          } else null
+        }
+          .getOrNull()
+        if (allocatable != null && allocatable > 0L) return allocatable
+      }
       val statAvailable = runCatching {
         val stat = StatFs(existing.path)
         if (stat.totalBytes > 0L) stat.availableBytes else null
       }
         .getOrNull()
       return statAvailable ?: existing.usableSpace.takeIf { it > 0L } ?: Long.MAX_VALUE
+    }
+
+    private fun defaultPartitionTotalBytes(dir: File): Long {
+      val existing = resolveExistingAncestor(dir) ?: return 0L
+      val statTotal = runCatching {
+        val stat = StatFs(existing.path)
+        if (stat.totalBytes > 0L) stat.totalBytes else null
+      }
+        .getOrNull()
+      return statTotal ?: existing.totalSpace.coerceAtLeast(0L)
+    }
+
+    internal fun fsyncDirectory(dir: File) {
+      if (!dir.isDirectory) return
+      val syncedOs = runCatching {
+        val fd = Os.open(dir.path, OsConstants.O_RDONLY, 0)
+        try {
+          Os.fsync(fd)
+        } finally {
+          runCatching { Os.close(fd) }
+        }
+      }
+        .isSuccess
+      if (!syncedOs) {
+        runCatching {
+          FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { ch ->
+            ch.force(true)
+          }
+        }
+      }
     }
   }
 
@@ -256,6 +487,7 @@ class SafeFolderManager(
     val addedAtMs: Long,
     val origModifiedMs: Long,
     val isDir: Boolean,
+    val itemOrigins: Map<String, String> = emptyMap(),
   )
 
   internal sealed interface ResolvedTarget {
@@ -278,10 +510,17 @@ class SafeFolderManager(
       val existingSlot: ExistingItem?,
       val childName: String,
     ) : ResolvedTarget
+
+    /** Short `safe://<name>` matched more than one top-level slot; operations must fail closed. */
+    data class Ambiguous(val name: String) : ResolvedTarget
   }
 
   init {
     ensureVaultDirs()
+    registeredVaultRoots += FsPath.normalize(rootDir.path)
+    runCatching { rootDir.canonicalPath }
+      .getOrNull()
+      ?.let { registeredVaultRoots += FsPath.normalize(it) }
   }
 
   private fun ensureVaultDirs() {
@@ -295,23 +534,172 @@ class SafeFolderManager(
     if (!itemsDir.exists()) itemsDir.mkdirs()
   }
 
-  /** Sweeps incomplete `.staging` slots left behind by a prior crash or force-stop. */
-  @Synchronized
-  fun recoverIncompleteTransfers() {
-    val children = itemsDir.listFiles() ?: return
-    for (slotDir in children) {
-      val name = slotDir.name
-      if (FileInfo.isSymlink(slotDir.path)) {
-        runCatching { slotDir.delete() }
-        continue
+  /**
+   * Non-destructive startup recovery (runs at most once per process unless [force] is true).
+   *
+   * - Never touches slots currently owned by active transfers ([activeSlotIds]).
+   * - Promotes committed slots whose payload survived power loss after source deletion or between
+   *   `.meta` commit and `.staging` removal so committed user data is never silently destroyed.
+   * - Deletes genuinely incomplete `.staging` slots whose source still exists on disk (or empty
+   *   slots).
+   * - Sweeps orphaned vault-internal temp files and `<storageRoot>/.wayfinder-staging/` fragments.
+   */
+  fun recoverIncompleteTransfers(
+    knownStorageRoots: Collection<String> = emptyList(),
+    force: Boolean = false,
+  ) {
+    if (!force && !recoveryDone.compareAndSet(false, true)) return
+    synchronized(ioLock) {
+      ensureVaultDirs()
+      val children = itemsDir.listFiles().orEmpty()
+      for (slotDir in children) {
+        val name = slotDir.name
+        if (name in activeSlotIds) continue
+        if (FileInfo.isSymlink(slotDir.path)) {
+          runCatching { slotDir.delete() }
+          continue
+        }
+        if (!FsPath.SAFE_SLOT_REGEX.matches(name)) {
+          // Remove stray temp files directly in itemsDir if any.
+          if (name.startsWith(".wf-safe-") || name.endsWith(".tmp")) {
+            runCatching { FileInfo.deleteTree(slotDir) }
+          }
+          continue
+        }
+
+        // Sweep orphaned temp files inside the slot (e.g. .meta.tmp, .substage_*,
+        // .wf-safe-write-*).
+        sweepOrphanTempsInSlot(slotDir)
+
+        val staging = File(slotDir, STAGING_FILE)
+        val metaFile = File(slotDir, META_FILE)
+        val payload = File(slotDir, PAYLOAD_DIR)
+        val payloadEntries =
+          if (payload.isDirectory && !FileInfo.isSymlink(payload.path)) {
+            payload
+              .listFiles()
+              ?.filter { FsPath.isSafeName(it.name) && !FileInfo.isSymlink(it.path) }
+              .orEmpty()
+          } else emptyList()
+        val hasPayloadItem = payloadEntries.isNotEmpty()
+        val validMeta = readSlotMeta(slotDir)
+
+        when {
+          !hasPayloadItem -> {
+            // Nothing in payload: safe to remove empty/aborted slot directory.
+            if (staging.exists() || validMeta == null) {
+              FileInfo.deleteTree(slotDir)
+              fsyncDirectory(itemsDir)
+            }
+          }
+          staging.exists() && validMeta != null -> {
+            // Power loss between .meta commit and .staging unlink: payload + meta are complete ->
+            // PROMOTE!
+            runCatching { staging.delete() }
+            fsyncDirectory(slotDir)
+          }
+          staging.exists() && validMeta == null -> {
+            val stagingInfo = readStagingMarker(staging)
+            val origLocalGone =
+              stagingInfo != null &&
+                !stagingInfo.copyOnly &&
+                stagingInfo.origPath.isNotBlank() &&
+                FsPath.isLocalFile(stagingInfo.origPath) &&
+                !File(stagingInfo.origPath).exists() &&
+                !FileInfo.isSymlink(stagingInfo.origPath)
+            if (origLocalGone) {
+              // Original was already removed before crash -> PROMOTE payload rather than losing
+              // data!
+              val payloadRoot = payloadEntries.first()
+              val promotedMeta =
+                SlotMeta(
+                  slotId = name,
+                  rootName = payloadRoot.name,
+                  origPath = stagingInfo.origPath,
+                  addedAtMs = System.currentTimeMillis(),
+                  origModifiedMs =
+                    stagingInfo.origModifiedMs.takeIf { it > 0L } ?: payloadRoot.lastModified(),
+                  isDir = FileInfo.isDirectoryNoFollow(payloadRoot.path),
+                )
+              runCatching {
+                writeMetaAtomically(slotDir, promotedMeta)
+                staging.delete()
+                fsyncDirectory(slotDir)
+              }
+            } else {
+              // Incomplete staging where original still exists (or copyOnly / legacy marker): safe
+              // to delete.
+              FileInfo.deleteTree(slotDir)
+              fsyncDirectory(itemsDir)
+            }
+          }
+          !staging.exists() && validMeta == null && hasPayloadItem -> {
+            // Power loss dropped .meta on a committed slot -> reconstruct .meta so data is
+            // preserved!
+            val payloadRoot = payloadEntries.first()
+            val recoveredMeta =
+              SlotMeta(
+                slotId = name,
+                rootName = payloadRoot.name,
+                origPath = "",
+                addedAtMs = System.currentTimeMillis(),
+                origModifiedMs = payloadRoot.lastModified(),
+                isDir = FileInfo.isDirectoryNoFollow(payloadRoot.path),
+              )
+            runCatching {
+              writeMetaAtomically(slotDir, recoveredMeta)
+              fsyncDirectory(slotDir)
+            }
+          }
+        }
       }
-      if (!FsPath.SAFE_SLOT_REGEX.matches(name)) continue
-      val staging = File(slotDir, STAGING_FILE)
-      val meta = File(slotDir, META_FILE)
-      val payload = File(slotDir, PAYLOAD_DIR)
-      val hasPayloadItem = payload.isDirectory && !payload.list().isNullOrEmpty()
-      if (staging.exists() || !meta.isFile || !hasPayloadItem) {
-        FileInfo.deleteTree(slotDir)
+      sweepVolumeStagingDirs(knownStorageRoots)
+    }
+  }
+
+  /**
+   * Sweeps orphaned temp restore fragments left in `<volumeRoot>/.wayfinder-staging/` after a
+   * crash.
+   */
+  fun sweepVolumeStagingDirs(knownStorageRoots: Collection<String>) {
+    for (root in knownStorageRoots) {
+      if (!FsPath.isLocalFile(root)) continue
+      val stagingDir = File(FsPath.normalize(root), VOLUME_STAGING_DIR_NAME)
+      if (!stagingDir.isDirectory || FileInfo.isSymlink(stagingDir.path)) continue
+      val kids = stagingDir.listFiles() ?: continue
+      for (kid in kids) {
+        if (kid.name == ".nomedia") continue
+        if (kid.name in activeStagingFileNames) continue
+        if (kid.name.startsWith("stage_") && kid.name.endsWith(".tmp")) {
+          runCatching { FileInfo.deleteTree(kid) }
+        }
+      }
+    }
+  }
+
+  private fun sweepOrphanTempsInSlot(slotDir: File) {
+    val topKids = slotDir.listFiles().orEmpty()
+    for (kid in topKids) {
+      if (kid.name == "$META_FILE.tmp" || kid.name.startsWith(".substage_")) {
+        runCatching { FileInfo.deleteTree(kid) }
+      }
+    }
+    val payloadDir = File(slotDir, PAYLOAD_DIR)
+    if (!payloadDir.isDirectory || FileInfo.isSymlink(payloadDir.path)) return
+    sweepOrphanWriteTempsRecursive(payloadDir, depth = 0)
+  }
+
+  private fun sweepOrphanWriteTempsRecursive(dir: File, depth: Int) {
+    if (depth > FsPath.MAX_DEPTH) return
+    val kids = dir.listFiles() ?: return
+    for (kid in kids) {
+      if (FileInfo.isSymlink(kid.path)) continue
+      if (kid.name.startsWith(".wf-safe-write-") && kid.name.endsWith(".tmp")) {
+        if (kid.name !in activeStagingFileNames) {
+          runCatching { FileInfo.deleteTree(kid) }
+        }
+      } else if (FileInfo.isDirectoryNoFollow(kid.path)) {
+        sweepOrphanWriteTempsRecursive(kid, depth + 1)
       }
     }
   }
@@ -329,7 +717,7 @@ class SafeFolderManager(
   /**
    * Resolves a verified regular file inside Safe Folder for in-process Quick Look, Properties,
    * thumbnails, or outbound drag registration. Returns null for folders, symlinks, missing items,
-   * or invalid `safe://` paths.
+   * ambiguous short names, or invalid `safe://` paths.
    */
   fun resolveRegularFile(safePath: String): File? {
     val target = resolveTarget(safePath) as? ResolvedTarget.ExistingItem ?: return null
@@ -354,10 +742,31 @@ class SafeFolderManager(
    */
   fun originalPathOf(safePath: String): String? {
     val target = resolveTarget(safePath) as? ResolvedTarget.ExistingItem ?: return null
-    val baseOrig = target.meta.origPath.takeIf { it.isNotBlank() } ?: return null
-    if (target.isSlotTopLevel) return baseOrig
+    if (target.isSlotTopLevel) {
+      return target.meta.origPath.takeIf { it.isNotBlank() }
+    }
     val prefix = "${FsPath.SAFE_ROOT}${target.slotId}/${target.meta.rootName}"
     val rel = FsPath.normalize(safePath).removePrefix(prefix).trim('/')
+    // Check explicit per-item origin recorded for single-phase subfolder moves (M6) first.
+    if (rel.isNotEmpty()) {
+      target.meta.itemOrigins[rel]
+        ?.takeIf { it.isNotBlank() }
+        ?.let {
+          return it
+        }
+      // Check nearest recorded ancestor origin inside itemOrigins (for children of a folder moved
+      // into a subfolder).
+      var ancestorRel = rel
+      while (ancestorRel.contains('/')) {
+        ancestorRel = ancestorRel.substringBeforeLast('/')
+        val ancOrig = target.meta.itemOrigins[ancestorRel]?.takeIf { it.isNotBlank() }
+        if (ancOrig != null) {
+          val tail = rel.removePrefix("$ancestorRel/")
+          return "${ancOrig.trimEnd('/')}/$tail"
+        }
+      }
+    }
+    val baseOrig = target.meta.origPath.takeIf { it.isNotBlank() } ?: return null
     return if (rel.isEmpty()) baseOrig else "${baseOrig.trimEnd('/')}/$rel"
   }
 
@@ -365,6 +774,7 @@ class SafeFolderManager(
     return when (val target = resolveTarget(safePath)) {
       null,
       is ResolvedTarget.CreatableTarget -> throw IOException("This folder no longer exists")
+      is ResolvedTarget.Ambiguous -> throw SafeFolderAmbiguousPathException(target.name)
       ResolvedTarget.VaultRoot -> listRootSlots()
       is ResolvedTarget.ExistingItem -> {
         if (!FileInfo.isDirectoryNoFollow(target.physicalFile.path)) {
@@ -374,6 +784,7 @@ class SafeFolderManager(
           target.physicalFile.listFiles() ?: throw IOException("Can't read Safe Folder contents")
         val out = ArrayList<FileEntry>(children.size)
         for (child in children) {
+          if (child.name.startsWith(".wf-safe-write-") && child.name.endsWith(".tmp")) continue
           if (!FsPath.isSafeName(child.name)) continue
           if (FileInfo.isSymlink(child.path)) continue
           val childSafePath = "${target.safePath.trimEnd('/')}/${child.name}"
@@ -388,6 +799,7 @@ class SafeFolderManager(
     return when (val target = resolveTarget(safePath)) {
       null,
       is ResolvedTarget.CreatableTarget -> null
+      is ResolvedTarget.Ambiguous -> throw SafeFolderAmbiguousPathException(target.name)
       ResolvedTarget.VaultRoot ->
         FileEntry(
           path = FsPath.SAFE_ROOT,
@@ -406,18 +818,50 @@ class SafeFolderManager(
   }
 
   /**
-   * Atomically moves local or repository-backed files and folder trees into Safe Folder using
-   * two-phase staging, `FileDescriptor.sync()`, byte/count verification, and fail-closed rollback
-   * if deleting the original source fails.
+   * Moves (or copies when [copyOnly] is true) local or repository-backed files and folder trees
+   * into Safe Folder (either at [FsPath.SAFE_ROOT] or directly inside an existing Safe Folder
+   * subfolder [targetSafeDir] in a single staged transaction).
+   *
+   * Safety invariants:
+   * - Guarded process-wide by [vaultMutex].
+   * - Every copied file is flushed, `fd.sync()`'d, and re-read to verify exact byte count and
+   *   SHA-256.
+   * - Slot directory entries are `fsync`'d after `.meta` commit and `.staging` removal.
+   * - Once committed into the vault, a slot is **NEVER** deleted if original source cleanup fails.
+   * - Source deletion iterates ONLY the manifest of copied files (verifying each file's size &
+   *   mtime haven't changed since copying) and removes directories bottom-up only when empty.
+   * - If any items fail or leave undeleted originals, throws [SafeFolderPartialMoveException]
+   *   carrying every succeeded [SafeFolderMovedIn] so callers never discard partial progress.
    */
   suspend fun moveIntoSafeFolder(
     sources: List<String>,
     validLocalOriginRoots: Collection<String>,
     repo: FileRepository? = null,
+    targetSafeDir: String = FsPath.SAFE_ROOT,
+    copyOnly: Boolean = false,
     onProgress: (doneItems: Int, totalItems: Int, currentName: String) -> Unit = { _, _, _ -> },
-  ): List<SafeFolderMovedIn> {
-    if (sources.isEmpty()) return emptyList()
+  ): List<SafeFolderMovedIn> = vaultMutex.withLock {
+    if (sources.isEmpty()) return@withLock emptyList()
     ensureVaultDirs()
+
+    val normTargetDir =
+      FsPath.normalize(targetSafeDir).let { if (FsPath.isSafe(it)) it else FsPath.SAFE_ROOT }
+    val subfolderTarget: ResolvedTarget.ExistingItem? =
+      if (normTargetDir == FsPath.SAFE_ROOT) {
+        null
+      } else {
+        when (val resolved = resolveTarget(normTargetDir)) {
+          is ResolvedTarget.ExistingItem -> {
+            if (!FileInfo.isDirectoryNoFollow(resolved.physicalFile.path)) {
+              throw IOException("Destination inside Safe Folder is not a folder")
+            }
+            resolved
+          }
+          is ResolvedTarget.Ambiguous -> throw SafeFolderAmbiguousPathException(resolved.name)
+          else -> throw IOException("Destination folder inside Safe Folder no longer exists")
+        }
+      }
+
     val distinctSources = deduplicateNestedSources(sources)
 
     data class PreparedSource(
@@ -431,166 +875,353 @@ class SafeFolderManager(
     )
 
     val prepared = ArrayList<PreparedSource>(distinctSources.size)
+    val failures = ArrayList<SafeFolderTransferFailure>()
     var totalRequiredBytes = 0L
 
     for (src in distinctSources) {
       currentCoroutineContext().ensureActive()
-      validateMoveInSourcePath(src, validLocalOriginRoots)
-      if (FsPath.isLocalFile(src)) {
-        val f = File(src)
-        if (FileInfo.isSymlink(f.path)) {
-          throw IOException("Symbolic links cannot be moved into Safe Folder")
+      try {
+        validateMoveInSourcePath(src, validLocalOriginRoots)
+        if (FsPath.isLocalFile(src)) {
+          val f = File(src)
+          if (FileInfo.isSymlink(f.path)) {
+            throw IOException("Symbolic links cannot be moved into Safe Folder")
+          }
+          val isDir = FileInfo.isDirectoryNoFollow(f.path)
+          val isReg = !isDir && FileInfo.isRegularFileNoFollow(f.path)
+          if (!isDir && !isReg) {
+            throw IOException("Item no longer exists or is not a regular file/folder: ${f.name}")
+          }
+          val name = f.name
+          FsPath.nameError(name)?.let { err -> throw IOException(err) }
+          val metrics = measureLocalTreeNoFollow(f, depth = 0)
+          totalRequiredBytes =
+            saturatingAdd(totalRequiredBytes, metrics.requiredBytesWithOverhead())
+          prepared +=
+            PreparedSource(
+              rawPath = FsPath.normalize(src),
+              name = name,
+              isLocal = true,
+              localFile = f,
+              isDir = isDir,
+              metrics = metrics,
+              origModifiedMs = f.lastModified(),
+            )
+        } else {
+          val r = repo ?: throw IOException("Unsupported source location")
+          if (FsPath.isVirtual(src) || FsPath.isZip(src) || FsPath.isReadOnly(src)) {
+            throw IOException(
+              "Items from read-only or virtual locations cannot be moved into Safe Folder",
+            )
+          }
+          val entry = r.fs(src).stat(src) ?: throw IOException("Item no longer exists")
+          if (entry.isLink || entry.isServer || entry.isShare) {
+            throw IOException("Item cannot be moved into Safe Folder")
+          }
+          FsPath.nameError(entry.name)?.let { err -> throw IOException(err) }
+          val metrics = measureRepoTree(r, src, entry, depth = 0)
+          totalRequiredBytes =
+            saturatingAdd(totalRequiredBytes, metrics.requiredBytesWithOverhead())
+          prepared +=
+            PreparedSource(
+              rawPath = FsPath.normalize(src),
+              name = entry.name,
+              isLocal = false,
+              localFile = null,
+              isDir = entry.isDir,
+              metrics = metrics,
+              origModifiedMs = entry.modified,
+            )
         }
-        val isDir = FileInfo.isDirectoryNoFollow(f.path)
-        val isReg = !isDir && FileInfo.isRegularFileNoFollow(f.path)
-        if (!isDir && !isReg) {
-          throw IOException("Item no longer exists or is not a regular file/folder: ${f.name}")
-        }
-        val name = f.name
-        FsPath.nameError(name)?.let { err -> throw IOException(err) }
-        val metrics = measureLocalTreeNoFollow(f, depth = 0)
-        totalRequiredBytes = saturatingAdd(totalRequiredBytes, metrics.totalBytes)
-        prepared +=
-          PreparedSource(
-            rawPath = FsPath.normalize(src),
-            name = name,
-            isLocal = true,
-            localFile = f,
-            isDir = isDir,
-            metrics = metrics,
-            origModifiedMs = f.lastModified(),
-          )
-      } else {
-        val r = repo ?: throw IOException("Unsupported source location")
-        if (FsPath.isVirtual(src) || FsPath.isZip(src) || FsPath.isReadOnly(src)) {
-          throw IOException(
-            "Items from read-only or virtual locations cannot be moved into Safe Folder",
-          )
-        }
-        val entry = r.fs(src).stat(src) ?: throw IOException("Item no longer exists")
-        if (entry.isLink || entry.isServer || entry.isShare) {
-          throw IOException("Item cannot be moved into Safe Folder")
-        }
-        FsPath.nameError(entry.name)?.let { err -> throw IOException(err) }
-        val metrics = measureRepoTree(r, src, entry, depth = 0)
-        totalRequiredBytes = saturatingAdd(totalRequiredBytes, metrics.totalBytes)
-        prepared +=
-          PreparedSource(
-            rawPath = FsPath.normalize(src),
-            name = entry.name,
-            isLocal = false,
-            localFile = null,
-            isDir = entry.isDir,
-            metrics = metrics,
-            origModifiedMs = entry.modified,
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Throwable) {
+        if (distinctSources.size == 1) throw e
+        failures +=
+          SafeFolderTransferFailure(
+            sourcePath = src,
+            name = FsPath.name(src).ifBlank { src },
+            reason = e.message ?: "Failed to prepare item",
           )
       }
+    }
+
+    if (prepared.isEmpty()) {
+      if (failures.isNotEmpty()) {
+        throw SafeFolderPartialMoveException(
+          message = failures.first().reason,
+          moved = emptyList(),
+          leftoverOriginals = emptyList(),
+          failures = failures,
+        )
+      }
+      return@withLock emptyList()
     }
 
     checkFreeSpace(itemsDir, totalRequiredBytes, includeVaultHeadroom = true)
 
     val moved = ArrayList<SafeFolderMovedIn>(prepared.size)
+    val leftoverOriginals = ArrayList<String>()
+
     for ((index, item) in prepared.withIndex()) {
       currentCoroutineContext().ensureActive()
       onProgress(index, prepared.size, item.name)
-      val slotId = newSlotId()
-      val slotDir = File(itemsDir, slotId)
-      val stagingFile = File(slotDir, STAGING_FILE)
-      val payloadDir = File(slotDir, PAYLOAD_DIR)
-      val dstRoot = File(payloadDir, item.name)
-      var committed = false
 
-      try {
-        if (!slotDir.mkdirs() || !payloadDir.mkdirs()) {
-          throw IOException("Couldn't allocate Safe Folder storage slot")
-        }
-        FileOutputStream(stagingFile).use { out ->
-          out.write("staging".toByteArray(Charsets.UTF_8))
-          out.flush()
-          runCatching { out.fd.sync() }
-        }
+      if (subfolderTarget == null) {
+        // Top-level slot transfer.
+        val slotId = newSlotId()
+        val slotDir = File(itemsDir, slotId)
+        val stagingFile = File(slotDir, STAGING_FILE)
+        val payloadDir = File(slotDir, PAYLOAD_DIR)
+        val dstRoot = File(payloadDir, item.name)
+        var committed = false
 
-        if (item.isLocal) {
-          copyLocalTreeWithSync(item.localFile!!, dstRoot, depth = 0)
-        } else {
-          copyRepoTreeWithSync(
-            repo!!,
-            item.rawPath,
-            item.isDir,
-            item.origModifiedMs,
-            dstRoot,
-            depth = 0,
-          )
-        }
-
-        val dstMetrics = measureLocalTreeNoFollow(dstRoot, depth = 0)
-        if (
-          dstMetrics.fileCount != item.metrics.fileCount ||
-            dstMetrics.dirCount != item.metrics.dirCount ||
-            dstMetrics.totalBytes != item.metrics.totalBytes
-        ) {
-          throw IOException("Integrity verification failed while copying ${item.name}")
-        }
-
-        val meta =
-          SlotMeta(
-            slotId = slotId,
+        activeSlotIds += slotId
+        try {
+          if (!slotDir.mkdirs() || !payloadDir.mkdirs()) {
+            throw IOException("Couldn't allocate Safe Folder storage slot")
+          }
+          writeStagingMarker(
+            stagingFile = stagingFile,
             rootName = item.name,
             origPath = item.rawPath,
-            addedAtMs = System.currentTimeMillis(),
             origModifiedMs = item.origModifiedMs,
             isDir = item.isDir,
+            copyOnly = copyOnly,
           )
-        writeMetaAtomically(slotDir, meta)
+          fsyncDirectory(slotDir)
+          fsyncDirectory(itemsDir)
 
-        if (stagingFile.exists() && !stagingFile.delete()) {
-          throw IOException("Couldn't finalize Safe Folder staging marker")
-        }
-        committed = true
-
-        // Delete original source ONLY after the vault copy is durable and verified.
-        // If deleting the source fails, roll back the vault slot so we never leave a silent public
-        // copy.
-        val sourceRemoved =
+          val manifestFiles = ArrayList<CopiedFileManifestEntry>()
+          val manifestDirsBottomUp = ArrayList<File>()
           if (item.isLocal) {
-            val srcFile = item.localFile!!
-            FileInfo.deleteTree(srcFile) && !srcFile.exists() && !FileInfo.isSymlink(srcFile.path)
+            copyLocalTreeWithSha256Sync(
+              src = item.localFile!!,
+              dst = dstRoot,
+              depth = 0,
+              copiedFiles = manifestFiles,
+              copiedDirsBottomUp = manifestDirsBottomUp,
+            )
           } else {
-            val fs = repo!!.fs(item.rawPath)
-            runCatching { fs.delete(item.rawPath) }.isSuccess &&
-              !runCatching { fs.exists(item.rawPath) }.getOrDefault(true)
+            copyRepoTreeWithSha256Sync(
+              repo = repo!!,
+              srcPath = item.rawPath,
+              isDir = item.isDir,
+              expectedSize = if (item.isDir) -1L else item.metrics.totalBytes,
+              modifiedMs = item.origModifiedMs,
+              dst = dstRoot,
+              depth = 0,
+            )
           }
-        if (!sourceRemoved) {
-          committed = false
-          FileInfo.deleteTree(slotDir)
-          throw IOException(
-            "Couldn't remove original item ${item.name}; move to Safe Folder was cancelled",
-          )
-        }
 
-        moved +=
-          SafeFolderMovedIn(
-            originalPath = item.rawPath,
-            safePath = "${FsPath.SAFE_ROOT}$slotId/${item.name}",
-            name = item.name,
-            isDir = item.isDir,
-          )
-      } catch (t: Throwable) {
-        if (!committed) {
-          runCatching { FileInfo.deleteTree(slotDir) }
+          // Verify every written file matches its SHA-256 and byte count after fsync.
+          verifyManifestFilesOnDisk(manifestFiles)
+          if (!item.isLocal) {
+            val dstMetrics = measureLocalTreeNoFollow(dstRoot, depth = 0)
+            if (
+              dstMetrics.fileCount != item.metrics.fileCount ||
+                dstMetrics.dirCount != item.metrics.dirCount
+            ) {
+              throw IOException("Integrity verification failed while copying ${item.name}")
+            }
+          }
+
+          val meta =
+            SlotMeta(
+              slotId = slotId,
+              rootName = item.name,
+              origPath = item.rawPath,
+              addedAtMs = System.currentTimeMillis(),
+              origModifiedMs = item.origModifiedMs,
+              isDir = item.isDir,
+            )
+          writeMetaAtomically(slotDir, meta)
+
+          if (stagingFile.exists() && !stagingFile.delete()) {
+            throw IOException("Couldn't finalize Safe Folder staging marker")
+          }
+          fsyncDirectory(slotDir)
+          committed = true
+
+          // Committed! NEVER roll back slotDir from this point onward (C1).
+          var skippedNewOrModified = false
+          if (!copyOnly) {
+            if (item.isLocal) {
+              val cleanup = deleteLocalSourcesFromManifest(manifestFiles, manifestDirsBottomUp)
+              skippedNewOrModified = cleanup.skippedNewOrModified
+              if (cleanup.failedToDeletePaths.isNotEmpty()) {
+                leftoverOriginals += cleanup.failedToDeletePaths
+              }
+            } else {
+              val fs = repo!!.fs(item.rawPath)
+              val removed =
+                runCatching { fs.delete(item.rawPath) }.isSuccess &&
+                  !runCatching { fs.exists(item.rawPath) }.getOrDefault(true)
+              if (!removed) {
+                leftoverOriginals += item.rawPath
+              }
+            }
+          }
+
+          moved +=
+            SafeFolderMovedIn(
+              originalPath = item.rawPath,
+              safePath = "${FsPath.SAFE_ROOT}$slotId/${item.name}",
+              name = item.name,
+              isDir = item.isDir,
+              copyOnly = copyOnly,
+              hasSkippedNewOrModifiedFiles = skippedNewOrModified,
+            )
+        } catch (e: CancellationException) {
+          if (!committed) runCatching { FileInfo.deleteTree(slotDir) }
+          throw e
+        } catch (t: Throwable) {
+          if (!committed) {
+            runCatching { FileInfo.deleteTree(slotDir) }
+          }
+          failures +=
+            SafeFolderTransferFailure(
+              sourcePath = item.rawPath,
+              name = item.name,
+              reason = t.message ?: "Failed to move ${item.name}",
+            )
+        } finally {
+          activeSlotIds -= slotId
         }
-        throw t
+      } else {
+        // Single-phase direct subfolder transfer into existing slot (M6).
+        val parentSlotId = subfolderTarget.slotId
+        val substageName = ".substage_${randomHex(12)}"
+        val substageDir = File(subfolderTarget.slotDir, substageName)
+        val substagePayload = File(substageDir, item.name)
+        var committed = false
+
+        activeSlotIds += parentSlotId
+        try {
+          if (!substageDir.mkdirs()) {
+            throw IOException("Couldn't allocate Safe Folder staging folder")
+          }
+          val manifestFiles = ArrayList<CopiedFileManifestEntry>()
+          val manifestDirsBottomUp = ArrayList<File>()
+          if (item.isLocal) {
+            copyLocalTreeWithSha256Sync(
+              src = item.localFile!!,
+              dst = substagePayload,
+              depth = 0,
+              copiedFiles = manifestFiles,
+              copiedDirsBottomUp = manifestDirsBottomUp,
+            )
+          } else {
+            copyRepoTreeWithSha256Sync(
+              repo = repo!!,
+              srcPath = item.rawPath,
+              isDir = item.isDir,
+              expectedSize = if (item.isDir) -1L else item.metrics.totalBytes,
+              modifiedMs = item.origModifiedMs,
+              dst = substagePayload,
+              depth = 0,
+            )
+          }
+          verifyManifestFilesOnDisk(manifestFiles)
+
+          val destChild = allocateCollisionFreeDestination(subfolderTarget.physicalFile, item.name)
+          if (!substagePayload.renameTo(destChild)) {
+            throw IOException("Couldn't commit ${item.name} into Safe Folder subfolder")
+          }
+          fsyncDirectory(subfolderTarget.physicalFile)
+          runCatching { FileInfo.deleteTree(substageDir) }
+
+          val childSafePath = "${subfolderTarget.safePath.trimEnd('/')}/${destChild.name}"
+          val slotPrefix = "${FsPath.SAFE_ROOT}$parentSlotId/${subfolderTarget.meta.rootName}"
+          val relInSlot = childSafePath.removePrefix(slotPrefix).trim('/')
+          if (relInSlot.isNotEmpty()) {
+            val latestMeta = readSlotMeta(subfolderTarget.slotDir) ?: subfolderTarget.meta
+            val updatedOrigins =
+              LinkedHashMap(latestMeta.itemOrigins).apply {
+                put(relInSlot, item.rawPath)
+              }
+            writeMetaAtomically(
+              subfolderTarget.slotDir,
+              latestMeta.copy(itemOrigins = updatedOrigins),
+            )
+          }
+          committed = true
+
+          var skippedNewOrModified = false
+          if (!copyOnly) {
+            if (item.isLocal) {
+              val cleanup = deleteLocalSourcesFromManifest(manifestFiles, manifestDirsBottomUp)
+              skippedNewOrModified = cleanup.skippedNewOrModified
+              if (cleanup.failedToDeletePaths.isNotEmpty()) {
+                leftoverOriginals += cleanup.failedToDeletePaths
+              }
+            } else {
+              val fs = repo!!.fs(item.rawPath)
+              val removed =
+                runCatching { fs.delete(item.rawPath) }.isSuccess &&
+                  !runCatching { fs.exists(item.rawPath) }.getOrDefault(true)
+              if (!removed) {
+                leftoverOriginals += item.rawPath
+              }
+            }
+          }
+
+          moved +=
+            SafeFolderMovedIn(
+              originalPath = item.rawPath,
+              safePath = childSafePath,
+              name = destChild.name,
+              isDir = item.isDir,
+              copyOnly = copyOnly,
+              hasSkippedNewOrModifiedFiles = skippedNewOrModified,
+            )
+        } catch (e: CancellationException) {
+          if (!committed) runCatching { FileInfo.deleteTree(substageDir) }
+          throw e
+        } catch (t: Throwable) {
+          if (!committed) runCatching { FileInfo.deleteTree(substageDir) }
+          failures +=
+            SafeFolderTransferFailure(
+              sourcePath = item.rawPath,
+              name = item.name,
+              reason = t.message ?: "Failed to move ${item.name}",
+            )
+        } finally {
+          activeSlotIds -= parentSlotId
+        }
       }
     }
+
     onProgress(prepared.size, prepared.size, "")
-    return moved
+
+    if (failures.isNotEmpty() || leftoverOriginals.isNotEmpty()) {
+      val msg =
+        when {
+          failures.isNotEmpty() && moved.isEmpty() -> failures.first().reason
+          leftoverOriginals.isNotEmpty() && failures.isEmpty() -> {
+            val unit = if (leftoverOriginals.size == 1) "item" else "items"
+            "Saved to Safe Folder, but ${leftoverOriginals.size} original $unit couldn't be removed"
+          }
+          else -> {
+            val unit = if (moved.size == 1) "item" else "items"
+            "Moved ${moved.size} $unit; ${failures.size} failed"
+          }
+        }
+      throw SafeFolderPartialMoveException(
+        message = msg,
+        moved = moved,
+        leftoverOriginals = leftoverOriginals,
+        failures = failures,
+      )
+    }
+    return@withLock moved
   }
 
   /**
-   * Atomically moves items out of Safe Folder back to their recorded original folder (or
+   * Atomically moves items out of Safe Folder back to their recorded original folder (or validated
    * [explicitDestDir] when provided, falling back to [fallbackDir] if the original volume is
-   * unmounted or invalid), auto-disambiguating filename collisions so existing files are never
-   * overwritten.
+   * unmounted or invalid), staging inside `<volumeRoot>/.wayfinder-staging/` with random temp
+   * names, SHA-256 verification, and atomic no-overwrite commit.
    */
   suspend fun moveOutOfSafeFolder(
     safePaths: List<String>,
@@ -598,64 +1229,79 @@ class SafeFolderManager(
     validRestoreRoots: Collection<String>,
     explicitDestDir: File? = null,
     onProgress: (doneItems: Int, totalItems: Int, currentName: String) -> Unit = { _, _, _ -> },
-  ): List<SafeFolderMovedOut> {
-    if (safePaths.isEmpty()) return emptyList()
+  ): List<SafeFolderMovedOut> = vaultMutex.withLock {
+    if (safePaths.isEmpty()) return@withLock emptyList()
     val distinct = deduplicateNestedSafePaths(safePaths)
     val targets = distinct.map { path ->
-      (resolveTarget(path) as? ResolvedTarget.ExistingItem)
-        ?: throw IOException("Safe Folder item no longer exists")
+      when (val r = resolveTarget(path)) {
+        is ResolvedTarget.ExistingItem -> r
+        is ResolvedTarget.Ambiguous -> throw SafeFolderAmbiguousPathException(r.name)
+        else -> throw IOException("Safe Folder item no longer exists")
+      }
     }
 
     val results = ArrayList<SafeFolderMovedOut>(targets.size)
+    val failures = ArrayList<SafeFolderTransferFailure>()
+
     for ((index, target) in targets.withIndex()) {
       currentCoroutineContext().ensureActive()
       val itemName = target.physicalFile.name
+      val itemIsDir = FileInfo.isDirectoryNoFollow(target.physicalFile.path)
       onProgress(index, targets.size, itemName)
 
-      val srcMetrics = measureLocalTreeNoFollow(target.physicalFile, depth = 0)
-      val (destParent, usedFallback) =
-        resolveRestoreParentDir(
-          target = target,
-          explicitDestDir = explicitDestDir,
-          fallbackDir = fallbackDir,
-          validRestoreRoots = validRestoreRoots,
-        )
-      if (!destParent.exists() && !destParent.mkdirs()) {
-        throw IOException("Couldn't create destination folder ${destParent.name}")
-      }
-      if (!FileInfo.isDirectoryNoFollow(destParent.path) || FileInfo.isSymlink(destParent.path)) {
-        throw IOException("Unsafe destination folder")
-      }
-
-      checkFreeSpace(destParent, srcMetrics.totalBytes, includeVaultHeadroom = false)
-
-      val finalTarget = allocateCollisionFreeDestination(destParent, itemName)
-      val tempStageName = FileOperations.buildTempSiblingName("wf-safe-out", finalTarget.name)
-      val tempStage = File(destParent, tempStageName)
-
+      var tempStage: File? = null
+      var tempStageName: String? = null
       var restoredSuccess = false
+      activeSlotIds += target.slotId
       try {
-        copyLocalTreeWithSync(target.physicalFile, tempStage, depth = 0)
-        val stagedMetrics = measureLocalTreeNoFollow(tempStage, depth = 0)
-        if (
-          stagedMetrics.fileCount != srcMetrics.fileCount ||
-            stagedMetrics.dirCount != srcMetrics.dirCount ||
-            stagedMetrics.totalBytes != srcMetrics.totalBytes
-        ) {
-          throw IOException("Integrity verification failed while restoring $itemName")
+        val srcMetrics = measureLocalTreeNoFollow(target.physicalFile, depth = 0)
+        val (destParent, usedFallback) =
+          resolveRestoreParentDir(
+            target = target,
+            explicitDestDir = explicitDestDir,
+            fallbackDir = fallbackDir,
+            validRestoreRoots = validRestoreRoots,
+          )
+        if (!destParent.exists() && !destParent.mkdirs()) {
+          throw IOException("Couldn't create destination folder ${destParent.name}")
+        }
+        if (!FileInfo.isDirectoryNoFollow(destParent.path) || FileInfo.isSymlink(destParent.path)) {
+          throw IOException("Unsafe destination folder")
         }
 
-        // Re-allocate collision-free target right before atomic rename in case another file
-        // appeared concurrently.
+        checkFreeSpace(
+          destParent,
+          srcMetrics.requiredBytesWithOverhead(),
+          includeVaultHeadroom = false,
+        )
+
+        val stagingDir = resolveVolumeStagingDir(destParent, validRestoreRoots)
+        val randomStageName = "stage_${randomHex(16)}.tmp"
+        tempStageName = randomStageName
+        activeStagingFileNames += randomStageName
+        val stageFile = File(stagingDir, randomStageName)
+        tempStage = stageFile
+
+        val manifestFiles = ArrayList<CopiedFileManifestEntry>()
+        val manifestDirsBottomUp = ArrayList<File>()
+        copyLocalTreeWithSha256Sync(
+          src = target.physicalFile,
+          dst = stageFile,
+          depth = 0,
+          copiedFiles = manifestFiles,
+          copiedDirsBottomUp = manifestDirsBottomUp,
+        )
+        verifyManifestFilesOnDisk(manifestFiles)
+
         val commitTarget =
-          if (finalTarget.exists() || FileInfo.isSymlink(finalTarget.path)) {
-            allocateCollisionFreeDestination(destParent, itemName)
-          } else {
-            finalTarget
-          }
-        if (!tempStage.renameTo(commitTarget)) {
-          throw IOException("Couldn't finalize restored item ${commitTarget.name}")
-        }
+          commitStagedRestoreWithoutOverwrite(
+            stageFile = stageFile,
+            destParent = destParent,
+            desiredName = itemName,
+            isDir = itemIsDir,
+          )
+        fsyncDirectory(destParent)
+
         val committedMetrics = measureLocalTreeNoFollow(commitTarget, depth = 0)
         if (committedMetrics != srcMetrics) {
           throw IOException("Post-commit verification failed for ${commitTarget.name}")
@@ -663,182 +1309,345 @@ class SafeFolderManager(
         restoredSuccess = true
 
         // Delete Safe Folder copy ONLY after destination is durably committed and verified.
-        SafeFolderDragGrantRegistry.revokeUnder(null, target.physicalFile)
+        SafeFolderDragGrantRegistry.revokeUnder(appContext, target.physicalFile)
         deleteExistingItem(target)
+        fsyncDirectory(itemsDir)
 
         results +=
           SafeFolderMovedOut(
             safePath = target.safePath,
             restoredPath = commitTarget.path,
             name = commitTarget.name,
-            isDir = target.physicalFile.isDirectory,
+            isDir = itemIsDir,
             usedFallbackDir = usedFallback,
           )
+      } catch (e: CancellationException) {
+        throw e
+      } catch (t: Throwable) {
+        failures +=
+          SafeFolderTransferFailure(
+            sourcePath = target.safePath,
+            name = itemName,
+            reason = t.message ?: "Couldn't restore $itemName",
+          )
       } finally {
-        if (!restoredSuccess && (tempStage.exists() || FileInfo.isSymlink(tempStage.path))) {
+        if (
+          !restoredSuccess &&
+            tempStage != null &&
+            (tempStage.exists() || FileInfo.isSymlink(tempStage.path))
+        ) {
           runCatching { FileInfo.deleteTree(tempStage) }
         }
+        if (tempStageName != null) activeStagingFileNames -= tempStageName
+        activeSlotIds -= target.slotId
       }
     }
     onProgress(targets.size, targets.size, "")
-    return results
+    if (failures.isNotEmpty()) {
+      val msg =
+        if (results.isEmpty()) {
+          failures.first().reason
+        } else {
+          val unit = if (results.size == 1) "item" else "items"
+          "Restored ${results.size} $unit; ${failures.size} failed"
+        }
+      throw SafeFolderPartialMoveOutException(msg, results, failures)
+    }
+    return@withLock results
+  }
+
+  /**
+   * Exports the entire Safe Folder as a WinZip AES-256 password-protected `.zip` archive in
+   * [destDir], staged inside `<volumeRoot>/.wayfinder-staging/` and committed atomically without
+   * leaving unencrypted files in public storage or modifying items inside Safe Folder.
+   */
+  suspend fun exportEncryptedBackupZip(
+    destDir: File,
+    password: String,
+    validRestoreRoots: Collection<String>,
+    onProgress: (doneItems: Int, totalItems: Int, currentName: String) -> Unit = { _, _, _ -> },
+  ): File = vaultMutex.withLock {
+    if (password.length < SafeFolderAuth.MIN_PASSWORD_LENGTH) {
+      throw IOException("Backup password is too short")
+    }
+    if (!isAllowedRestoreParent(destDir.path, validRestoreRoots)) {
+      throw IOException("Unsafe backup destination folder")
+    }
+    if (!destDir.exists() && !destDir.mkdirs()) {
+      throw IOException("Couldn't create destination folder ${destDir.name}")
+    }
+    val rootEntries = listRootSlots()
+    if (rootEntries.isEmpty()) {
+      throw IOException("Safe Folder is empty")
+    }
+
+    // Measure total bytes & items up front.
+    var totalBytes = 0L
+    var totalFiles = 0
+    val slotRoots = ArrayList<Pair<File, String>>(rootEntries.size)
+    val usedTopNames = HashSet<String>()
+    for (entry in rootEntries) {
+      val phys = resolvePhysicalEntry(entry.path) ?: continue
+      val m = measureLocalTreeNoFollow(phys, depth = 0)
+      totalBytes = saturatingAdd(totalBytes, m.requiredBytesWithOverhead())
+      totalFiles += m.fileCount
+      val uniqueEntryName = allocateUniqueZipName(entry.name, usedTopNames)
+      usedTopNames += uniqueEntryName
+      slotRoots += phys to uniqueEntryName
+    }
+    checkFreeSpace(destDir, totalBytes, includeVaultHeadroom = false)
+
+    val timestamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+    val desiredZipName = "SafeFolder-Backup-$timestamp.zip"
+    val stagingDir = resolveVolumeStagingDir(destDir, validRestoreRoots)
+    val stageName = "stage_${randomHex(16)}.tmp"
+    activeStagingFileNames += stageName
+    val stageZip = File(stagingDir, stageName)
+    var committed = false
+    try {
+      var doneFiles = 0
+      FileOutputStream(stageZip).use { rawOut ->
+        ZipWriter(
+            rawOut = rawOut,
+            level = ZipCompressionLevel.Normal,
+            password = password,
+          )
+          .use { zip ->
+            suspend fun addEntry(file: File, zipEntryName: String, depth: Int) {
+              currentCoroutineContext().ensureActive()
+              if (depth > FsPath.MAX_DEPTH) throw IOException("Folders are nested too deeply")
+              if (FileInfo.isSymlink(file.path)) return
+              if (FileInfo.isDirectoryNoFollow(file.path)) {
+                zip.addDirectory(zipEntryName, file.lastModified())
+                val kids = file.listFiles().orEmpty()
+                for (kid in kids) {
+                  if (!FsPath.isSafeName(kid.name) || FileInfo.isSymlink(kid.path)) continue
+                  if (kid.name.startsWith(".wf-safe-write-") && kid.name.endsWith(".tmp")) continue
+                  addEntry(kid, "$zipEntryName/${kid.name}", depth + 1)
+                }
+              } else if (FileInfo.isRegularFileNoFollow(file.path)) {
+                onProgress(doneFiles, totalFiles.coerceAtLeast(1), file.name)
+                zip.addFile(
+                  name = zipEntryName,
+                  modifiedMs = file.lastModified(),
+                  expectedSize = file.length().coerceAtLeast(0L),
+                  openInput = { FileInputStream(file).buffered(COPY_BUFFER_BYTES) },
+                  checkCancel = { currentCoroutineContext().ensureActive() },
+                  onBytesRead = {},
+                )
+                doneFiles++
+                onProgress(doneFiles, totalFiles.coerceAtLeast(1), file.name)
+              }
+            }
+            for ((phys, topName) in slotRoots) {
+              addEntry(phys, topName, 0)
+            }
+            zip.finish()
+          }
+        rawOut.flush()
+        runCatching { rawOut.fd.sync() }
+      }
+      val finalZip =
+        commitStagedRestoreWithoutOverwrite(
+          stageFile = stageZip,
+          destParent = destDir,
+          desiredName = desiredZipName,
+          isDir = false,
+        )
+      fsyncDirectory(destDir)
+      committed = true
+      finalZip
+    } finally {
+      if (!committed) runCatching { stageZip.delete() }
+      activeStagingFileNames -= stageName
+    }
   }
 
   /**
    * Creates a folder at `safe://<newFolderName>` or inside
    * `safe://slot_<id>/<dir>/<newFolderName>`.
    */
-  @Synchronized
-  fun mkdir(safePath: String): String {
-    val norm = FsPath.normalize(safePath)
-    if (norm == FsPath.SAFE_ROOT) return FsPath.SAFE_ROOT
-    return when (val target = resolveTarget(norm)) {
-      null -> throw IOException("Invalid Safe Folder path")
-      ResolvedTarget.VaultRoot -> FsPath.SAFE_ROOT
-      is ResolvedTarget.ExistingItem -> {
-        if (!FileInfo.isDirectoryNoFollow(target.physicalFile.path)) {
-          throw IOException("${target.physicalFile.name} already exists")
-        }
-        target.safePath
-      }
-      is ResolvedTarget.CreatableTarget -> {
-        FsPath.nameError(target.childName)?.let { throw IOException(it) }
-        val parentSlot = target.existingSlot
-        if (parentSlot != null) {
-          if (!FileInfo.isDirectoryNoFollow(parentSlot.physicalFile.path)) {
-            throw IOException("Parent is not a folder")
+  fun mkdir(safePath: String): String =
+    synchronized(ioLock) {
+      val norm = FsPath.normalize(safePath)
+      if (norm == FsPath.SAFE_ROOT) return FsPath.SAFE_ROOT
+      when (val target = resolveTarget(norm)) {
+        null -> throw IOException("Invalid Safe Folder path")
+        is ResolvedTarget.Ambiguous -> throw SafeFolderAmbiguousPathException(target.name)
+        ResolvedTarget.VaultRoot -> FsPath.SAFE_ROOT
+        is ResolvedTarget.ExistingItem -> {
+          if (!FileInfo.isDirectoryNoFollow(target.physicalFile.path)) {
+            throw IOException("${target.physicalFile.name} already exists")
           }
-          val dir = File(parentSlot.physicalFile, target.childName)
-          if (!dir.mkdir()) throw IOException("Couldn't create folder ${target.childName}")
-          "${parentSlot.safePath.trimEnd('/')}/${target.childName}"
-        } else {
-          allocateEmptyTopLevelSlot(target.childName, isDir = true).second
+          target.safePath
+        }
+        is ResolvedTarget.CreatableTarget -> {
+          FsPath.nameError(target.childName)?.let { throw IOException(it) }
+          checkFreeSpace(itemsDir, BLOCK_OVERHEAD_PER_ENTRY_BYTES, includeVaultHeadroom = true)
+          val parentSlot = target.existingSlot
+          if (parentSlot != null) {
+            if (!FileInfo.isDirectoryNoFollow(parentSlot.physicalFile.path)) {
+              throw IOException("Parent is not a folder")
+            }
+            val dir = File(parentSlot.physicalFile, target.childName)
+            if (!dir.mkdir()) throw IOException("Couldn't create folder ${target.childName}")
+            fsyncDirectory(parentSlot.physicalFile)
+            "${parentSlot.safePath.trimEnd('/')}/${target.childName}"
+          } else {
+            allocateEmptyTopLevelSlot(target.childName, isDir = true).second
+          }
         }
       }
     }
-  }
 
   /** Creates an empty regular file at `safe://<name>` or inside an existing folder slot. */
-  @Synchronized
-  fun createFile(safePath: String): String {
-    val norm = FsPath.normalize(safePath)
-    return when (val target = resolveTarget(norm)) {
-      null,
-      ResolvedTarget.VaultRoot -> throw IOException("Invalid Safe Folder file path")
-      is ResolvedTarget.ExistingItem ->
-        throw IOException("${target.physicalFile.name} already exists")
-      is ResolvedTarget.CreatableTarget -> {
-        FsPath.nameError(target.childName)?.let { throw IOException(it) }
-        checkFreeSpace(itemsDir, 0L, includeVaultHeadroom = true)
-        val parentSlot = target.existingSlot
-        if (parentSlot != null) {
-          if (!FileInfo.isDirectoryNoFollow(parentSlot.physicalFile.path)) {
-            throw IOException("Parent is not a folder")
+  fun createFile(safePath: String): String =
+    synchronized(ioLock) {
+      val norm = FsPath.normalize(safePath)
+      when (val target = resolveTarget(norm)) {
+        null,
+        ResolvedTarget.VaultRoot -> throw IOException("Invalid Safe Folder file path")
+        is ResolvedTarget.Ambiguous -> throw SafeFolderAmbiguousPathException(target.name)
+        is ResolvedTarget.ExistingItem ->
+          throw IOException("${target.physicalFile.name} already exists")
+        is ResolvedTarget.CreatableTarget -> {
+          FsPath.nameError(target.childName)?.let { throw IOException(it) }
+          checkFreeSpace(itemsDir, BLOCK_OVERHEAD_PER_ENTRY_BYTES, includeVaultHeadroom = true)
+          val parentSlot = target.existingSlot
+          if (parentSlot != null) {
+            if (!FileInfo.isDirectoryNoFollow(parentSlot.physicalFile.path)) {
+              throw IOException("Parent is not a folder")
+            }
+            val f = File(parentSlot.physicalFile, target.childName)
+            if (!f.createNewFile()) throw IOException("Couldn't create ${target.childName}")
+            fsyncDirectory(parentSlot.physicalFile)
+            "${parentSlot.safePath.trimEnd('/')}/${target.childName}"
+          } else {
+            allocateEmptyTopLevelSlot(target.childName, isDir = false).second
           }
-          val f = File(parentSlot.physicalFile, target.childName)
-          if (!f.createNewFile()) throw IOException("Couldn't create ${target.childName}")
-          "${parentSlot.safePath.trimEnd('/')}/${target.childName}"
-        } else {
-          allocateEmptyTopLevelSlot(target.childName, isDir = false).second
         }
       }
     }
-  }
 
   /** Permanently deletes an item inside Safe Folder (never routing to public Trash). */
-  @Synchronized
-  fun deletePermanently(safePath: String, context: Context? = null) {
-    val target =
-      resolveTarget(safePath) as? ResolvedTarget.ExistingItem
-        ?: throw IOException("Safe Folder item no longer exists")
-    SafeFolderDragGrantRegistry.revokeUnder(context, target.physicalFile)
-    deleteExistingItem(target)
-  }
+  fun deletePermanently(safePath: String, context: Context? = null) =
+    synchronized(ioLock) {
+      val target =
+        when (val resolved = resolveTarget(safePath)) {
+          is ResolvedTarget.ExistingItem -> resolved
+          is ResolvedTarget.Ambiguous -> throw SafeFolderAmbiguousPathException(resolved.name)
+          else -> throw IOException("Safe Folder item no longer exists")
+        }
+      SafeFolderDragGrantRegistry.revokeUnder(context ?: appContext, target.physicalFile)
+      deleteExistingItem(target)
+      fsyncDirectory(
+        if (target.isSlotTopLevel) itemsDir else target.physicalFile.parentFile ?: itemsDir,
+      )
+    }
 
   /**
    * Renames a file or folder inside Safe Folder, updating slot `.meta` when renaming a top-level
    * item.
    */
-  @Synchronized
-  fun rename(safePath: String, newName: String, context: Context? = null): String {
-    FsPath.nameError(newName)?.let { throw IOException(it) }
-    val target =
-      resolveTarget(safePath) as? ResolvedTarget.ExistingItem
-        ?: throw IOException("Safe Folder item no longer exists")
-    val src = target.physicalFile
-    if (src.name == newName) return target.safePath
-    val dst = File(src.parentFile, newName)
-    if (dst.exists() || FileInfo.isSymlink(dst.path)) {
-      throw IOException("\"$newName\" already exists")
-    }
-    SafeFolderDragGrantRegistry.revokeUnder(context, src)
-    if (!src.renameTo(dst)) {
-      throw IOException("Couldn't rename ${src.name}")
-    }
-    return if (target.isSlotTopLevel) {
-      val origParent = FsPath.parent(target.meta.origPath)
-      val updatedOrig =
-        if (origParent != null && origParent != "/") {
-          "${origParent.trimEnd('/')}/$newName"
-        } else {
-          target.meta.origPath
+  fun rename(safePath: String, newName: String, context: Context? = null): String =
+    synchronized(ioLock) {
+      FsPath.nameError(newName)?.let { throw IOException(it) }
+      val target =
+        when (val resolved = resolveTarget(safePath)) {
+          is ResolvedTarget.ExistingItem -> resolved
+          is ResolvedTarget.Ambiguous -> throw SafeFolderAmbiguousPathException(resolved.name)
+          else -> throw IOException("Safe Folder item no longer exists")
         }
-      val updatedMeta = target.meta.copy(rootName = newName, origPath = updatedOrig)
-      writeMetaAtomically(target.slotDir, updatedMeta)
-      "${FsPath.SAFE_ROOT}${target.slotId}/$newName"
-    } else {
-      val parentSafe = FsPath.parent(target.safePath) ?: FsPath.SAFE_ROOT
-      "${parentSafe.trimEnd('/')}/$newName"
+      val src = target.physicalFile
+      if (src.name == newName) return target.safePath
+      val dst = File(src.parentFile, newName)
+      if (dst.exists() || FileInfo.isSymlink(dst.path)) {
+        throw IOException("\"$newName\" already exists")
+      }
+      SafeFolderDragGrantRegistry.revokeUnder(context ?: appContext, src)
+      if (!src.renameTo(dst)) {
+        throw IOException("Couldn't rename ${src.name}")
+      }
+      src.parentFile?.let(::fsyncDirectory)
+      if (target.isSlotTopLevel) {
+        val origParent = FsPath.parent(target.meta.origPath)
+        val updatedOrig =
+          if (origParent != null && origParent != "/") {
+            "${origParent.trimEnd('/')}/$newName"
+          } else {
+            target.meta.origPath
+          }
+        val updatedMeta = target.meta.copy(rootName = newName, origPath = updatedOrig)
+        writeMetaAtomically(target.slotDir, updatedMeta)
+        "${FsPath.SAFE_ROOT}${target.slotId}/$newName"
+      } else {
+        val parentSafe = FsPath.parent(target.safePath) ?: FsPath.SAFE_ROOT
+        "${parentSafe.trimEnd('/')}/$newName"
+      }
     }
-  }
 
   /** Opens a read stream for an existing regular file inside Safe Folder. */
   fun openInput(safePath: String): InputStream {
-    val file = resolveRegularFile(safePath) ?: throw IOException("Safe Folder file not found")
+    val target =
+      when (val resolved = resolveTarget(safePath)) {
+        is ResolvedTarget.ExistingItem -> resolved
+        is ResolvedTarget.Ambiguous -> throw SafeFolderAmbiguousPathException(resolved.name)
+        else -> throw IOException("Safe Folder file not found")
+      }
+    val file = target.physicalFile
+    if (FileInfo.isSymlink(file.path) || !FileInfo.isRegularFileNoFollow(file.path)) {
+      throw IOException("Safe Folder file not found")
+    }
     return FileInputStream(file).buffered(COPY_BUFFER_BYTES)
   }
 
   /**
    * Opens an atomic staged [OutputStream] for writing to `safe://...` (used by `FileOperations` for
    * copy/move/extract/compress inside Safe Folder). Discards staged bytes on
-   * [AbortableOutputStream.abort].
+   * [AbortableOutputStream.abort], uses randomized temp names (zero filename leak), and re-checks
+   * vault headroom periodically.
    */
-  fun openOutput(safePath: String): OutputStream {
-    val norm = FsPath.normalize(safePath)
-    checkFreeSpace(itemsDir, 0L, includeVaultHeadroom = true)
-    return when (val target = resolveTarget(norm)) {
-      null,
-      ResolvedTarget.VaultRoot -> throw IOException("Invalid Safe Folder output path")
-      is ResolvedTarget.ExistingItem -> {
-        if (FileInfo.isDirectoryNoFollow(target.physicalFile.path)) {
-          throw IOException("Cannot overwrite a folder with a file")
-        }
-        StagedOverwriteStream(target.physicalFile)
-      }
-      is ResolvedTarget.CreatableTarget -> {
-        FsPath.nameError(target.childName)?.let { throw IOException(it) }
-        val parentSlot = target.existingSlot
-        if (parentSlot != null) {
-          if (!FileInfo.isDirectoryNoFollow(parentSlot.physicalFile.path)) {
-            throw IOException("Parent is not a folder")
+  fun openOutput(safePath: String): OutputStream =
+    synchronized(ioLock) {
+      val norm = FsPath.normalize(safePath)
+      checkFreeSpace(itemsDir, BLOCK_OVERHEAD_PER_ENTRY_BYTES, includeVaultHeadroom = true)
+      when (val target = resolveTarget(norm)) {
+        null,
+        ResolvedTarget.VaultRoot -> throw IOException("Invalid Safe Folder output path")
+        is ResolvedTarget.Ambiguous -> throw SafeFolderAmbiguousPathException(target.name)
+        is ResolvedTarget.ExistingItem -> {
+          if (FileInfo.isDirectoryNoFollow(target.physicalFile.path)) {
+            throw IOException("Cannot overwrite a folder with a file")
           }
-          StagedOverwriteStream(File(parentSlot.physicalFile, target.childName))
-        } else {
-          StagedNewSlotOutputStream(target.childName)
+          StagedOverwriteStream(target.physicalFile)
+        }
+        is ResolvedTarget.CreatableTarget -> {
+          FsPath.nameError(target.childName)?.let { throw IOException(it) }
+          val parentSlot = target.existingSlot
+          if (parentSlot != null) {
+            if (!FileInfo.isDirectoryNoFollow(parentSlot.physicalFile.path)) {
+              throw IOException("Parent is not a folder")
+            }
+            StagedOverwriteStream(File(parentSlot.physicalFile, target.childName))
+          } else {
+            StagedNewSlotOutputStream(target.childName)
+          }
         }
       }
     }
-  }
 
-  /** Permanently wipes all files and metadata inside Safe Folder (used by Reset Safe Folder). */
-  @Synchronized
-  fun resetAll(context: Context? = null) {
-    SafeFolderDragGrantRegistry.revokeAll(context)
-    if (rootDir.exists() || FileInfo.isSymlink(rootDir.path)) {
-      FileInfo.deleteTree(rootDir)
+  /**
+   * Permanently wipes all files and metadata inside Safe Folder (used by authenticated Reset Safe
+   * Folder).
+   */
+  fun resetAll(context: Context? = null) =
+    synchronized(ioLock) {
+      SafeFolderDragGrantRegistry.revokeAll(context ?: appContext)
+      if (rootDir.exists() || FileInfo.isSymlink(rootDir.path)) {
+        FileInfo.deleteTree(rootDir)
+      }
+      ensureVaultDirs()
     }
-    ensureVaultDirs()
-  }
 
   // ---------------------------------------------------------------- Internal helpers
 
@@ -846,6 +1655,34 @@ class SafeFolderManager(
     val fileCount: Int,
     val dirCount: Int,
     val totalBytes: Long,
+  ) {
+    fun requiredBytesWithOverhead(): Long {
+      val entries = (fileCount.toLong() + dirCount.toLong() + 2L).coerceAtLeast(1L)
+      val overhead = entries * BLOCK_OVERHEAD_PER_ENTRY_BYTES
+      val sum = totalBytes + overhead
+      return if (((totalBytes xor sum) and (overhead xor sum)) < 0L) Long.MAX_VALUE else sum
+    }
+  }
+
+  private data class CopiedFileManifestEntry(
+    val srcFile: File,
+    val dstFile: File,
+    val size: Long,
+    val mtimeMs: Long,
+    val sha256: ByteArray,
+  )
+
+  private data class SourceCleanupOutcome(
+    val failedToDeletePaths: List<String>,
+    val skippedNewOrModified: Boolean,
+  )
+
+  private data class StagingMarkerInfo(
+    val rootName: String,
+    val origPath: String,
+    val origModifiedMs: Long,
+    val isDir: Boolean,
+    val copyOnly: Boolean,
   )
 
   private fun saturatingAdd(a: Long, b: Long): Long {
@@ -853,10 +1690,20 @@ class SafeFolderManager(
     return if (((a xor sum) and (b xor sum)) < 0L) Long.MAX_VALUE else sum
   }
 
+  private fun effectiveVaultHeadroom(targetDir: File): Long {
+    val configured = freeSpaceHeadroomBytes.coerceAtLeast(0L)
+    if (configured != DEFAULT_FREE_HEADROOM_BYTES) return configured
+    val totalPartition = defaultPartitionTotalBytes(targetDir)
+    val pctReserve =
+      if (totalPartition > 0L) totalPartition / PARTITION_RESERVE_PERCENT_DIVISOR else 0L
+    return maxOf(configured, pctReserve)
+  }
+
   private fun checkFreeSpace(targetDir: File, requiredBytes: Long, includeVaultHeadroom: Boolean) {
-    val headroom = if (includeVaultHeadroom) freeSpaceHeadroomBytes.coerceAtLeast(0L) else 0L
+    val headroom = if (includeVaultHeadroom) effectiveVaultHeadroom(targetDir) else 0L
     val neededWithReserve = saturatingAdd(requiredBytes.coerceAtLeast(0L), headroom)
-    val available = usableSpaceProvider(targetDir)
+    val available =
+      usableSpaceProvider?.invoke(targetDir) ?: defaultUsableSpace(targetDir, appContext)
     if (available < neededWithReserve) {
       throw SafeFolderInsufficientSpaceException(
         requiredBytes = neededWithReserve,
@@ -880,7 +1727,15 @@ class SafeFolderManager(
       if (FORBIDDEN_SYSTEM_PREFIXES.any { norm == it || norm.startsWith("$it/") }) {
         throw IOException("System and app-private files cannot be moved to Safe Folder")
       }
+      if (
+        norm.contains("/$VOLUME_STAGING_DIR_NAME/") || norm.endsWith("/$VOLUME_STAGING_DIR_NAME")
+      ) {
+        throw IOException("Temporary staging files cannot be moved to Safe Folder")
+      }
       if (validLocalOriginRoots.isNotEmpty()) {
+        if (isUnderVolumeAndroidDir(norm, validLocalOriginRoots)) {
+          throw IOException("App data folders under Android/ cannot be moved to Safe Folder")
+        }
         val canonSrc =
           runCatching { File(norm).canonicalFile }.getOrNull()
             ?: throw IOException("Invalid source path")
@@ -949,7 +1804,13 @@ class SafeFolderManager(
     return TreeMetrics(fileCount = files, dirCount = dirs, totalBytes = bytes)
   }
 
-  private suspend fun copyLocalTreeWithSync(src: File, dst: File, depth: Int) {
+  private suspend fun copyLocalTreeWithSha256Sync(
+    src: File,
+    dst: File,
+    depth: Int,
+    copiedFiles: MutableList<CopiedFileManifestEntry>,
+    copiedDirsBottomUp: MutableList<File>,
+  ) {
     currentCoroutineContext().ensureActive()
     if (depth > FsPath.MAX_DEPTH) throw IOException("Folder nesting is too deep")
     if (FileInfo.isSymlink(src.path)) {
@@ -962,16 +1823,26 @@ class SafeFolderManager(
       val kids = src.listFiles() ?: throw IOException("Can't read folder ${src.name}")
       for (kid in kids) {
         FsPath.nameError(kid.name)?.let { throw IOException(it) }
-        copyLocalTreeWithSync(kid, File(dst, kid.name), depth + 1)
+        copyLocalTreeWithSha256Sync(
+          src = kid,
+          dst = File(dst, kid.name),
+          depth = depth + 1,
+          copiedFiles = copiedFiles,
+          copiedDirsBottomUp = copiedDirsBottomUp,
+        )
       }
       val mtime = src.lastModified()
       if (mtime > 0L) runCatching { dst.setLastModified(mtime) }
+      fsyncDirectory(dst)
+      copiedDirsBottomUp += src
       return
     }
     if (!FileInfo.isRegularFileNoFollow(src.path)) {
       throw IOException("Unsupported special file ${src.name}")
     }
-    val expectedBytes = src.length().coerceAtLeast(0L)
+    val preSize = src.length().coerceAtLeast(0L)
+    val preMtime = src.lastModified()
+    val digest = MessageDigest.getInstance("SHA-256")
     var copiedBytes = 0L
     FileInputStream(src).use { input ->
       FileOutputStream(dst).use { output ->
@@ -981,6 +1852,7 @@ class SafeFolderManager(
           val read = input.read(buf)
           if (read < 0) break
           if (read > 0) {
+            digest.update(buf, 0, read)
             output.write(buf, 0, read)
             copiedBytes += read
           }
@@ -989,17 +1861,106 @@ class SafeFolderManager(
         runCatching { output.fd.sync() }
       }
     }
-    if (copiedBytes != expectedBytes || dst.length() != expectedBytes) {
+    val postSize = src.length().coerceAtLeast(0L)
+    val postMtime = src.lastModified()
+    if (copiedBytes != preSize || dst.length() != copiedBytes) {
       throw IOException("Size mismatch while copying ${src.name}")
     }
-    val mtime = src.lastModified()
-    if (mtime > 0L) runCatching { dst.setLastModified(mtime) }
+    if (postMtime > 0L) runCatching { dst.setLastModified(postMtime) }
+    copiedFiles +=
+      CopiedFileManifestEntry(
+        srcFile = src,
+        dstFile = dst,
+        size = if (postSize == copiedBytes) postSize else copiedBytes,
+        mtimeMs = if (postMtime == preMtime) preMtime else postMtime,
+        sha256 = digest.digest(),
+      )
   }
 
-  private suspend fun copyRepoTreeWithSync(
+  private suspend fun verifyManifestFilesOnDisk(manifestFiles: List<CopiedFileManifestEntry>) {
+    val buf = ByteArray(COPY_BUFFER_BYTES)
+    for (entry in manifestFiles) {
+      currentCoroutineContext().ensureActive()
+      if (!FileInfo.isRegularFileNoFollow(entry.dstFile.path)) {
+        throw IOException("Verification failed: ${entry.dstFile.name} is missing")
+      }
+      val digest = MessageDigest.getInstance("SHA-256")
+      var readTotal = 0L
+      FileInputStream(entry.dstFile).use { input ->
+        while (true) {
+          currentCoroutineContext().ensureActive()
+          val n = input.read(buf)
+          if (n < 0) break
+          if (n > 0) {
+            digest.update(buf, 0, n)
+            readTotal += n
+          }
+        }
+      }
+      if (readTotal != entry.size || !MessageDigest.isEqual(digest.digest(), entry.sha256)) {
+        throw IOException("SHA-256 verification failed for ${entry.dstFile.name}")
+      }
+    }
+  }
+
+  private fun deleteLocalSourcesFromManifest(
+    manifestFiles: List<CopiedFileManifestEntry>,
+    manifestDirsBottomUp: List<File>,
+  ): SourceCleanupOutcome {
+    val failedToDelete = ArrayList<String>()
+    var skippedNewOrModified = false
+
+    // 1. Delete ONLY regular files recorded in the copy manifest whose size & mtime still match.
+    for (entry in manifestFiles) {
+      val f = entry.srcFile
+      if (!f.exists() && !FileInfo.isSymlink(f.path)) continue
+      if (FileInfo.isSymlink(f.path) || !FileInfo.isRegularFileNoFollow(f.path)) {
+        skippedNewOrModified = true
+        continue
+      }
+      val curSize = f.length().coerceAtLeast(0L)
+      val curMtime = f.lastModified()
+      if (curSize != entry.size || curMtime != entry.mtimeMs) {
+        // File changed in-place after we copied it: keep the newer original intact!
+        skippedNewOrModified = true
+        continue
+      }
+      if (!f.delete() && f.exists()) {
+        failedToDelete += f.path
+      }
+    }
+
+    // 2. Remove directories bottom-up ONLY if completely empty (never recursive).
+    for (dir in manifestDirsBottomUp) {
+      if (!dir.exists() || FileInfo.isSymlink(dir.path)) continue
+      val remaining = dir.list()
+      if (remaining == null) {
+        failedToDelete += dir.path
+      } else if (remaining.isEmpty()) {
+        if (!dir.delete() && dir.exists()) {
+          failedToDelete += dir.path
+        }
+      } else {
+        // Non-empty directory: either contains a newly created/modified file (safe to keep!)
+        // or a file whose deletion already failed and was recorded in failedToDelete.
+        val hasFailedChild = failedToDelete.any { FsPath.isWithin(dir.path, it) }
+        if (!hasFailedChild) {
+          skippedNewOrModified = true
+        }
+      }
+    }
+
+    return SourceCleanupOutcome(
+      failedToDeletePaths = failedToDelete,
+      skippedNewOrModified = skippedNewOrModified,
+    )
+  }
+
+  private suspend fun copyRepoTreeWithSha256Sync(
     repo: FileRepository,
     srcPath: String,
     isDir: Boolean,
+    expectedSize: Long,
     modifiedMs: Long,
     dst: File,
     depth: Int,
@@ -1014,18 +1975,22 @@ class SafeFolderManager(
       for (kid in kids) {
         if (kid.isLink) throw IOException("Symbolic links cannot be moved into Safe Folder")
         FsPath.nameError(kid.name)?.let { throw IOException(it) }
-        copyRepoTreeWithSync(
-          repo,
-          kid.path,
-          kid.isDir,
-          kid.modified,
-          File(dst, kid.name),
-          depth + 1,
+        copyRepoTreeWithSha256Sync(
+          repo = repo,
+          srcPath = kid.path,
+          isDir = kid.isDir,
+          expectedSize = if (kid.isDir) -1L else kid.size,
+          modifiedMs = kid.modified,
+          dst = File(dst, kid.name),
+          depth = depth + 1,
         )
       }
       if (modifiedMs > 0L) runCatching { dst.setLastModified(modifiedMs) }
+      fsyncDirectory(dst)
       return
     }
+    val digest = MessageDigest.getInstance("SHA-256")
+    var copiedBytes = 0L
     repo.fs(srcPath).openInput(srcPath).use { input ->
       FileOutputStream(dst).use { output ->
         val buf = ByteArray(COPY_BUFFER_BYTES)
@@ -1033,13 +1998,110 @@ class SafeFolderManager(
           currentCoroutineContext().ensureActive()
           val read = input.read(buf)
           if (read < 0) break
-          if (read > 0) output.write(buf, 0, read)
+          if (read > 0) {
+            digest.update(buf, 0, read)
+            output.write(buf, 0, read)
+            copiedBytes += read
+          }
         }
         output.flush()
         runCatching { output.fd.sync() }
       }
     }
+    if (expectedSize >= 0L && copiedBytes != expectedSize) {
+      throw IOException("Size mismatch while copying ${dst.name}")
+    }
+    // Re-read dst to verify written bytes & SHA-256 on disk.
+    val verifyDigest = MessageDigest.getInstance("SHA-256")
+    var verifyBytes = 0L
+    FileInputStream(dst).use { input ->
+      val buf = ByteArray(COPY_BUFFER_BYTES)
+      while (true) {
+        currentCoroutineContext().ensureActive()
+        val n = input.read(buf)
+        if (n < 0) break
+        if (n > 0) {
+          verifyDigest.update(buf, 0, n)
+          verifyBytes += n
+        }
+      }
+    }
+    if (
+      verifyBytes != copiedBytes || !MessageDigest.isEqual(verifyDigest.digest(), digest.digest())
+    ) {
+      throw IOException("SHA-256 verification failed while copying ${dst.name}")
+    }
     if (modifiedMs > 0L) runCatching { dst.setLastModified(modifiedMs) }
+  }
+
+  private fun resolveVolumeStagingDir(
+    destParent: File,
+    validRestoreRoots: Collection<String>,
+  ): File {
+    val normDest = FsPath.normalize(destParent.path)
+    val matchingRoot =
+      validRestoreRoots
+        .map { FsPath.normalize(it) }
+        .sortedByDescending { it.length }
+        .firstOrNull { root -> FsPath.isWithin(root, normDest) }
+    if (matchingRoot != null) {
+      val stagingDir = File(matchingRoot, VOLUME_STAGING_DIR_NAME)
+      if ((stagingDir.isDirectory || stagingDir.mkdirs()) && !FileInfo.isSymlink(stagingDir.path)) {
+        val nomedia = File(stagingDir, ".nomedia")
+        if (!nomedia.exists()) runCatching { nomedia.createNewFile() }
+        return stagingDir
+      }
+    }
+    return destParent
+  }
+
+  /**
+   * Commits [stageFile] into [destParent] without ever clobbering an existing file:
+   * - For regular files, prefers atomic no-overwrite `Files.createLink` + unlink (retrying on
+   *   `FileAlreadyExistsException`), falling back to collision-checked `renameTo` only when hard
+   *   links are unsupported on the filesystem (e.g. FAT32/FUSE).
+   * - For directories, allocates a collision-free name and renames atomically (POSIX `rename` never
+   *   overwrites a non-empty directory).
+   */
+  private fun commitStagedRestoreWithoutOverwrite(
+    stageFile: File,
+    destParent: File,
+    desiredName: String,
+    isDir: Boolean,
+  ): File {
+    val cleanName = desiredName.takeIf { FsPath.nameError(it) == null } ?: "restored_item"
+    val (stem, ext) = splitNameAndExt(cleanName)
+
+    for (attempt in 0..MAX_RESTORE_DISAMBIGUATIONS) {
+      val candidateName =
+        if (attempt == 0) cleanName else buildBoundedDisambiguatedName(stem, ext, attempt)
+      val candidate = File(destParent, candidateName)
+      if (candidate.exists() || FileInfo.isSymlink(candidate.path)) continue
+
+      if (!isDir) {
+        try {
+          Files.createLink(candidate.toPath(), stageFile.toPath())
+          runCatching { stageFile.delete() }
+          return candidate
+        } catch (_: FileAlreadyExistsException) {
+          continue
+        } catch (_: UnsupportedOperationException) {
+          // Filesystem doesn't support hard links -> fall through to atomic renameTo.
+        } catch (_: SecurityException) {
+          // Fall through to renameTo.
+        } catch (_: IOException) {
+          // E.g. EPERM/EXDEV on Android FUSE / FAT32 -> fall through to renameTo.
+        }
+      }
+
+      if (candidate.exists() || FileInfo.isSymlink(candidate.path)) continue
+      if (stageFile.renameTo(candidate)) {
+        return candidate
+      }
+      if (candidate.exists()) continue
+      throw IOException("Couldn't finalize restored item ${candidate.name}")
+    }
+    throw IOException("Couldn't find an available filename to restore $cleanName")
   }
 
   private fun resolveRestoreParentDir(
@@ -1049,6 +2111,12 @@ class SafeFolderManager(
     validRestoreRoots: Collection<String>,
   ): Pair<File, Boolean> {
     if (explicitDestDir != null) {
+      if (
+        validRestoreRoots.isNotEmpty() &&
+          !isAllowedRestoreParent(explicitDestDir.path, validRestoreRoots)
+      ) {
+        throw IOException("Unsafe destination folder")
+      }
       return explicitDestDir to false
     }
     val origFull = originalPathOf(target.safePath)
@@ -1063,7 +2131,7 @@ class SafeFolderManager(
     return fallbackDir to true
   }
 
-  private fun isAllowedRestoreParent(
+  internal fun isAllowedRestoreParent(
     parentPath: String,
     validRestoreRoots: Collection<String>,
   ): Boolean {
@@ -1071,7 +2139,10 @@ class SafeFolderManager(
     val norm = FsPath.normalize(parentPath)
     if (norm.split('/').any { it == ".." }) return false
     if (LocalUriResolver.isTrashPath(norm) || isPhysicalSafePath(norm)) return false
+    if (norm.contains("/$VOLUME_STAGING_DIR_NAME/") || norm.endsWith("/$VOLUME_STAGING_DIR_NAME"))
+      return false
     if (FORBIDDEN_SYSTEM_PREFIXES.any { norm == it || norm.startsWith("$it/") }) return false
+    if (isUnderVolumeAndroidDir(norm, validRestoreRoots)) return false
 
     for (root in validRestoreRoots) {
       val normRoot = FsPath.normalize(root)
@@ -1106,6 +2177,17 @@ class SafeFolderManager(
       if (!candidate.exists() && !FileInfo.isSymlink(candidate.path)) return candidate
     }
     throw IOException("Couldn't find an available filename to restore $cleanName")
+  }
+
+  private fun allocateUniqueZipName(desiredName: String, used: Set<String>): String {
+    val clean = desiredName.takeIf { FsPath.nameError(it) == null } ?: "item"
+    if (clean !in used) return clean
+    val (stem, ext) = splitNameAndExt(clean)
+    for (n in 1..MAX_EXPORT_NAME_DISAMBIGUATIONS) {
+      val cand = buildBoundedDisambiguatedName(stem, ext, n)
+      if (cand !in used) return cand
+    }
+    throw IOException("Couldn't allocate unique archive entry name for $clean")
   }
 
   private fun splitNameAndExt(name: String): Pair<String, String> {
@@ -1161,11 +2243,12 @@ class SafeFolderManager(
     val payloadDir = File(slotDir, PAYLOAD_DIR)
     val itemFile = File(payloadDir, name)
     var committed = false
+    activeSlotIds += slotId
     try {
       if (!slotDir.mkdirs() || !payloadDir.mkdirs()) {
         throw IOException("Couldn't allocate Safe Folder slot")
       }
-      staging.writeText("staging")
+      writeStagingMarker(staging, name, "", System.currentTimeMillis(), isDir, copyOnly = true)
       val created = if (isDir) itemFile.mkdir() else itemFile.createNewFile()
       if (!created) throw IOException("Couldn't create $name")
       val now = System.currentTimeMillis()
@@ -1183,10 +2266,13 @@ class SafeFolderManager(
       if (staging.exists() && !staging.delete()) {
         throw IOException("Couldn't commit Safe Folder slot")
       }
+      fsyncDirectory(slotDir)
+      fsyncDirectory(itemsDir)
       committed = true
       return itemFile to "${FsPath.SAFE_ROOT}$slotId/$name"
     } finally {
       if (!committed) runCatching { FileInfo.deleteTree(slotDir) }
+      activeSlotIds -= slotId
     }
   }
 
@@ -1274,23 +2360,27 @@ class SafeFolderManager(
 
     // Direct path under `safe://<name>` (e.g. from `FsPath.child(FsPath.SAFE_ROOT, name)` in
     // FileOperations).
-    if (segs.size == 1) {
-      val directName = segs[0]
-      findTopLevelSlotByName(directName, canonicalItems)?.let {
-        return it
-      }
-      return ResolvedTarget.CreatableTarget(existingSlot = null, childName = directName)
+    // Fail closed as ResolvedTarget.Ambiguous whenever >1 top-level slot shares the same display
+    // name (H3).
+    val matchingSlots = findAllTopLevelSlotsByName(segs[0], canonicalItems)
+    if (matchingSlots.size > 1) {
+      return ResolvedTarget.Ambiguous(segs[0])
     }
-    val topSlot = findTopLevelSlotByName(segs[0], canonicalItems) ?: return null
+    if (segs.size == 1) {
+      return matchingSlots.firstOrNull()
+        ?: ResolvedTarget.CreatableTarget(existingSlot = null, childName = segs[0])
+    }
+    val topSlot = matchingSlots.firstOrNull() ?: return null
     val rewritten = "${topSlot.safePath}/${segs.drop(1).joinToString("/")}"
     return resolveTarget(rewritten)
   }
 
-  private fun findTopLevelSlotByName(
+  private fun findAllTopLevelSlotsByName(
     name: String,
     canonicalItems: File,
-  ): ResolvedTarget.ExistingItem? {
-    val slots = itemsDir.listFiles() ?: return null
+  ): List<ResolvedTarget.ExistingItem> {
+    val slots = itemsDir.listFiles() ?: return emptyList()
+    val matches = ArrayList<ResolvedTarget.ExistingItem>(2)
     for (slotDir in slots.sortedBy { it.name }) {
       if (!FsPath.SAFE_SLOT_REGEX.matches(slotDir.name)) continue
       if (FileInfo.isSymlink(slotDir.path) || !FileInfo.isDirectoryNoFollow(slotDir.path)) continue
@@ -1300,17 +2390,18 @@ class SafeFolderManager(
       if (payloadRoot.name == name) {
         val canonicalCur = runCatching { payloadRoot.canonicalFile }.getOrNull() ?: continue
         if (!isCanonicalStrictlyInside(canonicalItems, canonicalCur)) continue
-        return ResolvedTarget.ExistingItem(
-          slotId = slotDir.name,
-          slotDir = slotDir,
-          meta = meta.copy(rootName = payloadRoot.name),
-          physicalFile = payloadRoot,
-          safePath = "${FsPath.SAFE_ROOT}${slotDir.name}/${payloadRoot.name}",
-          isSlotTopLevel = true,
-        )
+        matches +=
+          ResolvedTarget.ExistingItem(
+            slotId = slotDir.name,
+            slotDir = slotDir,
+            meta = meta.copy(rootName = payloadRoot.name),
+            physicalFile = payloadRoot,
+            safePath = "${FsPath.SAFE_ROOT}${slotDir.name}/${payloadRoot.name}",
+            isSlotTopLevel = true,
+          )
       }
     }
-    return null
+    return matches
   }
 
   private fun resolvePayloadRoot(slotDir: File, meta: SlotMeta): File? {
@@ -1327,7 +2418,11 @@ class SafeFolderManager(
         return expected
       }
     }
-    val single = payloadDir.listFiles()?.singleOrNull() ?: return null
+    val single =
+      payloadDir
+        .listFiles()
+        ?.filter { !(it.name.startsWith(".wf-safe-write-") && it.name.endsWith(".tmp")) }
+        ?.singleOrNull() ?: return null
     if (!FsPath.isSafeName(single.name) || FileInfo.isSymlink(single.path)) return null
     if (!FileInfo.isRegularFileNoFollow(single.path) && !FileInfo.isDirectoryNoFollow(single.path))
       return null
@@ -1353,6 +2448,50 @@ class SafeFolderManager(
     )
   }
 
+  private fun writeStagingMarker(
+    stagingFile: File,
+    rootName: String,
+    origPath: String,
+    origModifiedMs: Long,
+    isDir: Boolean,
+    copyOnly: Boolean,
+  ) {
+    val json =
+      JSONObject()
+        .apply {
+          put("v", 1)
+          put("rootName", rootName)
+          put("origPath", origPath)
+          put("origModifiedMs", origModifiedMs)
+          put("isDir", isDir)
+          put("copyOnly", copyOnly)
+        }
+        .toString()
+    FileOutputStream(stagingFile).use { out ->
+      out.write(json.toByteArray(Charsets.UTF_8))
+      out.flush()
+      runCatching { out.fd.sync() }
+    }
+  }
+
+  private fun readStagingMarker(stagingFile: File): StagingMarkerInfo? {
+    if (FileInfo.isSymlink(stagingFile.path) || !FileInfo.isRegularFileNoFollow(stagingFile.path))
+      return null
+    return runCatching {
+      val raw = stagingFile.readText(Charsets.UTF_8).trim()
+      if (!raw.startsWith("{")) return null
+      val obj = JSONObject(raw)
+      StagingMarkerInfo(
+        rootName = obj.optString("rootName", ""),
+        origPath = obj.optString("origPath", ""),
+        origModifiedMs = obj.optLong("origModifiedMs", 0L),
+        isDir = obj.optBoolean("isDir", false),
+        copyOnly = obj.optBoolean("copyOnly", false),
+      )
+    }
+      .getOrNull()
+  }
+
   private fun writeMetaAtomically(slotDir: File, meta: SlotMeta) {
     val json =
       JSONObject()
@@ -1363,6 +2502,13 @@ class SafeFolderManager(
           put("addedAtMs", meta.addedAtMs)
           put("origModifiedMs", meta.origModifiedMs)
           put("isDir", meta.isDir)
+          if (meta.itemOrigins.isNotEmpty()) {
+            val originsObj = JSONObject()
+            for ((rel, orig) in meta.itemOrigins) {
+              originsObj.put(rel, orig)
+            }
+            put("itemOrigins", originsObj)
+          }
         }
         .toString()
     val tmp = File(slotDir, "$META_FILE.tmp")
@@ -1376,6 +2522,7 @@ class SafeFolderManager(
       runCatching { tmp.delete() }
       throw IOException("Couldn't persist Safe Folder metadata")
     }
+    fsyncDirectory(slotDir)
   }
 
   private fun readSlotMeta(slotDir: File): SlotMeta? {
@@ -1387,6 +2534,15 @@ class SafeFolderManager(
       if (obj.optInt("v", 0) != 1) return null
       val rootName = obj.optString("rootName", "")
       if (!FsPath.isSafeName(rootName)) return null
+      val originsMap = LinkedHashMap<String, String>()
+      obj.optJSONObject("itemOrigins")?.let { originsObj ->
+        val keys = originsObj.keys()
+        while (keys.hasNext()) {
+          val k = keys.next()
+          val v = originsObj.optString(k, "")
+          if (k.isNotBlank() && v.isNotBlank()) originsMap[k] = v
+        }
+      }
       SlotMeta(
         slotId = slotDir.name,
         rootName = rootName,
@@ -1394,21 +2550,24 @@ class SafeFolderManager(
         addedAtMs = obj.optLong("addedAtMs", 0L),
         origModifiedMs = obj.optLong("origModifiedMs", 0L),
         isDir = obj.optBoolean("isDir", false),
+        itemOrigins = originsMap,
       )
     }
       .getOrNull()
   }
 
+  private fun randomHex(byteCount: Int): String {
+    val bytes = ByteArray(byteCount)
+    random.nextBytes(bytes)
+    return buildString(byteCount * 2) {
+      for (b in bytes) append("%02x".format(b))
+    }
+  }
+
   private fun newSlotId(): String {
-    val bytes = ByteArray(16)
     for (attempt in 0 until 16) {
-      random.nextBytes(bytes)
-      val hex =
-        buildString(37) {
-          append("slot_")
-          for (b in bytes) append("%02x".format(b))
-        }
-      if (!File(itemsDir, hex).exists()) return hex
+      val candidate = "slot_${randomHex(16)}"
+      if (!File(itemsDir, candidate).exists() && candidate !in activeSlotIds) return candidate
     }
     throw IOException("Couldn't generate unique Safe Folder slot ID")
   }
@@ -1429,23 +2588,45 @@ class SafeFolderManager(
 
   private inner class StagedOverwriteStream(private val targetFile: File) :
     OutputStream(), AbortableOutputStream {
-    private val tempFile =
-      File(
-        targetFile.parentFile,
-        FileOperations.buildTempSiblingName("wf-safe-write", targetFile.name),
-      )
-    private val raw = FileOutputStream(tempFile)
-    private val buffered = raw.buffered(COPY_BUFFER_BYTES)
+    // Randomized temp name leaks zero original filename metadata (L5).
+    private val tempName = ".wf-safe-write-${randomHex(12)}.tmp"
+    private val tempFile = File(targetFile.parentFile, tempName)
+    private val raw: FileOutputStream
+    private val buffered: OutputStream
+    private var bytesSinceSpaceCheck = 0L
     private var aborted = false
     private var closed = false
+
+    init {
+      activeStagingFileNames += tempName
+      try {
+        raw = FileOutputStream(tempFile)
+        buffered = raw.buffered(COPY_BUFFER_BYTES)
+      } catch (t: Throwable) {
+        activeStagingFileNames -= tempName
+        throw t
+      }
+    }
+
+    private fun noteWrittenBytes(count: Long) {
+      bytesSinceSpaceCheck += count
+      if (bytesSinceSpaceCheck >= STREAM_SPACE_CHECK_INTERVAL_BYTES) {
+        bytesSinceSpaceCheck = 0L
+        checkFreeSpace(itemsDir, STREAM_SPACE_CHECK_INTERVAL_BYTES, includeVaultHeadroom = true)
+      }
+    }
 
     override fun write(b: Int) {
       if (aborted) throw IOException("Stream aborted")
       buffered.write(b)
+      noteWrittenBytes(1L)
     }
 
     override fun write(b: ByteArray, off: Int, len: Int) {
       if (aborted) throw IOException("Stream aborted")
+      if (len > 0) {
+        noteWrittenBytes(len.toLong())
+      }
       buffered.write(b, off, len)
     }
 
@@ -1459,11 +2640,13 @@ class SafeFolderManager(
       closed = true
       runCatching { raw.close() }
       runCatching { tempFile.delete() }
+      activeStagingFileNames -= tempName
     }
 
     override fun close() {
       if (closed) {
         if (aborted) runCatching { tempFile.delete() }
+        activeStagingFileNames -= tempName
         return
       }
       closed = true
@@ -1475,11 +2658,13 @@ class SafeFolderManager(
           if (!tempFile.renameTo(targetFile)) {
             throw IOException("Couldn't commit ${targetFile.name}")
           }
+          targetFile.parentFile?.let(::fsyncDirectory)
         }
       } finally {
         if (aborted || tempFile.exists()) {
           runCatching { tempFile.delete() }
         }
+        activeStagingFileNames -= tempName
       }
     }
   }
@@ -1493,26 +2678,53 @@ class SafeFolderManager(
     private val targetFile = File(payloadDir, rootName)
     private val raw: FileOutputStream
     private val buffered: OutputStream
+    private var bytesSinceSpaceCheck = 0L
     private var aborted = false
     private var closed = false
 
     init {
       ensureVaultDirs()
-      if (!slotDir.mkdirs() || !payloadDir.mkdirs()) {
-        throw IOException("Couldn't allocate Safe Folder slot")
+      activeSlotIds += slotId
+      try {
+        if (!slotDir.mkdirs() || !payloadDir.mkdirs()) {
+          throw IOException("Couldn't allocate Safe Folder slot")
+        }
+        writeStagingMarker(
+          stagingFile,
+          rootName,
+          "",
+          System.currentTimeMillis(),
+          isDir = false,
+          copyOnly = true,
+        )
+        raw = FileOutputStream(targetFile)
+        buffered = raw.buffered(COPY_BUFFER_BYTES)
+      } catch (t: Throwable) {
+        runCatching { FileInfo.deleteTree(slotDir) }
+        activeSlotIds -= slotId
+        throw t
       }
-      stagingFile.writeText("staging")
-      raw = FileOutputStream(targetFile)
-      buffered = raw.buffered(COPY_BUFFER_BYTES)
+    }
+
+    private fun noteWrittenBytes(count: Long) {
+      bytesSinceSpaceCheck += count
+      if (bytesSinceSpaceCheck >= STREAM_SPACE_CHECK_INTERVAL_BYTES) {
+        bytesSinceSpaceCheck = 0L
+        checkFreeSpace(itemsDir, STREAM_SPACE_CHECK_INTERVAL_BYTES, includeVaultHeadroom = true)
+      }
     }
 
     override fun write(b: Int) {
       if (aborted) throw IOException("Stream aborted")
       buffered.write(b)
+      noteWrittenBytes(1L)
     }
 
     override fun write(b: ByteArray, off: Int, len: Int) {
       if (aborted) throw IOException("Stream aborted")
+      if (len > 0) {
+        noteWrittenBytes(len.toLong())
+      }
       buffered.write(b, off, len)
     }
 
@@ -1526,11 +2738,13 @@ class SafeFolderManager(
       closed = true
       runCatching { raw.close() }
       runCatching { FileInfo.deleteTree(slotDir) }
+      activeSlotIds -= slotId
     }
 
     override fun close() {
       if (closed) {
         if (aborted) runCatching { FileInfo.deleteTree(slotDir) }
+        activeSlotIds -= slotId
         return
       }
       closed = true
@@ -1555,12 +2769,15 @@ class SafeFolderManager(
           if (stagingFile.exists() && !stagingFile.delete()) {
             throw IOException("Couldn't commit Safe Folder slot")
           }
+          fsyncDirectory(slotDir)
+          fsyncDirectory(itemsDir)
           committed = true
         }
       } finally {
         if (aborted || !committed) {
           runCatching { FileInfo.deleteTree(slotDir) }
         }
+        activeSlotIds -= slotId
       }
     }
   }

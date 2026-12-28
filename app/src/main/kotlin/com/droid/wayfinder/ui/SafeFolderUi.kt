@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.ContentPaste
@@ -104,6 +105,7 @@ import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.SafeCredentialValidation
 import com.droid.wayfinder.data.SafeFolderAuth
 import com.droid.wayfinder.data.SafeLockType
+import com.droid.wayfinder.data.Settings
 import com.droid.wayfinder.data.SettingsSection
 import com.droid.wayfinder.data.ViewMode
 import kotlin.math.ceil
@@ -131,7 +133,9 @@ fun SafeFolderDialogs(vm: BrowserViewModel, s: AppState) {
     is SafeFolderDialog.Setup -> SafeFolderSetupDialog(vm, d)
     is SafeFolderDialog.Authenticate -> SafeFolderAuthDialog(vm, d)
     is SafeFolderDialog.ChangeLock -> SafeFolderChangeLockDialog(vm, d)
-    SafeFolderDialog.ResetConfirm -> SafeFolderResetDialog(vm)
+    is SafeFolderDialog.ResetConfirm -> SafeFolderResetDialog(vm, d)
+    is SafeFolderDialog.ConfirmDangerousMove -> SafeFolderConfirmStandardMoveDialog(vm, d)
+    is SafeFolderDialog.ExportBackup -> SafeFolderExportBackupDialog(vm, d)
     SafeFolderDialog.Info -> SafeFolderInfoDialog(vm)
   }
 }
@@ -172,6 +176,16 @@ internal fun SafeFolderDisclaimersCard(modifier: Modifier = Modifier) {
       )
       Text(
         "• " + stringResource(R.string.safe_folder_disclaimer_unencrypted_sandbox),
+        style = MaterialTheme.typography.bodySmall,
+        color = cs.onSurfaceVariant,
+      )
+      Text(
+        "• " + stringResource(R.string.safe_folder_disclaimer_no_backup_transfer),
+        style = MaterialTheme.typography.bodySmall,
+        color = cs.onSurfaceVariant,
+      )
+      Text(
+        "• " + stringResource(R.string.safe_folder_disclaimer_cloud_copies),
         style = MaterialTheme.typography.bodySmall,
         color = cs.onSurfaceVariant,
       )
@@ -251,12 +265,14 @@ private fun SafeFolderSetupDialog(vm: BrowserViewModel, d: SafeFolderDialog.Setu
   var secret by remember { mutableStateOf("") }
   var confirm by remember { mutableStateOf("") }
   var showSecret by remember { mutableStateOf(false) }
-  var acknowledged by remember { mutableStateOf(false) }
+  var acknowledged by
+    remember(d.recreateAfterCorruption) { mutableStateOf(d.recreateAfterCorruption) }
 
   val liveValidation =
     remember(lockType, secret, confirm) {
       SafeFolderAuth.validateNewCredential(lockType, secret, confirm)
     }
+  val weakPin = remember(lockType, secret) { SafeFolderAuth.isWeakPin(lockType, secret) }
   val inlineHint =
     when {
       d.error != null -> d.error
@@ -280,7 +296,14 @@ private fun SafeFolderSetupDialog(vm: BrowserViewModel, d: SafeFolderDialog.Setu
       ),
     modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth(),
     icon = { Icon(Icons.Outlined.Lock, null, Modifier.size(28.dp), tint = cs.primary) },
-    title = { Text(stringResource(R.string.safe_folder_setup_title)) },
+    title = {
+      Text(
+        stringResource(
+          if (d.recreateAfterCorruption) R.string.safe_folder_recreate_lock_title
+          else R.string.safe_folder_setup_title,
+        ),
+      )
+    },
     text = {
       SuppressSafeDialogAutofill()
       LaunchedEffect(lockType) { runCatching { fr.requestFocus() } }
@@ -291,7 +314,10 @@ private fun SafeFolderSetupDialog(vm: BrowserViewModel, d: SafeFolderDialog.Setu
           verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
           Text(
-            stringResource(R.string.safe_folder_setup_intro),
+            stringResource(
+              if (d.recreateAfterCorruption) R.string.safe_folder_recreate_lock_intro
+              else R.string.safe_folder_setup_intro,
+            ),
             style = MaterialTheme.typography.bodyMedium,
             color = cs.onSurfaceVariant,
           )
@@ -339,6 +365,8 @@ private fun SafeFolderSetupDialog(vm: BrowserViewModel, d: SafeFolderDialog.Setu
             onToggleShowSecret = { showSecret = !showSecret },
             imeAction = ImeAction.Next,
             onDone = submit,
+            supportingText =
+              if (weakPin) stringResource(R.string.safe_folder_pin_weak_hint) else null,
             modifier = Modifier.focusRequester(fr).testTag("safe_setup_secret"),
           )
           SafeCredentialField(
@@ -359,29 +387,31 @@ private fun SafeFolderSetupDialog(vm: BrowserViewModel, d: SafeFolderDialog.Setu
             modifier = Modifier.testTag("safe_setup_confirm"),
           )
           SafeFolderDisclaimersCard()
-          Row(
-            modifier =
-              Modifier.fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .toggleable(
-                  value = acknowledged,
-                  role = Role.Checkbox,
-                  onValueChange = { acknowledged = it },
-                )
-                .focusRing(RoundedCornerShape(10.dp))
-                .testTag("safe_setup_ack_checkbox")
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-          ) {
-            Checkbox(checked = acknowledged, onCheckedChange = null)
-            Text(
-              stringResource(R.string.safe_folder_acknowledge_checkbox),
-              style = MaterialTheme.typography.bodySmall,
-              color = cs.onSurface,
-              modifier = Modifier.weight(1f),
-            )
+          if (!d.recreateAfterCorruption) {
+            Row(
+              modifier =
+                Modifier.fillMaxWidth()
+                  .heightIn(min = 48.dp)
+                  .clip(RoundedCornerShape(10.dp))
+                  .toggleable(
+                    value = acknowledged,
+                    role = Role.Checkbox,
+                    onValueChange = { acknowledged = it },
+                  )
+                  .focusRing(RoundedCornerShape(10.dp))
+                  .testTag("safe_setup_ack_checkbox")
+                  .padding(horizontal = 6.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              Checkbox(checked = acknowledged, onCheckedChange = null)
+              Text(
+                stringResource(R.string.safe_folder_acknowledge_checkbox),
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurface,
+                modifier = Modifier.weight(1f),
+              )
+            }
           }
         }
         VerticalScrollbar(scroll, Modifier.align(Alignment.CenterEnd), tag = "safeSetup")
@@ -436,25 +466,39 @@ private fun SafeFolderAuthDialog(vm: BrowserViewModel, d: SafeFolderDialog.Authe
       d.error
     }
 
-  val moveCount =
+  val transferCount =
     when (val p = d.purpose) {
       is SafeAuthPurpose.OpenSafeFolder -> 0
       is SafeAuthPurpose.MoveIntoSafeFolder -> p.sources.size
       is SafeAuthPurpose.ImportIntoSafeFolder -> p.items.size
     }
-  val isMovePurpose = moveCount > 0
+  val isCopyPurpose =
+    when (val p = d.purpose) {
+      is SafeAuthPurpose.MoveIntoSafeFolder -> p.copyOnly
+      is SafeAuthPurpose.ImportIntoSafeFolder -> p.copyOnly || p.items.any { it.localPath == null }
+      else -> false
+    }
+  val hasRemoteWarning =
+    (d.purpose as? SafeAuthPurpose.MoveIntoSafeFolder)?.hasRemoteOrCloudSources == true
+  val isTransferPurpose = transferCount > 0
   val titleText =
     stringResource(
-      if (isMovePurpose) R.string.safe_folder_auth_move_title
-      else R.string.safe_folder_unlock_title,
+      when {
+        isTransferPurpose && isCopyPurpose -> R.string.safe_folder_auth_copy_title
+        isTransferPurpose -> R.string.safe_folder_auth_move_title
+        else -> R.string.safe_folder_unlock_title
+      },
     )
   val promptText =
     when {
-      isMovePurpose -> icuStringResource(R.string.safe_folder_auth_move_prompt_plural, moveCount)
+      isTransferPurpose && isCopyPurpose ->
+        icuStringResource(R.string.safe_folder_auth_copy_prompt_plural, transferCount)
+      isTransferPurpose ->
+        icuStringResource(R.string.safe_folder_auth_move_prompt_plural, transferCount)
       d.lockType == SafeLockType.Pin -> stringResource(R.string.safe_folder_unlock_prompt_pin)
       else -> stringResource(R.string.safe_folder_unlock_prompt_password)
     }
-  val canSubmit = !coolingDown && secret.isNotEmpty()
+  val canSubmit = !coolingDown && !d.storageCorrupted && secret.isNotEmpty()
   val submit = {
     if (canSubmit) {
       val entered = secret
@@ -475,14 +519,39 @@ private fun SafeFolderAuthDialog(vm: BrowserViewModel, d: SafeFolderDialog.Authe
     title = { Text(titleText) },
     text = {
       SuppressSafeDialogAutofill()
-      LaunchedEffect(d.purpose, d.error, coolingDown) {
-        if (!coolingDown) runCatching { fr.requestFocus() }
+      LaunchedEffect(d.purpose, d.error, coolingDown, d.storageCorrupted) {
+        if (!coolingDown && !d.storageCorrupted) runCatching { fr.requestFocus() }
       }
       Column(
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         Text(promptText, style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+        if (hasRemoteWarning) {
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = cs.secondaryContainer.copy(alpha = 0.65f),
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(10.dp),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(
+                Icons.Outlined.WarningAmber,
+                null,
+                Modifier.size(18.dp),
+                tint = cs.onSecondaryContainer,
+              )
+              Text(
+                stringResource(R.string.safe_folder_remote_source_warning),
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSecondaryContainer,
+              )
+            }
+          }
+        }
         SafeCredentialField(
           value = secret,
           onValueChange = { secret = it },
@@ -496,11 +565,26 @@ private fun SafeFolderAuthDialog(vm: BrowserViewModel, d: SafeFolderDialog.Authe
           onToggleShowSecret = { showSecret = !showSecret },
           imeAction = ImeAction.Done,
           onDone = submit,
-          enabled = !coolingDown,
+          enabled = !coolingDown && !d.storageCorrupted,
           isError = shownError != null,
           supportingText = shownError,
           modifier = Modifier.focusRequester(fr).testTag("safe_auth_secret"),
         )
+        if (d.storageCorrupted) {
+          OutlinedButton(
+            onClick = {
+              vm.requestSafeFolderDeviceCredential(
+                SafeDeviceCredentialPurpose.RecreateCorruptedLock,
+              )
+            },
+            modifier =
+              Modifier.fillMaxWidth()
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .testTag("safe_auth_recreate_lock"),
+          ) {
+            Text(stringResource(R.string.safe_folder_recreate_lock_button))
+          }
+        }
       }
     },
     confirmButton = {
@@ -511,8 +595,11 @@ private fun SafeFolderAuthDialog(vm: BrowserViewModel, d: SafeFolderDialog.Authe
       ) {
         Text(
           stringResource(
-            if (isMovePurpose) R.string.action_move_to_safe_folder
-            else R.string.safe_folder_unlock_title,
+            when {
+              isTransferPurpose && isCopyPurpose -> R.string.action_copy_to_safe_folder
+              isTransferPurpose -> R.string.action_move_to_safe_folder
+              else -> R.string.safe_folder_unlock_title
+            },
           ),
         )
       }
@@ -553,6 +640,8 @@ private fun SafeFolderChangeLockDialog(vm: BrowserViewModel, d: SafeFolderDialog
     remember(newLockType, newSecret, confirmSecret) {
       SafeFolderAuth.validateNewCredential(newLockType, newSecret, confirmSecret)
     }
+  val weakPin =
+    remember(newLockType, newSecret) { SafeFolderAuth.isWeakPin(newLockType, newSecret) }
   val shownError =
     when {
       coolingDown ->
@@ -569,7 +658,10 @@ private fun SafeFolderChangeLockDialog(vm: BrowserViewModel, d: SafeFolderDialog
       else -> null
     }
   val canSubmit =
-    !coolingDown && currentSecret.isNotEmpty() && liveValidation == SafeCredentialValidation.Valid
+    !coolingDown &&
+      !d.storageCorrupted &&
+      currentSecret.isNotEmpty() &&
+      liveValidation == SafeCredentialValidation.Valid
   val submit = {
     if (canSubmit) {
       vm.submitSafeFolderChangeLock(currentSecret, newLockType, newSecret, confirmSecret)
@@ -588,94 +680,114 @@ private fun SafeFolderChangeLockDialog(vm: BrowserViewModel, d: SafeFolderDialog
     title = { Text(stringResource(R.string.safe_folder_change_lock_title)) },
     text = {
       SuppressSafeDialogAutofill()
-      LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
+      LaunchedEffect(Unit) { if (!d.storageCorrupted) runCatching { fr.requestFocus() } }
       val scroll = rememberScrollState()
       Box(Modifier.fillMaxWidth().heightIn(max = 500.dp)) {
         Column(
           modifier = Modifier.fillMaxWidth().verticalScroll(scroll).padding(end = 10.dp),
           verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-          SafeCredentialField(
-            value = currentSecret,
-            onValueChange = { currentSecret = it },
-            label =
-              stringResource(
-                if (d.currentLockType == SafeLockType.Pin) R.string.safe_folder_current_pin_label
-                else R.string.safe_folder_current_password_label,
-              ),
-            lockType = d.currentLockType,
-            showSecret = showSecrets,
-            onToggleShowSecret = { showSecrets = !showSecrets },
-            imeAction = ImeAction.Next,
-            onDone = submit,
-            enabled = !coolingDown,
-            modifier = Modifier.focusRequester(fr).testTag("safe_change_current"),
-          )
-          FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-          ) {
-            FilterChip(
-              selected = newLockType == SafeLockType.Pin,
-              onClick = {
-                if (newLockType != SafeLockType.Pin) {
-                  newLockType = SafeLockType.Pin
-                  newSecret = ""
-                  confirmSecret = ""
-                }
-              },
-              elevation = null,
-              modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-              label = { Text(stringResource(R.string.safe_folder_lock_type_pin)) },
+          if (d.storageCorrupted) {
+            Text(
+              d.error ?: stringResource(R.string.safe_folder_err_corrupted),
+              style = MaterialTheme.typography.bodyMedium,
+              color = cs.error,
             )
-            FilterChip(
-              selected = newLockType == SafeLockType.Password,
+            OutlinedButton(
               onClick = {
-                if (newLockType != SafeLockType.Password) {
-                  newLockType = SafeLockType.Password
-                  newSecret = ""
-                  confirmSecret = ""
-                }
+                vm.requestSafeFolderDeviceCredential(
+                  SafeDeviceCredentialPurpose.RecreateCorruptedLock,
+                )
               },
-              elevation = null,
-              modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
-              label = { Text(stringResource(R.string.safe_folder_lock_type_password)) },
+              modifier = Modifier.fillMaxWidth().sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+            ) {
+              Text(stringResource(R.string.safe_folder_recreate_lock_button))
+            }
+          } else {
+            SafeCredentialField(
+              value = currentSecret,
+              onValueChange = { currentSecret = it },
+              label =
+                stringResource(
+                  if (d.currentLockType == SafeLockType.Pin) R.string.safe_folder_current_pin_label
+                  else R.string.safe_folder_current_password_label,
+                ),
+              lockType = d.currentLockType,
+              showSecret = showSecrets,
+              onToggleShowSecret = { showSecrets = !showSecrets },
+              imeAction = ImeAction.Next,
+              onDone = submit,
+              enabled = !coolingDown,
+              modifier = Modifier.focusRequester(fr).testTag("safe_change_current"),
+            )
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              FilterChip(
+                selected = newLockType == SafeLockType.Pin,
+                onClick = {
+                  if (newLockType != SafeLockType.Pin) {
+                    newLockType = SafeLockType.Pin
+                    newSecret = ""
+                    confirmSecret = ""
+                  }
+                },
+                elevation = null,
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                label = { Text(stringResource(R.string.safe_folder_lock_type_pin)) },
+              )
+              FilterChip(
+                selected = newLockType == SafeLockType.Password,
+                onClick = {
+                  if (newLockType != SafeLockType.Password) {
+                    newLockType = SafeLockType.Password
+                    newSecret = ""
+                    confirmSecret = ""
+                  }
+                },
+                elevation = null,
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                label = { Text(stringResource(R.string.safe_folder_lock_type_password)) },
+              )
+            }
+            SafeCredentialField(
+              value = newSecret,
+              onValueChange = { newSecret = it },
+              label =
+                stringResource(
+                  if (newLockType == SafeLockType.Pin) R.string.safe_folder_new_pin_label
+                  else R.string.safe_folder_new_password_label,
+                ),
+              lockType = newLockType,
+              showSecret = showSecrets,
+              onToggleShowSecret = { showSecrets = !showSecrets },
+              imeAction = ImeAction.Next,
+              onDone = submit,
+              enabled = !coolingDown,
+              supportingText =
+                if (weakPin) stringResource(R.string.safe_folder_pin_weak_hint) else null,
+              modifier = Modifier.testTag("safe_change_new"),
+            )
+            SafeCredentialField(
+              value = confirmSecret,
+              onValueChange = { confirmSecret = it },
+              label =
+                stringResource(
+                  if (newLockType == SafeLockType.Pin) R.string.safe_folder_confirm_pin_label
+                  else R.string.safe_folder_confirm_password_label,
+                ),
+              lockType = newLockType,
+              showSecret = showSecrets,
+              onToggleShowSecret = { showSecrets = !showSecrets },
+              imeAction = ImeAction.Done,
+              onDone = submit,
+              enabled = !coolingDown,
+              isError = shownError != null,
+              supportingText = shownError,
+              modifier = Modifier.testTag("safe_change_confirm"),
             )
           }
-          SafeCredentialField(
-            value = newSecret,
-            onValueChange = { newSecret = it },
-            label =
-              stringResource(
-                if (newLockType == SafeLockType.Pin) R.string.safe_folder_new_pin_label
-                else R.string.safe_folder_new_password_label,
-              ),
-            lockType = newLockType,
-            showSecret = showSecrets,
-            onToggleShowSecret = { showSecrets = !showSecrets },
-            imeAction = ImeAction.Next,
-            onDone = submit,
-            enabled = !coolingDown,
-            modifier = Modifier.testTag("safe_change_new"),
-          )
-          SafeCredentialField(
-            value = confirmSecret,
-            onValueChange = { confirmSecret = it },
-            label =
-              stringResource(
-                if (newLockType == SafeLockType.Pin) R.string.safe_folder_confirm_pin_label
-                else R.string.safe_folder_confirm_password_label,
-              ),
-            lockType = newLockType,
-            showSecret = showSecrets,
-            onToggleShowSecret = { showSecrets = !showSecrets },
-            imeAction = ImeAction.Done,
-            onDone = submit,
-            enabled = !coolingDown,
-            isError = shownError != null,
-            supportingText = shownError,
-            modifier = Modifier.testTag("safe_change_confirm"),
-          )
         }
         VerticalScrollbar(scroll, Modifier.align(Alignment.CenterEnd), tag = "safeChangeLock")
       }
@@ -702,8 +814,48 @@ private fun SafeFolderChangeLockDialog(vm: BrowserViewModel, d: SafeFolderDialog
 }
 
 @Composable
-private fun SafeFolderResetDialog(vm: BrowserViewModel) {
+private fun SafeFolderResetDialog(vm: BrowserViewModel, d: SafeFolderDialog.ResetConfirm) {
   val cs = MaterialTheme.colorScheme
+  val fr = remember { FocusRequester() }
+  var secret by remember(d.forgotMode) { mutableStateOf("") }
+  var showSecret by remember { mutableStateOf(false) }
+  var typedWord by remember(d.forgotMode) { mutableStateOf("") }
+  var liveCooldownMs by
+    remember(d.cooldownRemainingMs, d.error) { mutableLongStateOf(d.cooldownRemainingMs) }
+
+  LaunchedEffect(d.cooldownRemainingMs, d.error) {
+    liveCooldownMs = d.cooldownRemainingMs
+    while (liveCooldownMs > 0L) {
+      delay(1_000L)
+      liveCooldownMs = vm.safeFolderAuth.remainingCooldownMs()
+    }
+  }
+  val coolingDown = !d.forgotMode && liveCooldownMs > 0L
+  val shownError =
+    when {
+      coolingDown ->
+        stringResource(
+          R.string.safe_folder_err_cooldown_seconds,
+          ceil(liveCooldownMs / 1000.0).toInt().coerceAtLeast(1),
+        )
+      d.error != null && !(d.cooldownRemainingMs > 0L && liveCooldownMs <= 0L) -> d.error
+      else -> null
+    }
+  val lockType = d.lockType ?: SafeLockType.Pin
+  val canConfirm =
+    if (d.forgotMode) {
+      d.deviceCredentialVerified && typedWord.trim() == "RESET"
+    } else {
+      !coolingDown && secret.isNotEmpty()
+    }
+  val submit = {
+    if (canConfirm) {
+      val entered = secret
+      secret = ""
+      vm.confirmResetSafeFolder(secret = entered, typedResetWord = typedWord)
+    }
+  }
+
   AlertDialog(
     onDismissRequest = { vm.dismissSafeFolderDialog() },
     properties =
@@ -711,25 +863,104 @@ private fun SafeFolderResetDialog(vm: BrowserViewModel) {
         securePolicy = SecureFlagPolicy.SecureOn,
         usePlatformDefaultWidth = false,
       ),
-    modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 500.dp).fillMaxWidth(),
+    modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth(),
     icon = { Icon(Icons.Outlined.DeleteForever, null, Modifier.size(28.dp), tint = cs.error) },
     title = { Text(stringResource(R.string.safe_folder_reset_title)) },
     text = {
-      Column(
-        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        Text(
-          stringResource(R.string.safe_folder_reset_warning),
-          style = MaterialTheme.typography.bodyMedium,
-          color = cs.onSurface,
-        )
-        SafeFolderDisclaimersCard()
+      SuppressSafeDialogAutofill()
+      val scroll = rememberScrollState()
+      Box(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
+        Column(
+          modifier = Modifier.fillMaxWidth().verticalScroll(scroll).padding(end = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+          Text(
+            stringResource(R.string.safe_folder_reset_warning),
+            style = MaterialTheme.typography.bodyMedium,
+            color = cs.onSurface,
+          )
+          if (!d.forgotMode && d.lockType != null) {
+            Text(
+              stringResource(R.string.safe_folder_reset_pin_prompt),
+              style = MaterialTheme.typography.bodySmall,
+              color = cs.onSurfaceVariant,
+            )
+            SafeCredentialField(
+              value = secret,
+              onValueChange = { secret = it },
+              label =
+                stringResource(
+                  if (lockType == SafeLockType.Pin) R.string.safe_folder_current_pin_label
+                  else R.string.safe_folder_current_password_label,
+                ),
+              lockType = lockType,
+              showSecret = showSecret,
+              onToggleShowSecret = { showSecret = !showSecret },
+              imeAction = ImeAction.Done,
+              onDone = submit,
+              enabled = !coolingDown,
+              isError = shownError != null,
+              supportingText = shownError,
+              modifier = Modifier.focusRequester(fr).testTag("safe_reset_secret"),
+            )
+            TextButton(
+              onClick = { vm.toggleResetSafeFolderForgotMode(true) },
+              modifier =
+                Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                  .testTag("safe_reset_forgot_toggle"),
+            ) {
+              Text(stringResource(R.string.safe_folder_reset_forgot_link))
+            }
+          } else {
+            if (!d.deviceCredentialVerified) {
+              OutlinedButton(
+                onClick = {
+                  vm.requestSafeFolderDeviceCredential(SafeDeviceCredentialPurpose.ForgotReset)
+                },
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .testTag("safe_reset_verify_device"),
+              ) {
+                Text(stringResource(R.string.safe_folder_reset_verify_device_button))
+              }
+            } else {
+              Text(
+                stringResource(R.string.safe_folder_reset_device_verified),
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.primary,
+              )
+              OutlinedTextField(
+                value = typedWord,
+                onValueChange = { typedWord = it.take(16) },
+                singleLine = true,
+                label = { Text(stringResource(R.string.safe_folder_reset_type_confirm_label)) },
+                isError = shownError != null,
+                supportingText = shownError?.let { msg -> { Text(msg) } },
+                modifier = Modifier.fillMaxWidth().testTag("safe_reset_type_word"),
+                keyboardOptions =
+                  KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submit() }),
+              )
+            }
+            if (d.lockType != null) {
+              TextButton(
+                onClick = { vm.toggleResetSafeFolderForgotMode(false) },
+                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+              ) {
+                Text(stringResource(R.string.safe_folder_reset_use_lock_link))
+              }
+            }
+          }
+          SafeFolderDisclaimersCard()
+        }
+        VerticalScrollbar(scroll, Modifier.align(Alignment.CenterEnd), tag = "safeReset")
       }
     },
     confirmButton = {
       Button(
-        onClick = { vm.confirmResetSafeFolder() },
+        onClick = submit,
+        enabled = canConfirm,
         colors =
           ButtonDefaults.buttonColors(
             containerColor = cs.error,
@@ -739,6 +970,148 @@ private fun SafeFolderResetDialog(vm: BrowserViewModel) {
           Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("safe_reset_confirm"),
       ) {
         Text(stringResource(R.string.safe_folder_reset_confirm_button))
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = { vm.dismissSafeFolderDialog() },
+        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+      ) {
+        Text(stringResource(R.string.action_cancel))
+      }
+    },
+  )
+}
+
+@Composable
+private fun SafeFolderConfirmStandardMoveDialog(
+  vm: BrowserViewModel,
+  d: SafeFolderDialog.ConfirmDangerousMove,
+) {
+  val cs = MaterialTheme.colorScheme
+  AlertDialog(
+    onDismissRequest = { vm.dismissSafeFolderDialog() },
+    properties =
+      DialogProperties(
+        securePolicy = SecureFlagPolicy.SecureOn,
+        usePlatformDefaultWidth = false,
+      ),
+    modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 460.dp).fillMaxWidth(),
+    icon = { Icon(Icons.Outlined.WarningAmber, null, Modifier.size(28.dp), tint = cs.error) },
+    title = { Text(stringResource(R.string.safe_folder_confirm_standard_title)) },
+    text = {
+      Text(
+        stringResource(
+          R.string.safe_folder_confirm_standard_body,
+          d.folderNames.joinToString(", "),
+        ),
+        style = MaterialTheme.typography.bodyMedium,
+        color = cs.onSurfaceVariant,
+      )
+    },
+    confirmButton = {
+      Button(
+        onClick = { vm.confirmDangerousMoveToSafeFolder() },
+        modifier =
+          Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+            .testTag("safe_confirm_standard_continue"),
+      ) {
+        Text(stringResource(R.string.safe_folder_confirm_standard_continue))
+      }
+    },
+    dismissButton = {
+      TextButton(
+        onClick = { vm.dismissSafeFolderDialog() },
+        modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+      ) {
+        Text(stringResource(R.string.action_cancel))
+      }
+    },
+  )
+}
+
+@Composable
+private fun SafeFolderExportBackupDialog(vm: BrowserViewModel, d: SafeFolderDialog.ExportBackup) {
+  val cs = MaterialTheme.colorScheme
+  val fr = remember { FocusRequester() }
+  var password by remember { mutableStateOf("") }
+  var confirm by remember { mutableStateOf("") }
+  var showSecret by remember { mutableStateOf(false) }
+
+  val validation =
+    remember(password, confirm) {
+      SafeFolderAuth.validateNewCredential(SafeLockType.Password, password, confirm)
+    }
+  val inlineHint =
+    when {
+      d.error != null -> d.error
+      password.isEmpty() -> null
+      validation == SafeCredentialValidation.ConfirmationMismatch && confirm.isEmpty() -> null
+      validation != SafeCredentialValidation.Valid ->
+        vm.formatSafeCredentialValidationError(validation)
+      else -> null
+    }
+  val canSubmit = validation == SafeCredentialValidation.Valid
+  val submit = {
+    if (canSubmit) vm.submitExportSafeFolderBackup(password, confirm)
+  }
+
+  AlertDialog(
+    onDismissRequest = { vm.dismissSafeFolderDialog() },
+    properties =
+      DialogProperties(
+        securePolicy = SecureFlagPolicy.SecureOn,
+        usePlatformDefaultWidth = false,
+      ),
+    modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp).fillMaxWidth(),
+    icon = { Icon(Icons.Outlined.Archive, null, Modifier.size(28.dp), tint = cs.primary) },
+    title = { Text(stringResource(R.string.safe_folder_export_title)) },
+    text = {
+      SuppressSafeDialogAutofill()
+      LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
+      Column(
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        Text(
+          stringResource(R.string.safe_folder_export_intro),
+          style = MaterialTheme.typography.bodyMedium,
+          color = cs.onSurfaceVariant,
+        )
+        SafeCredentialField(
+          value = password,
+          onValueChange = { password = it },
+          label = stringResource(R.string.safe_folder_export_password_label),
+          lockType = SafeLockType.Password,
+          showSecret = showSecret,
+          onToggleShowSecret = { showSecret = !showSecret },
+          imeAction = ImeAction.Next,
+          onDone = submit,
+          modifier = Modifier.focusRequester(fr).testTag("safe_export_password"),
+        )
+        SafeCredentialField(
+          value = confirm,
+          onValueChange = { confirm = it },
+          label = stringResource(R.string.safe_folder_export_confirm_label),
+          lockType = SafeLockType.Password,
+          showSecret = showSecret,
+          onToggleShowSecret = { showSecret = !showSecret },
+          imeAction = ImeAction.Done,
+          onDone = submit,
+          isError = inlineHint != null,
+          supportingText = inlineHint,
+          modifier = Modifier.testTag("safe_export_confirm"),
+        )
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = submit,
+        enabled = canSubmit,
+        modifier =
+          Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag("safe_export_submit"),
+      ) {
+        Text(stringResource(R.string.safe_folder_export_submit))
       }
     },
     dismissButton = {
@@ -790,13 +1163,14 @@ private fun SafeFolderInfoDialog(vm: BrowserViewModel) {
 }
 
 /**
- * Header banner rendered inside an unlocked Safe Folder pane with Info disclosures and one-tap
- * Lock.
+ * Header banner rendered inside an unlocked Safe Folder pane with Export, Info disclosures, and
+ * one-tap Lock.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SafeFolderBanner(vm: BrowserViewModel) {
   val cs = MaterialTheme.colorScheme
+  val exportTooltip = stringResource(R.string.action_export_safe_folder_backup)
   val infoTooltip = stringResource(R.string.safe_folder_info_tooltip)
   val lockTooltip = stringResource(R.string.action_lock_safe_folder)
   val btnMod =
@@ -811,6 +1185,19 @@ internal fun SafeFolderBanner(vm: BrowserViewModel) {
       val fontScale = LocalDensity.current.fontScale
       val compact = maxWidth < (620f * fontScale).dp
       val controls: @Composable () -> Unit = {
+        ActionTooltip(exportTooltip) {
+          IconButton(
+            onClick = { vm.requestExportSafeFolderBackup() },
+            modifier = Modifier.size(48.dp).focusRing(CircleShape).testTag("safe_banner_export"),
+          ) {
+            Icon(
+              Icons.Outlined.Archive,
+              exportTooltip,
+              Modifier.size(20.dp),
+              tint = cs.onSurfaceVariant,
+            )
+          }
+        }
         ActionTooltip(infoTooltip) {
           IconButton(
             onClick = { vm.showSafeFolderInfo() },
@@ -898,8 +1285,8 @@ internal fun SafeFolderBanner(vm: BrowserViewModel) {
 }
 
 /**
- * Settings card rendered in `Settings -> Files & View` for Safe Folder visibility, lock changes,
- * and reset.
+ * Settings card rendered in `Settings -> Files & View` for Safe Folder visibility, idle auto-lock,
+ * lock changes, and reset.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -907,6 +1294,13 @@ internal fun SafeFolderSettingsCard(vm: BrowserViewModel, s: AppState) {
   val cs = MaterialTheme.colorScheme
   val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
   val rowShape = RoundedCornerShape(12.dp)
+  val idleChoices =
+    listOf(
+      Settings.SAFE_FOLDER_IDLE_1_MIN_MS to R.string.safe_folder_idle_1m,
+      Settings.DEFAULT_SAFE_FOLDER_IDLE_TIMEOUT_MS to R.string.safe_folder_idle_5m,
+      Settings.SAFE_FOLDER_IDLE_15_MIN_MS to R.string.safe_folder_idle_15m,
+      Settings.SAFE_FOLDER_IDLE_NEVER_MS to R.string.safe_folder_idle_never,
+    )
 
   Surface(
     shape = RoundedCornerShape(16.dp),
@@ -953,6 +1347,27 @@ internal fun SafeFolderSettingsCard(vm: BrowserViewModel, s: AppState) {
           modifier = Modifier.weight(1f),
         )
         Switch(checked = s.showSafeFolderInSidebar, onCheckedChange = null)
+      }
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+          text = stringResource(R.string.safe_folder_settings_idle_lock_label),
+          style = MaterialTheme.typography.labelLarge,
+          color = cs.onSurfaceVariant,
+        )
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          for ((ms, labelRes) in idleChoices) {
+            FilterChip(
+              selected = s.safeFolderIdleTimeoutMs == ms,
+              onClick = { vm.setSafeFolderIdleTimeout(ms) },
+              elevation = null,
+              modifier = btnMod,
+              label = { Text(stringResource(labelRes)) },
+            )
+          }
+        }
       }
       FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1193,6 +1608,9 @@ internal fun safeFolderBackgroundMenu(vm: BrowserViewModel, s: AppState): List<M
         if (s.dualPane) "Ctrl+R" else "F5",
       ) {
         vm.refresh()
+      },
+      MenuEntry.Item(vm.str(R.string.action_export_safe_folder_backup), Icons.Outlined.Archive) {
+        vm.requestExportSafeFolderBackup()
       },
       MenuEntry.Item(
         vm.str(R.string.action_lock_safe_folder),

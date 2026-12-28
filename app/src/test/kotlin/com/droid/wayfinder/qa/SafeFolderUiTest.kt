@@ -81,6 +81,7 @@ class SafeFolderUiTest {
     SafeFolderAuth.testCipherOverride = JceAesGcmTestCipher()
     SafeFolderAuth.testIterationsOverride = 1_500
     SafeFolderDragGrantRegistry.clearForTesting()
+    SafeFolderManager.clearInstancesForTesting()
     OutboundDragResolver.invalidateCache()
     val app = ApplicationProvider.getApplicationContext<Context>()
     app
@@ -96,6 +97,7 @@ class SafeFolderUiTest {
     MainActivity.hasAccessOverride = null
     h?.close()
     SafeFolderDragGrantRegistry.clearForTesting()
+    SafeFolderManager.clearInstancesForTesting()
     SafeFolderAuth.testCipherOverride = null
     SafeFolderAuth.testIterationsOverride = null
     val app = ApplicationProvider.getApplicationContext<Context>()
@@ -439,10 +441,14 @@ class SafeFolderUiTest {
     scrollSidebarToKey(harness, "safe_folder")
     rule.onNodeWithText(safeFolderLabel).assertIsDisplayed()
 
-    // Reset Safe Folder permanently deletes remaining vault items and clears the configured lock.
+    // Reset Safe Folder requires authenticating (C3) before deleting remaining vault items.
     harness.vm.requestResetSafeFolder()
     idle(harness)
     assertNotNull(harness.s.safeFolderDialog as? SafeFolderDialog.ResetConfirm)
+    rule.onNodeWithTag("safe_reset_confirm").assertIsNotEnabled()
+    rule.onNodeWithTag("safe_reset_secret").performTextInput("VaultPass99!")
+    idle(harness)
+    rule.onNodeWithTag("safe_reset_confirm").assertIsEnabled()
     rule.onNodeWithTag("safe_reset_confirm").performClick()
     idle(harness)
 

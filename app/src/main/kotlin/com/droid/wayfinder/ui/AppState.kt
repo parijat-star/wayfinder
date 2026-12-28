@@ -182,21 +182,31 @@ sealed interface SafeAuthPurpose {
   data class MoveIntoSafeFolder(
     val sources: List<String>,
     val targetSafeDir: String = com.droid.wayfinder.data.FsPath.SAFE_ROOT,
+    val copyOnly: Boolean = false,
+    val hasRemoteOrCloudSources: Boolean = false,
   ) : SafeAuthPurpose
 
   data class ImportIntoSafeFolder(
     val items: List<InboundContentItem>,
     val targetSafeDir: String = com.droid.wayfinder.data.FsPath.SAFE_ROOT,
+    val copyOnly: Boolean = true,
   ) : SafeAuthPurpose
 }
 
+/** Reason for requesting Android's system device-lock confirmation (`KeyguardManager`). */
+enum class SafeDeviceCredentialPurpose {
+  ForgotReset,
+  RecreateCorruptedLock,
+}
+
 /**
- * Modal dialogs dedicated to Safe Folder setup, authentication, lock management, reset, and
+ * Modal dialogs dedicated to Safe Folder setup, authentication, lock management, reset, export, and
  * disclosures.
  */
 sealed interface SafeFolderDialog {
   data class Setup(
     val afterSetup: SafeAuthPurpose? = null,
+    val recreateAfterCorruption: Boolean = false,
     val error: String? = null,
   ) : SafeFolderDialog
 
@@ -205,15 +215,34 @@ sealed interface SafeFolderDialog {
     val lockType: SafeLockType,
     val error: String? = null,
     val cooldownRemainingMs: Long = 0L,
+    val storageCorrupted: Boolean = false,
   ) : SafeFolderDialog
 
   data class ChangeLock(
     val currentLockType: SafeLockType,
     val error: String? = null,
     val cooldownRemainingMs: Long = 0L,
+    val storageCorrupted: Boolean = false,
   ) : SafeFolderDialog
 
-  data object ResetConfirm : SafeFolderDialog
+  data class ResetConfirm(
+    val lockType: SafeLockType? = null,
+    val forgotMode: Boolean = false,
+    val deviceCredentialVerified: Boolean = false,
+    val error: String? = null,
+    val cooldownRemainingMs: Long = 0L,
+  ) : SafeFolderDialog
+
+  data class ConfirmDangerousMove(
+    val sources: List<String>,
+    val targetSafeDir: String,
+    val copyOnly: Boolean,
+    val folderNames: List<String>,
+  ) : SafeFolderDialog
+
+  data class ExportBackup(
+    val error: String? = null,
+  ) : SafeFolderDialog
 
   data object Info : SafeFolderDialog
 }
@@ -304,6 +333,12 @@ sealed interface UiEvent {
    * permanently denied.
    */
   data object OpenAppDetailsSettings : UiEvent
+
+  /**
+   * Request Android's system device-lock confirmation (PIN/pattern/biometric) for Safe Folder
+   * recovery/forgot-PIN reset.
+   */
+  data class ConfirmDeviceCredential(val purpose: SafeDeviceCredentialPurpose) : UiEvent
 
   /** Picker mode: return these local files (already downloaded if remote) to the calling app. */
   data class PickResult(val paths: List<String>) : UiEvent
@@ -515,6 +550,9 @@ data class AppState(
    * switch, or `ON_STOP`).
    */
   val safeFolderUnlockedTabIds: Set<Long> = emptySet(),
+  /** Inactivity auto-lock duration (ms) for an unlocked Safe Folder window (0 = disabled). */
+  val safeFolderIdleTimeoutMs: Long =
+    com.droid.wayfinder.data.Settings.DEFAULT_SAFE_FOLDER_IDLE_TIMEOUT_MS,
 ) {
   /**
    * True when `FLAG_SECURE` must be enforced on the window to prevent screenshots/recents

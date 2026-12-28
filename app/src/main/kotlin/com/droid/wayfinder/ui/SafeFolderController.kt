@@ -7,7 +7,6 @@ import android.os.Environment
 import androidx.lifecycle.viewModelScope
 import com.droid.wayfinder.AppShortcutSync
 import com.droid.wayfinder.R
-import com.droid.wayfinder.data.Conflict
 import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.InboundContentItem
@@ -17,7 +16,10 @@ import com.droid.wayfinder.data.SafeCredentialValidation
 import com.droid.wayfinder.data.SafeFolderAuth
 import com.droid.wayfinder.data.SafeFolderDragGrantRegistry
 import com.droid.wayfinder.data.SafeFolderInsufficientSpaceException
+import com.droid.wayfinder.data.SafeFolderManager
 import com.droid.wayfinder.data.SafeFolderMovedIn
+import com.droid.wayfinder.data.SafeFolderPartialMoveException
+import com.droid.wayfinder.data.SafeFolderPartialMoveOutException
 import com.droid.wayfinder.data.SafeLockType
 import com.droid.wayfinder.data.SafeVerifyResult
 import com.droid.wayfinder.widget.CollectionWidgetProvider
@@ -28,6 +30,7 @@ import java.io.File
 import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -60,6 +63,50 @@ internal fun BrowserViewModel.syncUnlockedSafeTabState() {
       s.copy(safeFolderUnlockedTabIds = snapshot, safeFolderConfigured = configured)
     }
   }
+  if (isSafeFolderUnlocked()) {
+    scheduleSafeFolderIdleTimer()
+  } else {
+    cancelSafeFolderIdleTimer()
+  }
+}
+
+/**
+ * Resets the Safe Folder inactivity auto-lock timer on any touch or key interaction while unlocked
+ * (M9).
+ */
+fun BrowserViewModel.recordSafeFolderUserActivity() {
+  if (isSafeFolderUnlocked()) {
+    scheduleSafeFolderIdleTimer()
+  }
+}
+
+internal fun BrowserViewModel.scheduleSafeFolderIdleTimer() {
+  cancelSafeFolderIdleTimer()
+  val timeoutMs = _state.value.safeFolderIdleTimeoutMs
+  if (timeoutMs <= 0L || !isSafeFolderUnlocked()) return
+  safeFolderIdleJob = viewModelScope.launch {
+    delay(timeoutMs)
+    if (isSafeFolderUnlocked()) {
+      lockSafeFolder(showToast = true)
+    }
+  }
+}
+
+internal fun BrowserViewModel.cancelSafeFolderIdleTimer() {
+  safeFolderIdleJob?.cancel()
+  safeFolderIdleJob = null
+}
+
+/** Updates Safe Folder inactivity auto-lock duration (ms; 0 disables idle timeout). */
+fun BrowserViewModel.setSafeFolderIdleTimeout(timeoutMs: Long) {
+  val clamped = timeoutMs.coerceAtLeast(0L)
+  appSettings.safeFolderIdleTimeoutMs = clamped
+  _state.update { it.copy(safeFolderIdleTimeoutMs = clamped) }
+  if (isSafeFolderUnlocked()) {
+    scheduleSafeFolderIdleTimer()
+  } else {
+    cancelSafeFolderIdleTimer()
+  }
 }
 
 /**
@@ -83,8 +130,7 @@ internal fun BrowserViewModel.onTabLeavingSafeFolderIfNeeded(tabId: Long, newPat
   if (removed) {
     syncUnlockedSafeTabState()
     if (!isSafeFolderUnlocked()) {
-      SafeFolderDragGrantRegistry.revokeAll(appContext)
-      closeSafeFolderTransientInspections()
+      onSafeFolderSessionEnded()
     }
   }
 }
@@ -118,8 +164,24 @@ internal fun BrowserViewModel.lockNonVisibleSafeTabs() {
   evictLockedSafeTabs(toEvict.toSet())
   syncUnlockedSafeTabState()
   if (!isSafeFolderUnlocked()) {
-    SafeFolderDragGrantRegistry.revokeAll(appContext)
-    closeSafeFolderTransientInspections()
+    onSafeFolderSessionEnded()
+  }
+}
+
+private fun BrowserViewModel.onSafeFolderSessionEnded() {
+  cancelSafeFolderIdleTimer()
+  cancelActiveSafeSessionOps()
+  SafeFolderDragGrantRegistry.revokeAll(appContext)
+  scrubSafeClipboardPaths()
+  closeSafeFolderTransientInspections()
+}
+
+private fun BrowserViewModel.scrubSafeClipboardPaths() {
+  _state.update { s ->
+    val clip = s.clipboard ?: return@update s
+    if (clip.paths.none { FsPath.isSafe(it) }) return@update s
+    val kept = clip.paths.filterNot { FsPath.isSafe(it) }
+    s.copy(clipboard = if (kept.isEmpty()) null else clip.copy(paths = kept))
   }
 }
 
@@ -128,12 +190,14 @@ private fun BrowserViewModel.closeSafeFolderTransientInspections() {
     val qlSafe = s.quickLook?.let { FsPath.isSafe(it) } == true
     val propsSafe =
       (s.dialog as? Dialog.Properties)?.entries?.any { FsPath.isSafe(it.path) } == true
-    if (!qlSafe && !propsSafe) {
+    val exportOpen = s.safeFolderDialog is SafeFolderDialog.ExportBackup
+    if (!qlSafe && !propsSafe && !exportOpen) {
       s
     } else {
       s.copy(
         quickLook = if (qlSafe) null else s.quickLook,
         dialog = if (propsSafe) null else s.dialog,
+        safeFolderDialog = if (exportOpen) null else s.safeFolderDialog,
       )
     }
   }
@@ -205,6 +269,7 @@ fun BrowserViewModel.openSafeFolder(
   if (
     !inNewTab && curTab != null && FsPath.isSafe(curTab.path) && isTabUnlockedForSafeFolder(tabId)
   ) {
+    recordSafeFolderUserActivity()
     navigateUnlockedSafeTab(normTarget, tabId)
     return
   }
@@ -231,7 +296,8 @@ fun BrowserViewModel.toggleOpenOrLockSafeFolder() {
 }
 
 /**
- * Locks Safe Folder immediately, scrubbing all `safe://` listings, URI grants, and active panes.
+ * Locks Safe Folder immediately, cancelling vault-reading ops, scrubbing clipboard, URI grants, and
+ * active panes.
  */
 fun BrowserViewModel.lockSafeFolder(showToast: Boolean = false) {
   val hadUnlocked =
@@ -243,8 +309,7 @@ fun BrowserViewModel.lockSafeFolder(showToast: Boolean = false) {
   val hadSafeTabs =
     _state.value.tabs.any { FsPath.isSafe(it.path) } ||
       (_state.value.secondary?.let { FsPath.isSafe(it.path) } == true)
-  SafeFolderDragGrantRegistry.revokeAll(appContext)
-  closeSafeFolderTransientInspections()
+  onSafeFolderSessionEnded()
   if (hadSafeTabs) {
     evictLockedSafeTabs(targetIds = null)
   }
@@ -255,11 +320,11 @@ fun BrowserViewModel.lockSafeFolder(showToast: Boolean = false) {
 }
 
 /**
- * Lifecycle `ON_STOP` hook: locks Safe Folder and dismisses any in-flight Safe Folder auth/setup
- * dialog.
+ * Lifecycle `ON_STOP` / `ACTION_SCREEN_OFF` hook: locks Safe Folder and dismisses in-flight Safe
+ * Folder dialogs.
  */
 fun BrowserViewModel.onSafeFolderAppStopped() {
-  if (_state.value.safeFolderDialog != null) {
+  if (_state.value.safeFolderDialog != null && pendingSafeDeviceCredentialPurpose == null) {
     dismissSafeFolderDialog(restoreSettings = false)
   }
   lockSafeFolder(showToast = false)
@@ -272,12 +337,22 @@ fun BrowserViewModel.requestSetupSafeFolder() {
 }
 
 fun BrowserViewModel.requestChangeSafeFolderLock() {
-  val lockType = safeFolderAuth.configuredLockType()
-  if (lockType == null) {
+  if (!safeFolderAuth.isConfigured()) {
     requestSetupSafeFolder()
     return
   }
+  val lockType = safeFolderAuth.configuredLockType()
   rememberSettingsIfOpenForSafeDialog()
+  if (lockType == null) {
+    showSafeFolderDialog(
+      SafeFolderDialog.ChangeLock(
+        currentLockType = SafeLockType.Pin,
+        error = str(R.string.safe_folder_err_corrupted),
+        storageCorrupted = true,
+      ),
+    )
+    return
+  }
   showSafeFolderDialog(
     SafeFolderDialog.ChangeLock(
       currentLockType = lockType,
@@ -288,7 +363,116 @@ fun BrowserViewModel.requestChangeSafeFolderLock() {
 
 fun BrowserViewModel.requestResetSafeFolder() {
   rememberSettingsIfOpenForSafeDialog()
-  showSafeFolderDialog(SafeFolderDialog.ResetConfirm)
+  val configured = safeFolderAuth.isConfigured()
+  val lockType = safeFolderAuth.configuredLockType()
+  val corrupted = configured && lockType == null
+  showSafeFolderDialog(
+    SafeFolderDialog.ResetConfirm(
+      lockType = lockType,
+      forgotMode = corrupted || !configured,
+      cooldownRemainingMs = if (lockType != null) safeFolderAuth.remainingCooldownMs() else 0L,
+    ),
+  )
+}
+
+fun BrowserViewModel.toggleResetSafeFolderForgotMode(forgot: Boolean) {
+  _state.update { s ->
+    val cur = s.safeFolderDialog as? SafeFolderDialog.ResetConfirm ?: return@update s
+    s.copy(
+      safeFolderDialog =
+        cur.copy(
+          forgotMode = forgot,
+          error = null,
+        ),
+    )
+  }
+}
+
+fun BrowserViewModel.requestSafeFolderDeviceCredential(purpose: SafeDeviceCredentialPurpose) {
+  pendingSafeDeviceCredentialPurpose = purpose
+  emitEvent(UiEvent.ConfirmDeviceCredential(purpose))
+}
+
+fun BrowserViewModel.onSafeFolderDeviceCredentialResult(
+  purpose: SafeDeviceCredentialPurpose,
+  verified: Boolean,
+  noDeviceLock: Boolean = false,
+) {
+  pendingSafeDeviceCredentialPurpose = null
+  val authorized = verified || noDeviceLock
+  if (!authorized) {
+    toast(str(R.string.toast_safe_folder_device_lock_failed))
+    return
+  }
+  when (purpose) {
+    SafeDeviceCredentialPurpose.ForgotReset -> {
+      _state.update { s ->
+        val cur = s.safeFolderDialog as? SafeFolderDialog.ResetConfirm ?: return@update s
+        s.copy(
+          safeFolderDialog =
+            cur.copy(
+              forgotMode = true,
+              deviceCredentialVerified = true,
+              error = null,
+            ),
+        )
+      }
+    }
+    SafeDeviceCredentialPurpose.RecreateCorruptedLock -> {
+      val pendingAfter = (_state.value.safeFolderDialog as? SafeFolderDialog.Authenticate)?.purpose
+      showSafeFolderDialog(
+        SafeFolderDialog.Setup(
+          afterSetup = pendingAfter,
+          recreateAfterCorruption = true,
+        ),
+      )
+    }
+  }
+}
+
+fun BrowserViewModel.requestExportSafeFolderBackup() {
+  if (!isSafeFolderUnlocked() || _state.value.picker != null) return
+  recordSafeFolderUserActivity()
+  showSafeFolderDialog(SafeFolderDialog.ExportBackup())
+}
+
+fun BrowserViewModel.submitExportSafeFolderBackup(password: String, confirmation: String) {
+  if (!isSafeFolderUnlocked()) {
+    dismissSafeFolderDialog(restoreSettings = false)
+    return
+  }
+  val validation =
+    SafeFolderAuth.validateNewCredential(SafeLockType.Password, password, confirmation)
+  val validationErr = formatSafeCredentialValidationError(validation)
+  if (validationErr != null) {
+    _state.update { s ->
+      val cur = s.safeFolderDialog as? SafeFolderDialog.ExportBackup ?: return@update s
+      s.copy(safeFolderDialog = cur.copy(error = validationErr))
+    }
+    return
+  }
+  _state.update { it.copy(safeFolderDialog = null) }
+  val validRoots = validLocalStorageRootsForSafeFolder()
+  val destDir = File(primaryStorageRoot, Environment.DIRECTORY_DOWNLOADS)
+  val title = str(R.string.op_exporting_safe_folder_backup)
+  runSafeFolderTransferOp(
+    title = title,
+    trackForSafeLock = true,
+    work = { report ->
+      safeFolderManager.exportEncryptedBackupZip(
+        destDir = destDir,
+        password = password,
+        validRestoreRoots = validRoots,
+        onProgress = { done, total, current ->
+          report(Progress(title, doneItems = done, totalItems = total, current = current))
+        },
+      )
+    },
+    after = { createdZip ->
+      scanLocalMediaPaths(listOf(createdZip.path))
+      toast(str(R.string.toast_safe_folder_backup_exported, createdZip.name))
+    },
+  )
 }
 
 fun BrowserViewModel.showSafeFolderInfo() {
@@ -308,6 +492,7 @@ fun BrowserViewModel.setShowSafeFolderInSidebar(
 }
 
 fun BrowserViewModel.dismissSafeFolderDialog(restoreSettings: Boolean = true) {
+  pendingSafeDeviceCredentialPurpose = null
   val pendingCallback = pendingSafeImportCallback
   pendingSafeImportCallback = null
   pendingCallback?.invoke()
@@ -355,6 +540,7 @@ private fun BrowserViewModel.promptSafeFolderAuthOrSetup(purpose: SafeAuthPurpos
         purpose = purpose,
         lockType = SafeLockType.Pin,
         error = str(R.string.safe_folder_err_corrupted),
+        storageCorrupted = true,
       ),
     )
     return
@@ -410,7 +596,11 @@ fun BrowserViewModel.submitSafeFolderSetup(
   viewModelScope.launch {
     val created =
       withContext(Dispatchers.IO) {
-        safeFolderAuth.setup(type, secret, confirmation)
+        if (setupDialog.recreateAfterCorruption) {
+          safeFolderAuth.recreateLockAfterCorruption(type, secret, confirmation)
+        } else {
+          safeFolderAuth.setup(type, secret, confirmation)
+        }
       }
     if (!created) {
       _state.update { s ->
@@ -432,7 +622,12 @@ fun BrowserViewModel.submitSafeFolderSetup(
           if (backSection != null && s.dialog == null) Dialog.Settings(backSection) else s.dialog,
       )
     }
-    toast(str(R.string.toast_safe_folder_lock_created))
+    toast(
+      str(
+        if (setupDialog.recreateAfterCorruption) R.string.toast_safe_folder_lock_recreated
+        else R.string.toast_safe_folder_lock_created,
+      ),
+    )
     if (afterPurpose != null) {
       fulfillAuthenticatedSafePurpose(afterPurpose, importDone)
     }
@@ -500,7 +695,20 @@ fun BrowserViewModel.submitSafeFolderAuth(secret: String) {
       SafeVerifyResult.StorageCorrupted -> {
         _state.update { s ->
           val cur = s.safeFolderDialog as? SafeFolderDialog.Authenticate ?: return@update s
-          s.copy(safeFolderDialog = cur.copy(error = str(R.string.safe_folder_err_corrupted)))
+          s.copy(
+            safeFolderDialog =
+              cur.copy(
+                error = str(R.string.safe_folder_err_corrupted),
+                storageCorrupted = true,
+              ),
+          )
+        }
+      }
+      is SafeVerifyResult.InvalidNewCredential -> {
+        val msg = formatSafeCredentialValidationError(result.validation)
+        _state.update { s ->
+          val cur = s.safeFolderDialog as? SafeFolderDialog.Authenticate ?: return@update s
+          s.copy(safeFolderDialog = cur.copy(error = msg))
         }
       }
     }
@@ -583,18 +791,133 @@ fun BrowserViewModel.submitSafeFolderChangeLock(
           )
         }
       }
+      is SafeVerifyResult.InvalidNewCredential -> {
+        val msg = formatSafeCredentialValidationError(result.validation)
+        _state.update { s ->
+          val cur = s.safeFolderDialog as? SafeFolderDialog.ChangeLock ?: return@update s
+          s.copy(safeFolderDialog = cur.copy(error = msg))
+        }
+      }
       SafeVerifyResult.NotConfigured,
       SafeVerifyResult.StorageCorrupted -> {
         _state.update { s ->
           val cur = s.safeFolderDialog as? SafeFolderDialog.ChangeLock ?: return@update s
-          s.copy(safeFolderDialog = cur.copy(error = str(R.string.safe_folder_err_corrupted)))
+          s.copy(
+            safeFolderDialog =
+              cur.copy(
+                error = str(R.string.safe_folder_err_corrupted),
+                storageCorrupted = true,
+              ),
+          )
         }
       }
     }
   }
 }
 
-fun BrowserViewModel.confirmResetSafeFolder() {
+/**
+ * Permanently resets Safe Folder and wipes all vaulted files ONLY after verifying either:
+ * 1. The user's current Safe Folder PIN/password (`secret`), OR
+ * 2. Android's system device lock (`deviceCredentialVerified == true`) PLUS typing `RESET` in
+ *    Forgot-PIN mode.
+ *
+ * Refuses unauthenticated calls (C3) so an unlocked phone cannot wipe Safe Folder in one tap.
+ */
+fun BrowserViewModel.confirmResetSafeFolder(
+  secret: String = "",
+  typedResetWord: String = "",
+) {
+  val resetDialog = _state.value.safeFolderDialog as? SafeFolderDialog.ResetConfirm ?: return
+  if (resetDialog.forgotMode) {
+    if (!resetDialog.deviceCredentialVerified || typedResetWord.trim() != "RESET") {
+      _state.update { s ->
+        val cur = s.safeFolderDialog as? SafeFolderDialog.ResetConfirm ?: return@update s
+        s.copy(
+          safeFolderDialog = cur.copy(error = str(R.string.safe_folder_err_reset_auth_required)),
+        )
+      }
+      return
+    }
+    executeAuthenticatedSafeFolderReset()
+    return
+  }
+  if (secret.isEmpty()) {
+    _state.update { s ->
+      val cur = s.safeFolderDialog as? SafeFolderDialog.ResetConfirm ?: return@update s
+      s.copy(safeFolderDialog = cur.copy(error = str(R.string.safe_folder_err_reset_auth_required)))
+    }
+    return
+  }
+  viewModelScope.launch {
+    val result = withContext(Dispatchers.IO) { safeFolderAuth.verify(secret) }
+    when (result) {
+      SafeVerifyResult.Verified -> executeAuthenticatedSafeFolderReset()
+      is SafeVerifyResult.CooldownActive -> {
+        _state.update { s ->
+          val cur = s.safeFolderDialog as? SafeFolderDialog.ResetConfirm ?: return@update s
+          s.copy(
+            safeFolderDialog =
+              cur.copy(
+                error =
+                  str(
+                    R.string.safe_folder_err_cooldown_seconds,
+                    cooldownSeconds(result.remainingMs),
+                  ),
+                cooldownRemainingMs = result.remainingMs,
+              ),
+          )
+        }
+      }
+      is SafeVerifyResult.WrongCredential -> {
+        val msg =
+          if (result.cooldownRemainingMs > 0L) {
+            str(
+              R.string.safe_folder_err_cooldown_seconds,
+              cooldownSeconds(result.cooldownRemainingMs),
+            )
+          } else if (resetDialog.lockType == SafeLockType.Pin) {
+            str(R.string.safe_folder_err_wrong_pin)
+          } else {
+            str(R.string.safe_folder_err_wrong_password)
+          }
+        _state.update { s ->
+          val cur = s.safeFolderDialog as? SafeFolderDialog.ResetConfirm ?: return@update s
+          s.copy(
+            safeFolderDialog =
+              cur.copy(
+                error = msg,
+                cooldownRemainingMs = result.cooldownRemainingMs,
+              ),
+          )
+        }
+      }
+      SafeVerifyResult.NotConfigured -> {
+        _state.update { s ->
+          val cur = s.safeFolderDialog as? SafeFolderDialog.ResetConfirm ?: return@update s
+          s.copy(
+            safeFolderDialog =
+              cur.copy(
+                forgotMode = true,
+                error = str(R.string.safe_folder_err_reset_auth_required),
+              ),
+          )
+        }
+      }
+      SafeVerifyResult.StorageCorrupted,
+      is SafeVerifyResult.InvalidNewCredential -> {
+        _state.update { s ->
+          val cur = s.safeFolderDialog as? SafeFolderDialog.ResetConfirm ?: return@update s
+          s.copy(
+            safeFolderDialog =
+              cur.copy(forgotMode = true, error = str(R.string.safe_folder_err_corrupted)),
+          )
+        }
+      }
+    }
+  }
+}
+
+private fun BrowserViewModel.executeAuthenticatedSafeFolderReset() {
   val backSection = returnToSettingsAfterSafeDialog
   returnToSettingsAfterSafeDialog = null
   lockSafeFolder(showToast = false)
@@ -639,24 +962,26 @@ private fun BrowserViewModel.fulfillAuthenticatedSafePurpose(
           )
         }
         lockNonVisibleSafeTabs()
+        syncUnlockedSafeTabState()
         load(t.id)
         persist()
       } else {
         val targetTabId =
           purpose.tabId?.takeIf { _state.value.tabById(it) != null } ?: _state.value.active.id
         synchronized(unlockedSafeTabIds) { unlockedSafeTabIds.add(targetTabId) }
-        syncUnlockedSafeTabState()
         navigateUnlockedSafeTab(purpose.targetSafePath, targetTabId)
+        syncUnlockedSafeTabState()
       }
     }
     is SafeAuthPurpose.MoveIntoSafeFolder -> {
-      executeAuthenticatedMoveToSafeFolder(purpose.sources, purpose.targetSafeDir)
+      executeAuthenticatedMoveToSafeFolder(purpose.sources, purpose.targetSafeDir, purpose.copyOnly)
     }
     is SafeAuthPurpose.ImportIntoSafeFolder -> {
       executeAuthenticatedImportToSafeFolder(
-        purpose.items,
-        purpose.targetSafeDir,
-        importOnDone ?: {},
+        items = purpose.items,
+        targetSafeDir = purpose.targetSafeDir,
+        copyOnly = purpose.copyOnly,
+        onDone = importOnDone ?: {},
       )
     }
   }
@@ -688,12 +1013,14 @@ fun BrowserViewModel.requestMoveSelectionToSafeFolder() {
       .filter { !it.isServer && !it.isShare && FsPath.isLocalFile(it.path) && !isInTrash(it.path) }
       .map { it.path }
   if (sources.isEmpty()) return
-  requestMovePathsToSafeFolder(sources, FsPath.SAFE_ROOT)
+  requestMovePathsToSafeFolder(sources, FsPath.SAFE_ROOT, copyOnly = false)
 }
 
 fun BrowserViewModel.requestMovePathsToSafeFolder(
   sources: List<String>,
   targetSafeDir: String = FsPath.SAFE_ROOT,
+  copyOnly: Boolean = false,
+  skipStandardFolderConfirm: Boolean = false,
 ) {
   if (_state.value.picker != null) return
   val eligible =
@@ -710,12 +1037,48 @@ fun BrowserViewModel.requestMovePathsToSafeFolder(
   if (eligible.isEmpty()) return
   val destSafe =
     FsPath.normalize(targetSafeDir).let { if (FsPath.isSafe(it)) it else FsPath.SAFE_ROOT }
-  promptSafeFolderAuthOrSetup(SafeAuthPurpose.MoveIntoSafeFolder(eligible, destSafe))
+  val validRoots = validLocalStorageRootsForSafeFolder()
+  if (!copyOnly && !skipStandardFolderConfirm) {
+    val standardFolders = eligible.filter {
+      SafeFolderManager.isStandardTopLevelFolder(it, validRoots)
+    }
+    if (standardFolders.isNotEmpty()) {
+      showSafeFolderDialog(
+        SafeFolderDialog.ConfirmDangerousMove(
+          sources = eligible,
+          targetSafeDir = destSafe,
+          copyOnly = false,
+          folderNames = standardFolders.map { FsPath.name(it) },
+        ),
+      )
+      return
+    }
+  }
+  val hasRemoteOrCloud = eligible.any { !FsPath.isLocalFile(it) }
+  promptSafeFolderAuthOrSetup(
+    SafeAuthPurpose.MoveIntoSafeFolder(
+      sources = eligible,
+      targetSafeDir = destSafe,
+      copyOnly = copyOnly,
+      hasRemoteOrCloudSources = hasRemoteOrCloud,
+    ),
+  )
+}
+
+fun BrowserViewModel.confirmDangerousMoveToSafeFolder() {
+  val d = _state.value.safeFolderDialog as? SafeFolderDialog.ConfirmDangerousMove ?: return
+  requestMovePathsToSafeFolder(
+    sources = d.sources,
+    targetSafeDir = d.targetSafeDir,
+    copyOnly = d.copyOnly,
+    skipStandardFolderConfirm = true,
+  )
 }
 
 internal fun BrowserViewModel.requestImportItemsToSafeFolder(
   items: List<InboundContentItem>,
   targetSafeDir: String = FsPath.SAFE_ROOT,
+  copyOnly: Boolean = true,
   onDone: () -> Unit = {},
 ) {
   if (_state.value.picker != null || items.isEmpty()) {
@@ -726,7 +1089,9 @@ internal fun BrowserViewModel.requestImportItemsToSafeFolder(
   pendingSafeImportCallback = onDone
   val destSafe =
     FsPath.normalize(targetSafeDir).let { if (FsPath.isSafe(it)) it else FsPath.SAFE_ROOT }
-  promptSafeFolderAuthOrSetup(SafeAuthPurpose.ImportIntoSafeFolder(items, destSafe))
+  promptSafeFolderAuthOrSetup(
+    SafeAuthPurpose.ImportIntoSafeFolder(items, destSafe, copyOnly = copyOnly),
+  )
 }
 
 private fun BrowserViewModel.validLocalStorageRootsForSafeFolder(): List<String> =
@@ -738,78 +1103,177 @@ private fun BrowserViewModel.validLocalStorageRootsForSafeFolder(): List<String>
 private fun BrowserViewModel.executeAuthenticatedMoveToSafeFolder(
   sources: List<String>,
   targetSafeDir: String,
+  copyOnly: Boolean,
 ) {
   val validRoots = validLocalStorageRootsForSafeFolder()
-  val title = str(R.string.op_moving_to_safe_folder)
+  val title =
+    str(if (copyOnly) R.string.op_copying_to_safe_folder else R.string.op_moving_to_safe_folder)
   runSafeFolderTransferOp(
     title = title,
+    trackForSafeLock = false,
     work = { report ->
-      if (targetSafeDir == FsPath.SAFE_ROOT) {
-        safeFolderManager.moveIntoSafeFolder(
-          sources = sources,
-          validLocalOriginRoots = validRoots,
-          repo = fileRepo,
-          onProgress = { done, total, current ->
-            report(Progress(title, doneItems = done, totalItems = total, current = current))
-          },
-        )
-      } else {
-        val movedTop =
-          safeFolderManager.moveIntoSafeFolder(
-            sources = sources,
-            validLocalOriginRoots = validRoots,
-            repo = fileRepo,
-            onProgress = { done, total, current ->
-              report(Progress(title, doneItems = done, totalItems = total, current = current))
-            },
-          )
-        if (isSafeFolderUnlocked()) {
-          fileOps.transfer(
-            sources = movedTop.map { it.safePath },
-            destDir = targetSafeDir,
-            move = true,
-            conflict = Conflict.KeepBoth,
-            onProgress = report,
-          )
+      safeFolderManager.moveIntoSafeFolder(
+        sources = sources,
+        validLocalOriginRoots = validRoots,
+        repo = fileRepo,
+        targetSafeDir = targetSafeDir,
+        copyOnly = copyOnly,
+        onProgress = { done, total, current ->
+          report(Progress(title, doneItems = done, totalItems = total, current = current))
+        },
+      )
+    },
+    onPartialError = { err ->
+      if (err is SafeFolderPartialMoveException) {
+        if (!copyOnly && err.moved.isNotEmpty()) {
+          val leftoverSet = err.leftoverOriginals.map { FsPath.normalize(it) }.toSet()
+          val cleanedOriginals =
+            err.moved
+              .map { it.originalPath }
+              .filter { orig ->
+                val normOrig = FsPath.normalize(orig)
+                leftoverSet.none { it == normOrig || FsPath.isWithin(normOrig, it) }
+              }
+          if (cleanedOriginals.isNotEmpty()) {
+            onPathsMovedToSafeFolder(cleanedOriginals)
+          }
         }
-        movedTop
+        when {
+          err.leftoverOriginals.isNotEmpty() && err.failures.isEmpty() ->
+            toast(
+              icuStr(R.string.toast_moved_leftover_originals_plural, err.leftoverOriginals.size),
+            )
+          err.moved.isNotEmpty() && err.failures.isNotEmpty() ->
+            toast(str(R.string.toast_moved_partial_failure, err.moved.size, err.failures.size))
+          else -> toast(err.message ?: str(R.string.toast_op_failed, title))
+        }
+        true
+      } else {
+        false
       }
     },
     after = { moved: List<SafeFolderMovedIn> ->
       if (moved.isNotEmpty()) {
-        val originals = moved.map { it.originalPath }
-        onPathsMovedToSafeFolder(originals)
-        toast(icuStr(R.string.toast_moved_to_safe_folder_plural, moved.size))
+        if (copyOnly) {
+          toast(icuStr(R.string.toast_copied_to_safe_folder_plural, moved.size))
+        } else {
+          val originals = moved.map { it.originalPath }
+          onPathsMovedToSafeFolder(originals)
+          if (moved.any { it.hasSkippedNewOrModifiedFiles }) {
+            toast(str(R.string.toast_moved_skipped_new_files))
+          } else {
+            toast(icuStr(R.string.toast_moved_to_safe_folder_plural, moved.size))
+          }
+        }
       }
     },
   )
 }
 
+private data class SafeImportOutcome(
+  val movedOriginals: List<String>,
+  val copiedCount: Int,
+  val leftoverOriginals: List<String>,
+  val failureCount: Int,
+)
+
 private fun BrowserViewModel.executeAuthenticatedImportToSafeFolder(
   items: List<InboundContentItem>,
   targetSafeDir: String,
+  copyOnly: Boolean,
   onDone: () -> Unit,
 ) {
-  val title = str(R.string.op_moving_to_safe_folder)
-  val tempToken = -999_999L
+  val validRoots = validLocalStorageRootsForSafeFolder()
+  val hasLocalMoves = !copyOnly && items.any { it.localPath != null }
+  val title =
+    str(
+      if (hasLocalMoves) R.string.op_moving_to_safe_folder else R.string.op_copying_to_safe_folder,
+    )
   runSafeFolderTransferOp(
     title = title,
+    trackForSafeLock = false,
     work = { report ->
-      synchronized(unlockedSafeTabIds) { unlockedSafeTabIds.add(tempToken) }
+      // Grant explicit scoped authorization to SafeFileSystem for this single authenticated op
+      // so importing onto Safe Folder while Safe Folder is NOT visible on screen succeeds (H1).
+      activeAuthorizedSafeOps.incrementAndGet()
       try {
-        executeContentImportForSafeFolder(items, targetSafeDir, report)
+        val movedOriginals = ArrayList<String>()
+        val leftoverOriginals = ArrayList<String>()
+        var copiedCount = 0
+        var failureCount = 0
+
+        val localItems = items.mapNotNull { it.localPath }
+        val uriOnlyItems = items.filter { it.localPath == null }
+
+        if (localItems.isNotEmpty()) {
+          try {
+            val res =
+              safeFolderManager.moveIntoSafeFolder(
+                sources = localItems,
+                validLocalOriginRoots = validRoots,
+                repo = fileRepo,
+                targetSafeDir = targetSafeDir,
+                copyOnly = copyOnly,
+                onProgress = { done, total, current ->
+                  report(Progress(title, doneItems = done, totalItems = total, current = current))
+                },
+              )
+            if (copyOnly) {
+              copiedCount += res.size
+            } else {
+              movedOriginals += res.map { it.originalPath }
+            }
+          } catch (partial: SafeFolderPartialMoveException) {
+            if (copyOnly) {
+              copiedCount += partial.moved.size
+            } else {
+              val leftoverSet = partial.leftoverOriginals.map { FsPath.normalize(it) }.toSet()
+              movedOriginals +=
+                partial.moved
+                  .map { it.originalPath }
+                  .filter { orig ->
+                    val normOrig = FsPath.normalize(orig)
+                    leftoverSet.none { it == normOrig || FsPath.isWithin(normOrig, it) }
+                  }
+            }
+            leftoverOriginals += partial.leftoverOriginals
+            failureCount += partial.failures.size
+          }
+        }
+
+        if (uriOnlyItems.isNotEmpty()) {
+          val imported = executeContentImportForSafeFolder(uriOnlyItems, targetSafeDir, report)
+          // External content:// URIs are owned by the source app and always copied, never moved.
+          copiedCount += imported.size
+        }
+
+        SafeImportOutcome(
+          movedOriginals = movedOriginals,
+          copiedCount = copiedCount,
+          leftoverOriginals = leftoverOriginals,
+          failureCount = failureCount,
+        )
       } finally {
-        synchronized(unlockedSafeTabIds) { unlockedSafeTabIds.remove(tempToken) }
+        activeAuthorizedSafeOps.decrementAndGet()
         onDone()
       }
     },
-    after = { imported: List<String> ->
-      val movedLocals = items.mapNotNull { it.localPath }.filter { !File(it).exists() }
-      if (movedLocals.isNotEmpty()) {
-        onPathsMovedToSafeFolder(movedLocals)
+    after = { outcome ->
+      if (outcome.movedOriginals.isNotEmpty()) {
+        onPathsMovedToSafeFolder(outcome.movedOriginals)
       }
-      if (imported.isNotEmpty()) {
-        toast(icuStr(R.string.toast_moved_to_safe_folder_plural, imported.size))
+      val totalSucceeded = outcome.movedOriginals.size + outcome.copiedCount
+      when {
+        outcome.leftoverOriginals.isNotEmpty() ->
+          toast(
+            icuStr(R.string.toast_moved_leftover_originals_plural, outcome.leftoverOriginals.size),
+          )
+        outcome.failureCount > 0 && totalSucceeded > 0 ->
+          toast(str(R.string.toast_moved_partial_failure, totalSucceeded, outcome.failureCount))
+        outcome.copiedCount > 0 ->
+          toast(icuStr(R.string.toast_copied_to_safe_folder_plural, totalSucceeded))
+        outcome.movedOriginals.isNotEmpty() ->
+          toast(icuStr(R.string.toast_moved_to_safe_folder_plural, outcome.movedOriginals.size))
       }
     },
   )
@@ -820,6 +1284,7 @@ fun BrowserViewModel.requestMoveOutOfSafeFolder(
   explicitDestDir: File? = null,
 ) {
   if (!isSafeFolderUnlocked()) return
+  recordSafeFolderUserActivity()
   val s = _state.value
   val safePaths =
     (explicitSafePaths ?: s.active.selectedEntries(s.showHidden).map { it.path })
@@ -833,6 +1298,7 @@ fun BrowserViewModel.requestMoveOutOfSafeFolder(
   val title = str(R.string.op_moving_out_of_safe_folder)
   runSafeFolderTransferOp(
     title = title,
+    trackForSafeLock = true,
     work = { report ->
       safeFolderManager.moveOutOfSafeFolder(
         safePaths = safePaths,
@@ -843,6 +1309,19 @@ fun BrowserViewModel.requestMoveOutOfSafeFolder(
           report(Progress(title, doneItems = done, totalItems = total, current = current))
         },
       )
+    },
+    onPartialError = { err ->
+      if (err is SafeFolderPartialMoveOutException) {
+        if (err.restored.isNotEmpty()) {
+          onPathsMovedOutOfSafeFolder(err.restored.map { it.restoredPath })
+          toast(str(R.string.toast_restored_partial_failure, err.restored.size, err.failures.size))
+        } else {
+          toast(err.message ?: str(R.string.toast_op_failed, title))
+        }
+        true
+      } else {
+        false
+      }
     },
     after = { restored ->
       if (restored.isNotEmpty()) {
@@ -862,13 +1341,17 @@ fun BrowserViewModel.requestMoveOutOfSafeFolder(
 
 private fun <T> BrowserViewModel.runSafeFolderTransferOp(
   title: String,
+  trackForSafeLock: Boolean = false,
   work: suspend (report: (Progress) -> Unit) -> T,
+  onPartialError: (Throwable) -> Boolean = { false },
   after: (T) -> Unit,
 ) {
   launchSafeOp(
     title = title,
+    trackForSafeLock = trackForSafeLock,
     work = work,
     onError = { err ->
+      if (onPartialError(err)) return@launchSafeOp
       when (err) {
         is SafeFolderInsufficientSpaceException ->
           toast(str(R.string.safe_folder_err_not_enough_space))

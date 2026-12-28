@@ -329,6 +329,18 @@ fun AppRoot(vm: BrowserViewModel) {
           )
       vm.onLocalNetworkPermissionResult(granted, permanentlyDenied = permanentlyDenied)
     }
+  var pendingDeviceCredPurpose by remember { mutableStateOf<SafeDeviceCredentialPurpose?>(null) }
+  val deviceCredentialLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+      val purpose = pendingDeviceCredPurpose
+      pendingDeviceCredPurpose = null
+      if (purpose != null) {
+        vm.onSafeFolderDeviceCredentialResult(
+          purpose,
+          verified = res.resultCode == Activity.RESULT_OK,
+        )
+      }
+    }
   val drag = remember { DragController() }
   val windowDragId = remember(drag) { System.identityHashCode(drag) }
   val view = LocalView.current
@@ -586,6 +598,38 @@ fun AppRoot(vm: BrowserViewModel) {
                 ctx.startActivity(intent)
               } catch (_: Exception) {
                 toasts.show(currentResources.getString(R.string.toast_unable_open_settings))
+              }
+            }
+            is UiEvent.ConfirmDeviceCredential -> {
+              val km = ctx.getSystemService(android.app.KeyguardManager::class.java)
+              if (km == null || !km.isDeviceSecure) {
+                vm.onSafeFolderDeviceCredentialResult(
+                  e.purpose,
+                  verified = false,
+                  noDeviceLock = true,
+                )
+              } else {
+                @Suppress("DEPRECATION")
+                val confirmIntent =
+                  km.createConfirmDeviceCredentialIntent(
+                    currentResources.getString(R.string.nav_safe_folder),
+                    currentResources.getString(R.string.safe_folder_reset_device_lock_prompt),
+                  )
+                if (confirmIntent != null) {
+                  pendingDeviceCredPurpose = e.purpose
+                  try {
+                    deviceCredentialLauncher.launch(confirmIntent)
+                  } catch (_: ActivityNotFoundException) {
+                    pendingDeviceCredPurpose = null
+                    vm.onSafeFolderDeviceCredentialResult(e.purpose, verified = false)
+                  }
+                } else {
+                  vm.onSafeFolderDeviceCredentialResult(
+                    e.purpose,
+                    verified = false,
+                    noDeviceLock = true,
+                  )
+                }
               }
             }
             is UiEvent.Toast -> {

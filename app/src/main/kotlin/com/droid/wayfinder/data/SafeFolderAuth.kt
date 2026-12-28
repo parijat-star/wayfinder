@@ -6,6 +6,7 @@ package com.droid.wayfinder.data
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
+import android.provider.Settings as AndroidSettings
 import android.util.Base64
 import androidx.annotation.VisibleForTesting
 import java.security.MessageDigest
@@ -45,15 +46,24 @@ sealed interface SafeVerifyResult {
   data object NotConfigured : SafeVerifyResult
 
   data object StorageCorrupted : SafeVerifyResult
+
+  data class InvalidNewCredential(val validation: SafeCredentialValidation) : SafeVerifyResult
 }
 
 /**
  * Manages Safe Folder's dedicated PIN / password credential verifier and brute-force rate limiting.
  *
- * The credential is stretched with `PBKDF2WithHmacSHA256` and a fresh 256-bit CSPRNG salt, and the
- * entire verifier + attempt counter record is encrypted at rest with a hardware-backed
- * `AndroidKeyStore` AES-256-GCM key (`SecretBox("wayfinder_safe_folder")`) in
- * `safe_folder_auth.xml`.
+ * The credential is stretched with `PBKDF2WithHmacSHA256` (OWASP 2023 default: 600,000 iterations)
+ * and a fresh 256-bit CSPRNG salt, and the entire verifier + attempt counter record is encrypted at
+ * rest with a hardware-backed `AndroidKeyStore` AES-256-GCM key
+ * (`SecretBox("wayfinder_safe_folder")`) in `safe_folder_auth.xml`.
+ *
+ * Security invariants:
+ * - Failed-attempt counters and exponential backoff cooldowns are persisted **before** PBKDF2 runs,
+ *   failing closed as [SafeVerifyResult.StorageCorrupted] if persistence fails so transient
+ *   Keystore or disk errors can never grant unlimited guessing.
+ * - Cooldowns track monotonic `elapsedRealtime` plus device `BOOT_COUNT` so wall-clock jumps across
+ *   reboots cannot shorten active lockouts.
  */
 class SafeFolderAuth(
   context: Context,
@@ -61,6 +71,7 @@ class SafeFolderAuth(
   private val iterations: Int = DEFAULT_PBKDF2_ITERATIONS,
   private val nowEpochMs: () -> Long = { System.currentTimeMillis() },
   private val nowElapsedMs: () -> Long = { SystemClock.elapsedRealtime() },
+  private val bootCountProvider: () -> Int = { readDeviceBootCount(context) },
 ) {
   private val prefs: SharedPreferences =
     context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -72,19 +83,25 @@ class SafeFolderAuth(
     private const val KEY_RECORD = "auth_record_v1"
 
     const val MIN_PIN_LENGTH = 4
+    const val RECOMMENDED_PIN_LENGTH = 6
     const val MAX_PIN_LENGTH = 16
     const val MIN_PASSWORD_LENGTH = 4
     const val MAX_PASSWORD_LENGTH = 128
 
-    const val DEFAULT_PBKDF2_ITERATIONS = 120_000
+    // OWASP 2023 recommendation for PBKDF2-HMAC-SHA256.
+    const val DEFAULT_PBKDF2_ITERATIONS = 600_000
     private const val MIN_ALLOWED_ITERATIONS = 1_000
     private const val SALT_BYTES = 32
     private const val HASH_BITS = 256
 
     const val ATTEMPTS_PER_COOLDOWN_WINDOW = 5
-    private const val COOLDOWN_TIER_1_MS = 30_000L
-    private const val COOLDOWN_TIER_2_MS = 60_000L
-    private const val COOLDOWN_TIER_3_MS = 300_000L
+    private const val COOLDOWN_TIER_1_MS = 30_000L // 30s at 5 failures
+    private const val COOLDOWN_TIER_2_MS = 60_000L // 1m at 10 failures
+    private const val COOLDOWN_TIER_3_MS = 300_000L // 5m at 15 failures
+    private const val COOLDOWN_TIER_4_MS = 900_000L // 15m at 20 failures
+    private const val COOLDOWN_TIER_5_MS = 3_600_000L // 1h at 25..29 failures
+    private const val COOLDOWN_TIER_6_BASE_MS = 14_400_000L // 4h at 30+, doubling per 5 up to 24h
+    private const val MAX_COOLDOWN_MS = 86_400_000L // 24h cap per attempt
 
     @VisibleForTesting internal var testCipherOverride: TokenCipher? = null
 
@@ -100,6 +117,17 @@ class SafeFolderAuth(
         override fun decrypt(encoded: String): String? =
           (testCipherOverride ?: keystore).decrypt(encoded)
       }
+
+    private fun readDeviceBootCount(context: Context): Int = runCatching {
+      AndroidSettings.Global.getInt(context.contentResolver, AndroidSettings.Global.BOOT_COUNT, -1)
+    }
+      .getOrDefault(-1)
+
+    /** True when a valid PIN is shorter than the recommended 6-digit threshold. */
+    fun isWeakPin(type: SafeLockType, secret: String): Boolean =
+      type == SafeLockType.Pin &&
+        secret.length in MIN_PIN_LENGTH until RECOMMENDED_PIN_LENGTH &&
+        secret.all { it in '0'..'9' }
 
     fun validateNewCredential(
       type: SafeLockType,
@@ -127,18 +155,31 @@ class SafeFolderAuth(
       return SafeCredentialValidation.Valid
     }
 
+    /**
+     * Exponential backoff schedule:
+     * - 5 failures -> 30s
+     * - 10 failures -> 1m
+     * - 15 failures -> 5m
+     * - 20 failures -> 15m
+     * - 25..29 failures -> 1h on every wrong attempt
+     * - 30+ failures -> 4h+, doubling every 5 additional failures up to 24h on every wrong attempt
+     */
     internal fun cooldownDurationForFailures(failedAttempts: Int): Long {
-      if (
-        failedAttempts < ATTEMPTS_PER_COOLDOWN_WINDOW ||
-          failedAttempts % ATTEMPTS_PER_COOLDOWN_WINDOW != 0
-      ) {
-        return 0L
+      if (failedAttempts < ATTEMPTS_PER_COOLDOWN_WINDOW) return 0L
+      if (failedAttempts < 25) {
+        if (failedAttempts % ATTEMPTS_PER_COOLDOWN_WINDOW != 0) return 0L
+        return when (failedAttempts) {
+          5 -> COOLDOWN_TIER_1_MS
+          10 -> COOLDOWN_TIER_2_MS
+          15 -> COOLDOWN_TIER_3_MS
+          20 -> COOLDOWN_TIER_4_MS
+          else -> COOLDOWN_TIER_5_MS
+        }
       }
-      return when (failedAttempts) {
-        5 -> COOLDOWN_TIER_1_MS
-        10 -> COOLDOWN_TIER_2_MS
-        else -> COOLDOWN_TIER_3_MS
-      }
+      if (failedAttempts < 30) return COOLDOWN_TIER_5_MS
+      val extraSteps = ((failedAttempts - 30) / ATTEMPTS_PER_COOLDOWN_WINDOW).coerceIn(0, 3)
+      val scaled = COOLDOWN_TIER_6_BASE_MS shl extraSteps
+      return scaled.coerceAtMost(MAX_COOLDOWN_MS)
     }
   }
 
@@ -151,9 +192,12 @@ class SafeFolderAuth(
     val cooldownDurationMs: Long,
     val cooldownStartedEpochMs: Long,
     val cooldownStartedElapsedMs: Long,
+    val bootCount: Int = -1,
   )
 
   @Synchronized fun isConfigured(): Boolean = prefs.contains(KEY_RECORD)
+
+  @Synchronized fun isCorrupted(): Boolean = prefs.contains(KEY_RECORD) && readRecord() == null
 
   @Synchronized fun configuredLockType(): SafeLockType? = readRecord()?.lockType
 
@@ -172,6 +216,23 @@ class SafeFolderAuth(
     return writeFreshVerifier(type, secret)
   }
 
+  /**
+   * Re-creates the Safe Folder lock verifier after Android Keystore corruption renders the prior
+   * record unreadable, keeping existing vaulted files intact. Callers MUST verify the Android
+   * device lock credential before invoking this recovery method.
+   */
+  @Synchronized
+  fun recreateLockAfterCorruption(
+    newType: SafeLockType,
+    newSecret: String,
+    confirmation: String,
+  ): Boolean {
+    if (validateNewCredential(newType, newSecret, confirmation) != SafeCredentialValidation.Valid) {
+      return false
+    }
+    return writeFreshVerifier(newType, newSecret)
+  }
+
   @Synchronized
   fun verify(secret: String): SafeVerifyResult {
     if (!prefs.contains(KEY_RECORD)) return SafeVerifyResult.NotConfigured
@@ -182,36 +243,44 @@ class SafeFolderAuth(
       return SafeVerifyResult.CooldownActive(activeCooldown)
     }
 
+    // Persist the incremented attempt counter BEFORE running PBKDF2 so neither a transient
+    // Keystore/disk persistence failure nor killing the app mid-PBKDF2 can bypass rate limiting.
+    val nextFailures = (rec.failedAttempts + 1).coerceAtMost(10_000)
+    val cooldownMs = cooldownDurationForFailures(nextFailures)
+    val epoch = if (cooldownMs > 0L) nowEpochMs() else 0L
+    val elapsed = if (cooldownMs > 0L) nowElapsedMs() else 0L
+    val boot = if (cooldownMs > 0L) bootCountProvider() else -1
+    val preAttemptRec =
+      rec.copy(
+        failedAttempts = nextFailures,
+        cooldownDurationMs = cooldownMs,
+        cooldownStartedEpochMs = epoch,
+        cooldownStartedElapsedMs = elapsed,
+        bootCount = boot,
+      )
+    if (!persistRecord(preAttemptRec)) {
+      return SafeVerifyResult.StorageCorrupted
+    }
+
     val chars = secret.toCharArray()
     var candidateHash: ByteArray? = null
     return try {
       candidateHash = deriveKey(chars, rec.salt, rec.iterations)
       val matches = MessageDigest.isEqual(candidateHash, rec.hash)
       if (matches) {
-        if (rec.failedAttempts != 0 || rec.cooldownDurationMs != 0L) {
-          persistRecord(
-            rec.copy(
-              failedAttempts = 0,
-              cooldownDurationMs = 0L,
-              cooldownStartedEpochMs = 0L,
-              cooldownStartedElapsedMs = 0L,
-            ),
+        val cleared =
+          rec.copy(
+            failedAttempts = 0,
+            cooldownDurationMs = 0L,
+            cooldownStartedEpochMs = 0L,
+            cooldownStartedElapsedMs = 0L,
+            bootCount = -1,
           )
+        if (!persistRecord(cleared)) {
+          return SafeVerifyResult.StorageCorrupted
         }
         SafeVerifyResult.Verified
       } else {
-        val nextFailures = (rec.failedAttempts + 1).coerceAtMost(10_000)
-        val cooldownMs = cooldownDurationForFailures(nextFailures)
-        val epoch = if (cooldownMs > 0L) nowEpochMs() else 0L
-        val elapsed = if (cooldownMs > 0L) nowElapsedMs() else 0L
-        persistRecord(
-          rec.copy(
-            failedAttempts = nextFailures,
-            cooldownDurationMs = cooldownMs,
-            cooldownStartedEpochMs = epoch,
-            cooldownStartedElapsedMs = elapsed,
-          ),
-        )
         SafeVerifyResult.WrongCredential(
           failedAttempts = nextFailures,
           cooldownRemainingMs = cooldownMs,
@@ -230,11 +299,12 @@ class SafeFolderAuth(
     newSecret: String,
     confirmation: String,
   ): SafeVerifyResult {
+    val validation = validateNewCredential(newType, newSecret, confirmation)
+    if (validation != SafeCredentialValidation.Valid) {
+      return SafeVerifyResult.InvalidNewCredential(validation)
+    }
     val check = verify(currentSecret)
     if (check != SafeVerifyResult.Verified) return check
-    if (validateNewCredential(newType, newSecret, confirmation) != SafeCredentialValidation.Valid) {
-      return SafeVerifyResult.WrongCredential(failedAttempts = 0, cooldownRemainingMs = 0L)
-    }
     return if (writeFreshVerifier(newType, newSecret)) {
       SafeVerifyResult.Verified
     } else {
@@ -265,6 +335,7 @@ class SafeFolderAuth(
           cooldownDurationMs = 0L,
           cooldownStartedEpochMs = 0L,
           cooldownStartedElapsedMs = 0L,
+          bootCount = -1,
         ),
       )
     } finally {
@@ -277,22 +348,23 @@ class SafeFolderAuth(
     val duration = rec.cooldownDurationMs
     if (duration <= 0L) return 0L
     val curElapsed = nowElapsedMs()
-    if (rec.cooldownStartedElapsedMs > 0L && curElapsed >= rec.cooldownStartedElapsedMs) {
+    val curBoot = bootCountProvider()
+    val sameBoot = rec.bootCount < 0 || curBoot < 0 || rec.bootCount == curBoot
+    if (
+      sameBoot && rec.cooldownStartedElapsedMs > 0L && curElapsed >= rec.cooldownStartedElapsedMs
+    ) {
       val deltaElapsed = curElapsed - rec.cooldownStartedElapsedMs
       return (duration - deltaElapsed).coerceAtLeast(0L)
     }
+    // Device rebooted or monotonic clock reset while cooldown was active: re-anchor the active
+    // cooldown to the current boot's monotonic elapsed clock rather than trusting mutable wall
+    // time.
     val curEpoch = nowEpochMs()
-    if (rec.cooldownStartedEpochMs > 0L && curEpoch >= rec.cooldownStartedEpochMs) {
-      val deltaEpoch = curEpoch - rec.cooldownStartedEpochMs
-      return (duration - deltaEpoch).coerceAtLeast(0L)
-    }
-    // Clock rolled backwards (e.g. reboot + manual clock rollback): enforce the full remaining
-    // duration once
-    // and re-anchor timestamps so cooldown cannot get stuck forever nor bypassed immediately.
     persistRecord(
       rec.copy(
         cooldownStartedEpochMs = curEpoch,
         cooldownStartedElapsedMs = curElapsed,
+        bootCount = curBoot,
       ),
     )
     return duration
@@ -320,6 +392,7 @@ class SafeFolderAuth(
           put("cdDur", rec.cooldownDurationMs)
           put("cdEpoch", rec.cooldownStartedEpochMs)
           put("cdElapsed", rec.cooldownStartedElapsedMs)
+          put("boot", rec.bootCount)
         }
         .toString()
     val encrypted = cipher.encrypt(json) ?: return false
@@ -348,6 +421,7 @@ class SafeFolderAuth(
         cooldownDurationMs = obj.optLong("cdDur", 0L).coerceAtLeast(0L),
         cooldownStartedEpochMs = obj.optLong("cdEpoch", 0L).coerceAtLeast(0L),
         cooldownStartedElapsedMs = obj.optLong("cdElapsed", 0L).coerceAtLeast(0L),
+        bootCount = obj.optInt("boot", -1),
       )
     }
       .getOrNull()

@@ -385,6 +385,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   internal val safeFolderManager = com.droid.wayfinder.data.SafeFolderManager.forContext(app)
   internal val unlockedSafeTabIds: MutableSet<Long> =
     java.util.Collections.synchronizedSet(HashSet())
+  internal val activeAuthorizedSafeOps = java.util.concurrent.atomic.AtomicInteger(0)
+  internal val activeSafeSessionOpIds: MutableSet<Long> =
+    java.util.Collections.synchronizedSet(HashSet())
+  internal var safeFolderIdleJob: Job? = null
+  internal var pendingSafeDeviceCredentialPurpose: SafeDeviceCredentialPurpose? = null
   internal var pendingSafeImportCallback: (() -> Unit)? = null
   internal var returnToSettingsAfterSafeDialog: SettingsSection? = null
   internal val appContext: Application
@@ -426,7 +431,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           RemoteUri.PHONE_SCHEME to phoneFs,
           "safe" to
             com.droid.wayfinder.data.SafeFileSystem(safeFolderManager, app) {
-              isSafeFolderUnlocked()
+              isSafeFolderUnlocked() || activeAuthorizedSafeOps.get() > 0
             },
         ),
     )
@@ -585,7 +590,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     // Downloaded network files / extracted archive entries may be sensitive: don't keep them around
     // forever.
     viewModelScope.launch(Dispatchers.IO) {
-      runCatching { safeFolderManager.recoverIncompleteTransfers() }
+      val localRoots = runCatching {
+        _state.value.roots
+          .map { it.path }
+          .filter { FsPath.isLocalFile(it) }
+          .ifEmpty { listOf(primary) }
+      }
+        .getOrDefault(listOf(primary))
+      runCatching { safeFolderManager.recoverIncompleteTransfers(knownStorageRoots = localRoots) }
       cleanCaches()
     }
     syncPersistedSafMounts()
@@ -795,6 +807,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         localizedVirtualLabels = buildLocalizedVirtualLabels(),
         safeFolderConfigured = safeFolderAuth.isConfigured(),
         showSafeFolderInSidebar = settings.showSafeFolderInSidebar,
+        safeFolderIdleTimeoutMs = settings.safeFolderIdleTimeoutMs,
       )
     refreshMounts()
     refreshDirectoryIndex()
@@ -1372,8 +1385,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     repo.zip.clearAllPasswords()
     wipeEncryptedStagedFiles()
     unlockedSafeTabIds.clear()
+    cancelSafeFolderIdleTimer()
+    cancelActiveSafeSessionOps()
     com.droid.wayfinder.data.SafeFolderDragGrantRegistry.revokeAll(app)
     pendingSafeImportCallback = null
+    pendingSafeDeviceCredentialPurpose = null
     phoneRetryJob?.cancel()
     phoneRetryJob = null
     oneDriveAuthJob?.cancel()
@@ -2213,9 +2229,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       handle[STATE_EXTERNAL_TABS] = ArrayList(external)
       return
     }
-    settings.tabs = persistable
+    val activeIdx = s.tabs.indexOfFirst { it.id == s.activeId }.coerceAtLeast(0)
     settings.externalTabs = external
-    settings.activeTab = s.tabs.indexOfFirst { it.id == s.activeId }.coerceAtLeast(0)
+    settings.saveTabsAndActive(persistable, activeIdx)
   }
 
   // ---------------------------------------------------------------- loading
@@ -3885,13 +3901,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       return
     }
     if (FsPath.isSafe(dest) && sources.any { !FsPath.isSafe(it) }) {
-      if (move) {
-        requestMovePathsToSafeFolder(sources.filter { !FsPath.isSafe(it) }, dest)
-      } else if (isSafeFolderUnlocked()) {
-        transferWithPrompt(sources, dest, move = false)
-      } else {
-        requestMovePathsToSafeFolder(sources.filter { !FsPath.isSafe(it) }, dest)
-      }
+      requestMovePathsToSafeFolder(
+        sources = sources.filter { !FsPath.isSafe(it) },
+        targetSafeDir = dest,
+        copyOnly = !move,
+      )
       return
     }
     if (
@@ -7001,9 +7015,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     work: suspend (report: (Progress) -> Unit) -> T,
     onPasswordRequired: ((ZipPasswordRequiredException) -> Unit)? = null,
     involvedPaths: Collection<String> = emptyList(),
+    trackForSafeLock: Boolean = false,
     after: (T) -> Unit = {},
   ) {
     val id = ++opSeq
+    if (trackForSafeLock) activeSafeSessionOpIds += id
     _state.update { it.copy(ops = it.ops + OpStatus(id, Progress(title))) }
     opJobs[id] = viewModelScope.launch {
       try {
@@ -7047,6 +7063,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           toast(e.message ?: str(com.droid.wayfinder.R.string.toast_op_failed, title))
         }
       } finally {
+        activeSafeSessionOpIds -= id
         opJobs.remove(id)
         _state.update { s -> s.copy(ops = s.ops.filter { it.id != id }) }
         refreshAll()
@@ -7058,9 +7075,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     title: String,
     work: suspend (report: (Progress) -> Unit) -> T,
     onError: (Throwable) -> Unit,
+    trackForSafeLock: Boolean = false,
     after: (T) -> Unit = {},
   ) {
     val id = ++opSeq
+    if (trackForSafeLock) activeSafeSessionOpIds += id
     _state.update { it.copy(ops = it.ops + OpStatus(id, Progress(title))) }
     opJobs[id] = viewModelScope.launch {
       try {
@@ -7082,10 +7101,25 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       } catch (e: Throwable) {
         onError(e)
       } finally {
+        activeSafeSessionOpIds -= id
         opJobs.remove(id)
         _state.update { s -> s.copy(ops = s.ops.filter { it.id != id }) }
         refreshAll()
       }
+    }
+  }
+
+  internal fun emitEvent(event: UiEvent) {
+    _events.tryEmit(event)
+  }
+
+  internal fun cancelActiveSafeSessionOps() {
+    val snapshot =
+      synchronized(activeSafeSessionOpIds) {
+        activeSafeSessionOpIds.toList().also { activeSafeSessionOpIds.clear() }
+      }
+    for (id in snapshot) {
+      opJobs[id]?.cancel()
     }
   }
 
@@ -7532,10 +7566,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         quickShareDir().absolutePath
       } else tab.path
     if (FsPath.isSafe(dest) && c.paths.any { !FsPath.isSafe(it) }) {
-      if (c.cut || !isSafeFolderUnlocked()) {
-        requestMovePathsToSafeFolder(c.paths.filter { !FsPath.isSafe(it) }, dest)
-        return
-      }
+      requestMovePathsToSafeFolder(
+        sources = c.paths.filter { !FsPath.isSafe(it) },
+        targetSafeDir = dest,
+        copyOnly = !c.cut,
+      )
+      return
     }
     if (
       c.cut &&
@@ -7595,7 +7631,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       return
     }
     if (FsPath.isSafe(targetDir) && paths.any { !FsPath.isSafe(it) }) {
-      requestMovePathsToSafeFolder(paths.filter { !FsPath.isSafe(it) }, targetDir)
+      requestMovePathsToSafeFolder(
+        sources = paths.filter { !FsPath.isSafe(it) },
+        targetSafeDir = targetDir,
+        copyOnly = copy,
+      )
       return
     }
     val dest =
@@ -7661,10 +7701,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   }
 
   private fun runTransfer(sources: List<String>, dest: String, move: Boolean, how: Conflict) {
+    val readsSafe = sources.any { FsPath.isSafe(it) }
     launchOp(
       title =
         if (move) str(com.droid.wayfinder.R.string.op_moving)
         else str(com.droid.wayfinder.R.string.op_copying),
+      trackForSafeLock = readsSafe,
       work = { report ->
         val knownRoots = allKnownRootPaths()
         if (FsPath.isLocal(dest) && isUnsafeLocalMutationTarget(dest, knownRoots)) {
@@ -9052,21 +9094,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       when (plan) {
         is InboundDropPlan.LocalTransfer -> {
           onDone()
-          if (FsPath.isSafe(dest) && !plan.move) {
-            val items =
-              plan.paths.map { p ->
-                InboundContentItem(
-                  uri = uris.first(),
-                  displayName =
-                    FileInfo.sanitizeFileName(
-                      FsPath.name(p),
-                      str(com.droid.wayfinder.R.string.import_fallback_item_name),
-                    ),
-                  isDirectory = java.io.File(p).isDirectory,
-                  localPath = p,
-                )
-              }
-            requestImportItemsToSafeFolder(items, dest)
+          if (FsPath.isSafe(dest)) {
+            requestMovePathsToSafeFolder(
+              sources = plan.paths,
+              targetSafeDir = dest,
+              copyOnly = !plan.move,
+            )
           } else {
             dropOn(dest, plan.paths, copy = !plan.move)
           }
@@ -9084,7 +9117,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             return@launch
           }
           if (FsPath.isSafe(dest)) {
-            requestImportItemsToSafeFolder(plan.items, dest, onDone)
+            requestImportItemsToSafeFolder(plan.items, dest, copyOnly = true, onDone = onDone)
           } else {
             importContentItems(plan.items, dest, onDone)
           }
@@ -9131,9 +9164,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           val items =
             when (plan) {
               is InboundDropPlan.LocalTransfer ->
-                plan.paths.map { p ->
+                plan.paths.mapIndexed { idx, p ->
                   InboundContentItem(
-                    uri = uris.first(),
+                    uri = uris.getOrElse(idx) { uris.first() },
                     displayName =
                       FileInfo.sanitizeFileName(
                         FsPath.name(p),
