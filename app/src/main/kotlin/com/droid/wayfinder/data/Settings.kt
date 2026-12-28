@@ -17,8 +17,9 @@ class Settings(context: Context) {
     set(v) = p.edit().putString("pins", v.orEmpty().joinToString("\n")).apply()
 
   var tabs: List<String>
-    get() = list("tabs")
-    set(v) = p.edit().putString("tabs", v.joinToString("\n")).apply()
+    get() = list("tabs").filterNot { FsPath.isSafe(it) }
+    set(v) =
+      p.edit().putString("tabs", v.filterNot { FsPath.isSafe(it) }.joinToString("\n")).apply()
 
   /** The [tabs] another app asked for, which root mode never serves. */
   var externalTabs: List<String>
@@ -317,6 +318,11 @@ class Settings(context: Context) {
   var booklightSearchEnabled: Boolean
     get() = p.getBoolean("booklightSearchEnabled", false)
     set(v) = p.edit().putBoolean("booklightSearchEnabled", v).apply()
+
+  /** Whether Safe Folder is shown in the sidebar (can always be toggled in Settings). */
+  var showSafeFolderInSidebar: Boolean
+    get() = p.getBoolean("showSafeFolderInSidebar", true)
+    set(v) = p.edit().putBoolean("showSafeFolderInSidebar", v).apply()
 }
 
 fun normalizeColumnOrder(order: List<SortKey>): List<SortKey> {

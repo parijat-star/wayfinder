@@ -57,6 +57,24 @@ data class Marks(
     return Marks(starred.mapTo(LinkedHashSet(), ::map), tags.mapKeys { map(it.key) })
   }
 
+  /**
+   * Removes stars and color tags on any of [roots] or their descendants (e.g. when moved into Safe
+   * Folder).
+   */
+  fun removePathsWithin(roots: Collection<String>): Marks {
+    if (roots.isEmpty() || (starred.isEmpty() && tags.isEmpty())) return this
+    val normalizedRoots = roots.map { FsPath.normalize(it) }.filter { it.isNotEmpty() }
+    if (normalizedRoots.isEmpty()) return this
+    fun matchesAny(path: String): Boolean {
+      val norm = FsPath.normalize(path)
+      return normalizedRoots.any { root -> FsPath.isWithin(root, norm) }
+    }
+    val nextStarred = starred.filterNotTo(LinkedHashSet()) { matchesAny(it) }
+    val nextTags = tags.filterKeys { !matchesAny(it) }
+    if (nextStarred.size == starred.size && nextTags.size == tags.size) return this
+    return Marks(nextStarred, nextTags)
+  }
+
   /** Sort key: index of the "most important" tag (untagged items last). */
   fun rank(path: String): Int = tagsOf(path).minOfOrNull { it.ordinal } ?: Int.MAX_VALUE
 

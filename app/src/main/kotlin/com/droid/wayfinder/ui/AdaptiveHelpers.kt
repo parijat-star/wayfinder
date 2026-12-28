@@ -974,6 +974,7 @@ internal fun startSystemFileDrag(
   initialCopyMode: Boolean = false,
   safMounts: List<SafMount> = emptyList(),
   knownDirPaths: Set<String> = emptySet(),
+  safeFolderUnlocked: Boolean = false,
 ): Boolean {
   // Robolectric's ShadowView.startDragAndDrop returns true without dispatching DragEvents;
   // fall back to in-process DragController during JVM Robolectric UI tests.
@@ -987,6 +988,7 @@ internal fun startSystemFileDrag(
       preferCache = true,
       allowBlockingIpc = false,
       initialCopyMode = initialCopyMode,
+      safeFolderUnlocked = safeFolderUnlocked,
     ) ?: return false
   val shadow = WayfinderDragShadowBuilder(view.context, paths)
   return runCatching {

@@ -34,6 +34,10 @@ class FileRepository(
     when {
       FsPath.isSmb(path) -> schemeTestOverrides["smb"] ?: smb
       FsPath.isZip(path) -> zip
+      FsPath.isSafe(path) ->
+        schemeTestOverrides["safe"]
+          ?: byScheme["safe"]
+          ?: throw java.io.IOException("Safe Folder unavailable")
       FsPath.isRemote(path) ->
         RemoteUri.schemeOf(path)?.let { schemeTestOverrides[it] ?: byScheme[it] }
           ?: throw java.io.IOException("Unsupported location: ${path.substringBefore("://")}://")

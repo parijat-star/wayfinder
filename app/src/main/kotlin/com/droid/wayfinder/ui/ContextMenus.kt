@@ -65,6 +65,7 @@ import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Link
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Preview
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
@@ -822,6 +823,7 @@ val StarColor = Color(0xFFF4B400)
  */
 fun fileMenu(vm: BrowserViewModel, s: AppState, entry: FileEntry): List<MenuEntry> {
   val tab = s.active
+  if (FsPath.isSafe(tab.path) || FsPath.isSafe(entry.path)) return safeFolderFileMenu(vm, s, entry)
   val sel = tab.selectedEntries(s.showHidden)
   val inTrash =
     vm.isInTrash(tab.path) || sel.any { vm.isInTrash(it.path) } || vm.isInTrash(entry.path)
@@ -1069,6 +1071,19 @@ fun fileMenu(vm: BrowserViewModel, s: AppState, entry: FileEntry): List<MenuEntr
       )
     }
     add(MenuEntry.Divider)
+    if (
+      s.picker == null &&
+        sel.isNotEmpty() &&
+        sel.all {
+          !it.isServer && !it.isShare && FsPath.isLocalFile(it.path) && !vm.isInTrash(it.path)
+        }
+    ) {
+      add(
+        item(vm.str(R.string.action_move_to_safe_folder), Icons.Outlined.Lock) {
+          vm.requestMoveSelectionToSafeFolder()
+        },
+      )
+    }
     add(
       item(
         vm.str(R.string.action_delete),
@@ -1094,6 +1109,7 @@ internal fun List<MenuEntry>.trimDividersPublic(): List<MenuEntry> = trimDivider
 /** Context menu for the empty area of a folder. */
 fun backgroundMenu(vm: BrowserViewModel, s: AppState): List<MenuEntry> {
   val tab = s.active
+  if (FsPath.isSafe(tab.path)) return safeFolderBackgroundMenu(vm, s)
   val virtual = FsPath.isReadOnly(tab.path)
   if (FsPath.isCollection(tab.path))
     return listOf(
@@ -1255,8 +1271,9 @@ fun backgroundMenu(vm: BrowserViewModel, s: AppState): List<MenuEntry> {
     )
 }
 
-fun sidebarMenu(vm: BrowserViewModel, s: AppState, path: String, pinned: Boolean): List<MenuEntry> =
-  buildList {
+fun sidebarMenu(vm: BrowserViewModel, s: AppState, path: String, pinned: Boolean): List<MenuEntry> {
+  if (FsPath.isSafe(path)) return safeFolderSidebarMenu(vm, s)
+  return buildList {
     val isLocalFile = FsPath.isLocalFile(path) && java.io.File(path).isFile
     add(
       item(
@@ -1312,6 +1329,7 @@ fun sidebarMenu(vm: BrowserViewModel, s: AppState, path: String, pinned: Boolean
       )
     }
   }
+}
 
 /** Extra sidebar menu entries for a saved server or cloud / SAF mount. */
 fun mountMenu(vm: BrowserViewModel, m: Mount): List<MenuEntry> = buildList {

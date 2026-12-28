@@ -296,6 +296,22 @@ fun AppRoot(vm: BrowserViewModel) {
   val s by vm.state.collectAsStateWithLifecycle()
   val cs = MaterialTheme.colorScheme
   val ctx = LocalContext.current
+  val secureWindow = s.isSafeFolderScreenSecure
+  DisposableEffect(ctx, secureWindow) {
+    val win = ctx.findActivity()?.window
+    if (win != null) {
+      if (secureWindow) {
+        win.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+      } else {
+        win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+      }
+    }
+    onDispose {
+      if (secureWindow) {
+        ctx.findActivity()?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+      }
+    }
+  }
   val menu = remember { MenuController() }
   val bluetoothPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -416,7 +432,9 @@ fun AppRoot(vm: BrowserViewModel) {
       LaunchedEffect(s.addressEditing) {
         val editing = s.addressEditing
         if (wasAddressEditing && !editing) {
-          if (!tabExitedAddressBar && s.dialog == null && !s.paletteOpen) {
+          if (
+            !tabExitedAddressBar && s.dialog == null && s.safeFolderDialog == null && !s.paletteOpen
+          ) {
             toolbarZoneFocused = false
             if (!focusCoord.focusFileList()) runCatching { rootFocus.requestFocus() }
           }
@@ -474,6 +492,7 @@ fun AppRoot(vm: BrowserViewModel) {
         anyChildFocused,
         ownsViewFocus,
         s.dialog == null,
+        s.safeFolderDialog == null,
         s.addressEditing,
         s.paletteOpen,
         s.active.path,
@@ -485,6 +504,7 @@ fun AppRoot(vm: BrowserViewModel) {
           isOwnerNow &&
             !anyChildFocused &&
             s.dialog == null &&
+            s.safeFolderDialog == null &&
             !s.addressEditing &&
             !s.paletteOpen &&
             !s.active.loading
@@ -731,7 +751,7 @@ fun AppRoot(vm: BrowserViewModel) {
           }
           return true
         }
-        if (st.dialog != null) return false
+        if (st.dialog != null || st.safeFolderDialog != null) return false
 
         // Quick Look overlay owns the keyboard while open.
         if (st.quickLook != null) {
@@ -882,6 +902,10 @@ fun AppRoot(vm: BrowserViewModel) {
             }
             k == Key.PageUp -> {
               vm.cycleTab(-1)
+              return true
+            }
+            k == Key.L && shift -> {
+              vm.toggleOpenOrLockSafeFolder()
               return true
             }
             k == Key.L -> {
@@ -1506,6 +1530,7 @@ fun AppRoot(vm: BrowserViewModel) {
           }
           MenuHost(menu)
           Dialogs(vm, s)
+          SafeFolderDialogs(vm, s)
           if (s.onboarding.isActive) {
             Box(Modifier.onFocusChanged { onboardingZoneFocused = it.hasFocus }) {
               OnboardingOverlayHost(
@@ -1706,6 +1731,7 @@ private fun DragGhost(drag: DragController, s: AppState) {
         when {
           target == null -> what
           target == FsPath.TRASH_ROOT -> stringResource(R.string.drag_move_to_trash, what)
+          target == FsPath.SAFE_ROOT -> stringResource(R.string.drag_move_to_safe_folder, what)
           drag.copyMode ->
             stringResource(R.string.drag_copy_to, what, targetName ?: FsPath.name(target))
           else -> stringResource(R.string.drag_move_to, what, targetName ?: FsPath.name(target))

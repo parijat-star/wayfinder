@@ -564,6 +564,7 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
     internal fun isAllowedForPicker(path: String, pickerMode: PickerMode?): Boolean {
       if (pickerMode == null) return true
       val norm = FsPath.normalize(path)
+      if (FsPath.isSafe(norm)) return false
       return when (pickerMode) {
         PickerMode.OpenFile -> norm != FsPath.TRASH_ROOT && norm != FsPath.SMB_ROOT
         PickerMode.OpenTree,
@@ -583,6 +584,7 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
     internal fun isIndexablePath(normPath: String): Boolean {
       if (normPath.isBlank() || normPath.length > MAX_PATH_CHARS) return false
       if (normPath.any { it == '\u0000' || it < ' ' || it == '\u007f' }) return false
+      if (SafeFolderManager.isExcludedFromIndexes(normPath)) return false
       return when {
         FsPath.isVirtual(normPath) -> {
           if (normPath.startsWith(FsPath.TAG_PREFIX)) FsPath.tagOf(normPath) != null else true

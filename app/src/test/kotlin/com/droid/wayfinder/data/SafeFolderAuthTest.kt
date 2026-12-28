@@ -1,0 +1,222 @@
+// Copyright 2026 The Wayfinder Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package com.droid.wayfinder.data
+
+import android.content.Context
+import android.util.Base64
+import androidx.test.core.app.ApplicationProvider
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.spec.GCMParameterSpec
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * JCE AES-256-GCM test [TokenCipher] exercising full authenticated encryption in Robolectric tests.
+ */
+internal class JceAesGcmTestCipher : TokenCipher {
+  private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+  private val rng = SecureRandom()
+
+  override fun encrypt(plain: String): String? = runCatching {
+    val iv = ByteArray(12).also(rng::nextBytes)
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+    val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+    Base64.encodeToString(iv + ct, Base64.NO_WRAP)
+  }
+    .getOrNull()
+
+  override fun decrypt(encoded: String): String? = runCatching {
+    val raw = Base64.decode(encoded, Base64.NO_WRAP)
+    if (raw.size <= 12) return null
+    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+    cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, raw.copyOfRange(0, 12)))
+    String(cipher.doFinal(raw, 12, raw.size - 12), Charsets.UTF_8)
+  }
+    .getOrNull()
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class SafeFolderAuthTest {
+  private lateinit var context: Context
+  private lateinit var cipher: TokenCipher
+  private var epochMs = 1_700_000_000_000L
+  private var elapsedMs = 100_000L
+
+  @Before
+  fun setUp() {
+    context = ApplicationProvider.getApplicationContext()
+    context
+      .getSharedPreferences(SafeFolderAuth.PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .clear()
+      .commit()
+    cipher = JceAesGcmTestCipher()
+    epochMs = 1_700_000_000_000L
+    elapsedMs = 100_000L
+  }
+
+  private fun newAuth(): SafeFolderAuth =
+    SafeFolderAuth(
+      context = context,
+      cipher = cipher,
+      iterations = 2_000,
+      nowEpochMs = { epochMs },
+      nowElapsedMs = { elapsedMs },
+    )
+
+  @Test
+  fun pinAndPasswordValidationEnforceFormatAndBounds() {
+    assertEquals(
+      SafeCredentialValidation.TooShort(4),
+      SafeFolderAuth.validateNewCredential(SafeLockType.Pin, "123", "123"),
+    )
+    assertEquals(
+      SafeCredentialValidation.PinDigitsOnly,
+      SafeFolderAuth.validateNewCredential(SafeLockType.Pin, "12a4", "12a4"),
+    )
+    assertEquals(
+      SafeCredentialValidation.TooLong(16),
+      SafeFolderAuth.validateNewCredential(SafeLockType.Pin, "1".repeat(17), "1".repeat(17)),
+    )
+    assertEquals(
+      SafeCredentialValidation.ConfirmationMismatch,
+      SafeFolderAuth.validateNewCredential(SafeLockType.Pin, "1234", "1235"),
+    )
+    assertEquals(
+      SafeCredentialValidation.Valid,
+      SafeFolderAuth.validateNewCredential(SafeLockType.Pin, "9042", "9042"),
+    )
+
+    assertEquals(
+      SafeCredentialValidation.TooShort(4),
+      SafeFolderAuth.validateNewCredential(SafeLockType.Password, "abc", "abc"),
+    )
+    assertEquals(
+      SafeCredentialValidation.TooLong(128),
+      SafeFolderAuth.validateNewCredential(SafeLockType.Password, "x".repeat(129), "x".repeat(129)),
+    )
+    assertEquals(
+      SafeCredentialValidation.Valid,
+      SafeFolderAuth.validateNewCredential(
+        SafeLockType.Password,
+        "correct-horse-99!",
+        "correct-horse-99!",
+      ),
+    )
+  }
+
+  @Test
+  fun setupVerifyChangeLockAndResetPersistEncryptedRecord() {
+    val auth = newAuth()
+    assertFalse(auth.isConfigured())
+    assertNull(auth.configuredLockType())
+    assertEquals(SafeVerifyResult.NotConfigured, auth.verify("1234"))
+
+    assertTrue(auth.setup(SafeLockType.Pin, "4829", "4829"))
+    assertTrue(auth.isConfigured())
+    assertEquals(SafeLockType.Pin, auth.configuredLockType())
+    assertFalse(
+      "Second setup without reset must be rejected",
+      auth.setup(SafeLockType.Pin, "1111", "1111"),
+    )
+
+    // Verify raw SharedPreferences never stores the PIN in plaintext.
+    val rawPrefs =
+      context.getSharedPreferences(SafeFolderAuth.PREFS_NAME, Context.MODE_PRIVATE).all.toString()
+    assertFalse("Raw prefs must not contain plaintext PIN", rawPrefs.contains("4829"))
+
+    // Reload in a fresh SafeFolderAuth instance to confirm persistence across restarts.
+    val reloaded = newAuth()
+    assertEquals(SafeVerifyResult.Verified, reloaded.verify("4829"))
+    assertTrue(reloaded.verify("0000") is SafeVerifyResult.WrongCredential)
+
+    // Rotate from PIN to Password.
+    assertTrue(
+      reloaded.changeLock("9999", SafeLockType.Password, "newPass!42", "newPass!42")
+        is SafeVerifyResult.WrongCredential,
+    )
+    assertEquals(
+      SafeVerifyResult.Verified,
+      reloaded.changeLock("4829", SafeLockType.Password, "newPass!42", "newPass!42"),
+    )
+    assertEquals(SafeLockType.Password, reloaded.configuredLockType())
+    assertTrue(reloaded.verify("4829") is SafeVerifyResult.WrongCredential)
+    assertEquals(SafeVerifyResult.Verified, reloaded.verify("newPass!42"))
+
+    // Reset clears configuration completely.
+    reloaded.reset()
+    assertFalse(reloaded.isConfigured())
+    assertEquals(SafeVerifyResult.NotConfigured, reloaded.verify("newPass!42"))
+  }
+
+  @Test
+  fun bruteForceCooldownPersistsAcrossRestartsAndEscalates() {
+    val auth = newAuth()
+    assertTrue(auth.setup(SafeLockType.Pin, "7391", "7391"))
+
+    for (attempt in 1..4) {
+      val res = auth.verify("0000") as SafeVerifyResult.WrongCredential
+      assertEquals(attempt, res.failedAttempts)
+      assertEquals(0L, res.cooldownRemainingMs)
+    }
+    val fifth = auth.verify("0000") as SafeVerifyResult.WrongCredential
+    assertEquals(5, fifth.failedAttempts)
+    assertEquals(30_000L, fifth.cooldownRemainingMs)
+
+    // Even the right PIN is blocked while cooldown is active, including in a newly created
+    // instance.
+    val restarted = newAuth()
+    val blocked = restarted.verify("7391") as SafeVerifyResult.CooldownActive
+    assertEquals(30_000L, blocked.remainingMs)
+
+    elapsedMs += 10_000L
+    epochMs += 10_000L
+    assertEquals(20_000L, restarted.remainingCooldownMs())
+
+    // Advance past the 30s cooldown: escalating to 10 failures triggers a 60s cooldown.
+    elapsedMs += 25_000L
+    epochMs += 25_000L
+    assertEquals(0L, restarted.remainingCooldownMs())
+    for (attempt in 6..9) {
+      val res = restarted.verify("0000") as SafeVerifyResult.WrongCredential
+      assertEquals(attempt, res.failedAttempts)
+      assertEquals(0L, res.cooldownRemainingMs)
+    }
+    val tenth = restarted.verify("0000") as SafeVerifyResult.WrongCredential
+    assertEquals(10, tenth.failedAttempts)
+    assertEquals(60_000L, tenth.cooldownRemainingMs)
+
+    // After 60s cooldown expires, valid credential succeeds and resets failure count to 0.
+    elapsedMs += 61_000L
+    epochMs += 61_000L
+    assertEquals(SafeVerifyResult.Verified, restarted.verify("7391"))
+    val afterResetFail = restarted.verify("0000") as SafeVerifyResult.WrongCredential
+    assertEquals(1, afterResetFail.failedAttempts)
+  }
+
+  @Test
+  fun tamperedCiphertextFailsClosedAsStorageCorrupted() {
+    val auth = newAuth()
+    assertTrue(auth.setup(SafeLockType.Password, "topSecret123", "topSecret123"))
+
+    context
+      .getSharedPreferences(SafeFolderAuth.PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString("auth_record_v1", "corrupted_payload")
+      .commit()
+
+    assertEquals(SafeVerifyResult.StorageCorrupted, auth.verify("topSecret123"))
+  }
+}

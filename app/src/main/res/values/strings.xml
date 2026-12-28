@@ -1183,6 +1183,78 @@
     <string name="copy_label_sign_in_code" description="Label naming the Sign-in code field in Copy confirmation toasts. [CHAR_LIMIT=28]">Sign-in code</string>
     <string name="settings_language_subtitle_legacy" description="Card subtitle in System settings on Android 12 and earlier where per-app language override is unavailable. [CHAR_LIMIT=95]">Wayfinder follows your device language on Android 12 and earlier.</string>
     <string name="settings_language_device_settings" description="Button label in System settings on Android 12 and earlier to open Android device language settings. [CHAR_LIMIT=35]">Device language settings</string>
+
+    <!-- Safe Folder -->
+    <string name="nav_safe_folder" description="Navigation label and virtual root name for Safe Folder in the sidebar, breadcrumbs, and Settings. [CHAR_LIMIT=24]">Safe Folder</string>
+    <string name="action_move_to_safe_folder" description="Context menu and toolbar action moving selected files or folders into Safe Folder after authentication. [CHAR_LIMIT=32]">Move to Safe Folder…</string>
+    <string name="action_move_out_of_safe_folder" description="Context menu and toolbar action restoring selected items out of Safe Folder back to shared storage. [CHAR_LIMIT=34]">Move out of Safe Folder</string>
+    <string name="action_lock_safe_folder" description="Shortcut, tooltip, and command palette action that immediately locks Safe Folder. [CHAR_LIMIT=28]">Lock Safe Folder</string>
+    <string name="action_lock" description="Compact button label on the unlocked Safe Folder banner to lock Safe Folder immediately. [CHAR_LIMIT=16]">Lock</string>
+    <string name="action_hide_safe_folder" description="Sidebar context menu and command palette action hiding Safe Folder from the sidebar. [CHAR_LIMIT=28]">Hide Safe Folder</string>
+    <string name="action_show_safe_folder" description="Command palette action showing Safe Folder in the sidebar when currently hidden. [CHAR_LIMIT=28]">Show Safe Folder</string>
+    <string name="safe_folder_setup_title" description="Dialog title and Settings button label for setting up a Safe Folder PIN or password. [CHAR_LIMIT=32]">Set up Safe Folder</string>
+    <string name="safe_folder_setup_intro" description="Introductory text in the Safe Folder setup dialog explaining that the lock is separate from the device lock. [CHAR_LIMIT=140]">Choose a PIN or password separate from your device lock to protect selected files and folders.</string>
+    <string name="safe_folder_lock_type_pin" description="Chip label selecting a numeric PIN lock type for Safe Folder. [CHAR_LIMIT=16]">PIN</string>
+    <string name="safe_folder_lock_type_password" description="Chip label selecting an alphanumeric password lock type for Safe Folder. [CHAR_LIMIT=20]">Password</string>
+    <string name="safe_folder_pin_label" description="Text field label when entering a Safe Folder PIN. [CHAR_LIMIT=30]">PIN (4–16 digits)</string>
+    <string name="safe_folder_confirm_pin_label" description="Text field label when confirming a Safe Folder PIN. [CHAR_LIMIT=28]">Confirm PIN</string>
+    <string name="safe_folder_password_label" description="Text field label when entering a Safe Folder password. [CHAR_LIMIT=34]">Password (4+ characters)</string>
+    <string name="safe_folder_confirm_password_label" description="Text field label when confirming a Safe Folder password. [CHAR_LIMIT=30]">Confirm password</string>
+    <string name="safe_folder_current_pin_label" description="Text field label for entering the existing Safe Folder PIN. [CHAR_LIMIT=28]">Current PIN</string>
+    <string name="safe_folder_current_password_label" description="Text field label for entering the existing Safe Folder password. [CHAR_LIMIT=30]">Current password</string>
+    <string name="safe_folder_new_pin_label" description="Text field label for entering a new Safe Folder PIN when changing the lock. [CHAR_LIMIT=34]">New PIN (4–16 digits)</string>
+    <string name="safe_folder_new_password_label" description="Text field label for entering a new Safe Folder password when changing the lock. [CHAR_LIMIT=36]">New password (4+ characters)</string>
+    <string name="safe_folder_disclaimers_heading" description="Heading above the mandatory security and data-loss disclaimers in Safe Folder setup and info views. [CHAR_LIMIT=36]">Important information</string>
+    <string name="safe_folder_disclaimer_no_recovery" description="Disclaimer warning users that forgotten Safe Folder PINs or passwords cannot be recovered and resetting deletes files. [CHAR_LIMIT=180]">If you forget your PIN or password, your files can\'t be recovered. Resetting Safe Folder permanently deletes everything inside.</string>
+    <string name="safe_folder_disclaimer_uninstall" description="Disclaimer warning users that uninstalling Wayfinder or clearing app data permanently deletes Safe Folder files. [CHAR_LIMIT=160]">Uninstalling Wayfinder or clearing its app data permanently deletes all files stored in Safe Folder.</string>
+    <string name="safe_folder_disclaimer_unencrypted_sandbox" description="Disclaimer disclosing that Safe Folder files are stored locally in an app-sandboxed directory and are not encrypted by Wayfinder. [CHAR_LIMIT=220]">Files are stored locally on this device in Wayfinder\'s private app-sandboxed folder inaccessible to other apps, and Wayfinder does not encrypt the files themselves.</string>
+    <string name="safe_folder_acknowledge_checkbox" description="Required confirmation checkbox label in Safe Folder setup acknowledging no recovery and uninstall deletion. [CHAR_LIMIT=160]">I understand that forgotten locks can\'t be recovered and clearing app data or uninstalling deletes Safe Folder files.</string>
+    <string name="safe_folder_create_lock" description="Confirm button label in Safe Folder setup dialog creating the lock. [CHAR_LIMIT=24]">Create lock</string>
+    <string name="safe_folder_unlock_title" description="Dialog title when prompting the user to authenticate to open Safe Folder. [CHAR_LIMIT=30]">Unlock Safe Folder</string>
+    <string name="safe_folder_auth_move_title" description="Dialog title when prompting the user to authenticate before moving items into Safe Folder. [CHAR_LIMIT=38]">Confirm move to Safe Folder</string>
+    <string name="safe_folder_unlock_prompt_pin" description="Prompt message asking for the Safe Folder PIN to open Safe Folder. [CHAR_LIMIT=65]">Enter your Safe Folder PIN to continue.</string>
+    <string name="safe_folder_unlock_prompt_password" description="Prompt message asking for the Safe Folder password to open Safe Folder. [CHAR_LIMIT=70]">Enter your Safe Folder password to continue.</string>
+    <string name="safe_folder_auth_move_prompt_plural" description="ICU plural prompt explaining that authentication is required to complete moving items into Safe Folder. [CHAR_LIMIT=85]">{0, plural, =1 {Authenticate to move # item into Safe Folder.} other {Authenticate to move # items into Safe Folder.}}</string>
+    <string name="safe_folder_err_pin_digits" description="Validation error when a PIN contains non-digit characters. [CHAR_LIMIT=50]">PIN must contain digits (0–9) only</string>
+    <string name="safe_folder_err_too_short" description="Validation error when a PIN or password is shorter than the minimum length. %1$d is minimum characters. [CHAR_LIMIT=48]">Enter at least %1$d characters</string>
+    <string name="safe_folder_err_too_long" description="Validation error when a PIN or password exceeds maximum length. %1$d is maximum characters. [CHAR_LIMIT=48]">Maximum length is %1$d characters</string>
+    <string name="safe_folder_err_mismatch" description="Validation error when PIN or password confirmation does not match. [CHAR_LIMIT=40]">Entries don\'t match</string>
+    <string name="safe_folder_err_wrong_pin" description="Authentication error when the entered Safe Folder PIN is wrong. [CHAR_LIMIT=32]">Incorrect PIN</string>
+    <string name="safe_folder_err_wrong_password" description="Authentication error when the entered Safe Folder password is wrong. [CHAR_LIMIT=34]">Incorrect password</string>
+    <string name="safe_folder_err_cooldown_seconds" description="Rate-limit message shown after repeated failed Safe Folder unlock attempts. %1$d is remaining seconds. [CHAR_LIMIT=65]">Too many attempts. Try again in %1$d s.</string>
+    <string name="safe_folder_err_corrupted" description="Error shown if Safe Folder auth metadata fails integrity verification. [CHAR_LIMIT=110]">Safe Folder lock data could not be verified. Reset Safe Folder in Settings if needed.</string>
+    <string name="safe_folder_err_not_enough_space" description="Toast error when internal or target storage lacks space to move Safe Folder items safely. [CHAR_LIMIT=85]">Not enough free storage space to complete this move safely</string>
+    <string name="safe_folder_banner_subtitle" description="Concise disclosure banner shown inside unlocked Safe Folder summarizing sandbox storage and auto-lock. [CHAR_LIMIT=110]">Sandboxed on device (files aren\'t encrypted) • Locks automatically when you leave</string>
+    <string name="safe_folder_info_tooltip" description="Hover tooltip and accessibility description for the Safe Folder disclaimers info button. [CHAR_LIMIT=48]">Safe Folder security &amp; storage notices</string>
+    <string name="safe_folder_info_dialog_title" description="Dialog title for the Safe Folder disclaimers and storage info sheet. [CHAR_LIMIT=32]">About Safe Folder</string>
+    <string name="safe_folder_empty_body" description="Empty-state instructions inside an unlocked Safe Folder when no items are stored yet. [CHAR_LIMIT=120]">Right-click files or folders and choose “Move to Safe Folder…”, or drag items onto Safe Folder.</string>
+    <string name="safe_folder_quicklook_binary_notice" description="Quick Look placeholder notice for non-previewable binary files inside Safe Folder explaining external app isolation. [CHAR_LIMIT=170]">To keep Safe Folder isolated, external apps cannot open this file directly. Move it out of Safe Folder to open in another app.</string>
+    <string name="safe_folder_settings_subtitle" description="Card subtitle for Safe Folder in Settings. [CHAR_LIMIT=120]">Protect selected files and folders behind a separate PIN or password in app-private storage.</string>
+    <string name="safe_folder_settings_show_in_sidebar" description="Settings toggle label controlling whether Safe Folder appears in the navigation sidebar. [CHAR_LIMIT=42]">Show Safe Folder in sidebar</string>
+    <string name="safe_folder_settings_change_lock" description="Button in Settings opening the Change Safe Folder lock dialog. [CHAR_LIMIT=28]">Change lock…</string>
+    <string name="safe_folder_change_lock_title" description="Dialog title for changing the Safe Folder PIN or password. [CHAR_LIMIT=36]">Change Safe Folder lock</string>
+    <string name="safe_folder_save_lock" description="Confirm button label when saving a changed Safe Folder PIN or password. [CHAR_LIMIT=24]">Save lock</string>
+    <string name="safe_folder_settings_reset" description="Button in Settings opening the Reset Safe Folder confirmation dialog. [CHAR_LIMIT=30]">Reset Safe Folder…</string>
+    <string name="safe_folder_reset_title" description="Title of the destructive Reset Safe Folder confirmation dialog. [CHAR_LIMIT=32]">Reset Safe Folder?</string>
+    <string name="safe_folder_reset_warning" description="Warning body in the Reset Safe Folder dialog explaining permanent deletion of all files inside. [CHAR_LIMIT=220]">Resetting Safe Folder removes your PIN or password and permanently deletes all files and folders stored inside Safe Folder. This action cannot be undone.</string>
+    <string name="safe_folder_reset_confirm_button" description="Destructive confirm button label in the Reset Safe Folder dialog. [CHAR_LIMIT=30]">Reset &amp; delete files</string>
+    <string name="op_moving_to_safe_folder" description="Progress bar title while moving items into Safe Folder. [CHAR_LIMIT=34]">Moving to Safe Folder</string>
+    <string name="op_moving_out_of_safe_folder" description="Progress bar title while moving items out of Safe Folder. [CHAR_LIMIT=38]">Moving out of Safe Folder</string>
+    <string name="toast_moved_to_safe_folder_plural" description="ICU plural toast confirmation after moving items into Safe Folder. [CHAR_LIMIT=55]">{0, plural, =1 {Moved # item to Safe Folder} other {Moved # items to Safe Folder}}</string>
+    <string name="toast_moved_out_of_safe_folder_plural" description="ICU plural toast confirmation after moving items out of Safe Folder. [CHAR_LIMIT=60]">{0, plural, =1 {Moved # item out of Safe Folder} other {Moved # items out of Safe Folder}}</string>
+    <string name="toast_safe_folder_lock_created" description="Toast confirmation after setting up Safe Folder lock. [CHAR_LIMIT=36]">Safe Folder lock set</string>
+    <string name="toast_safe_folder_lock_changed" description="Toast confirmation after changing Safe Folder lock. [CHAR_LIMIT=40]">Safe Folder lock updated</string>
+    <string name="toast_safe_folder_reset" description="Toast confirmation after resetting Safe Folder. [CHAR_LIMIT=38]">Safe Folder has been reset</string>
+    <string name="toast_safe_folder_locked" description="Toast confirmation when locking Safe Folder manually. [CHAR_LIMIT=32]">Safe Folder locked</string>
+    <string name="toast_safe_folder_hidden" description="Toast confirmation when hiding Safe Folder from the sidebar, noting Settings recovery. [CHAR_LIMIT=80]">Safe Folder hidden from sidebar (re-enable anytime in Settings)</string>
+    <string name="toast_safe_folder_no_external_expose" description="Toast shown if an external share or external open action is attempted on Safe Folder items. [CHAR_LIMIT=90]">Move items out of Safe Folder before sharing or opening in other apps</string>
+    <string name="palette_open_safe_folder" description="Command palette action title to open Safe Folder. [CHAR_LIMIT=30]">Open Safe Folder</string>
+    <string name="palette_open_safe_folder_desc" description="Command palette subtitle for Open Safe Folder. [CHAR_LIMIT=68]">Authenticate and browse protected files and folders</string>
+    <string name="palette_lock_safe_folder_desc" description="Command palette subtitle for Lock Safe Folder. [CHAR_LIMIT=48]">Lock Safe Folder immediately</string>
+    <string name="palette_move_to_safe_folder_desc" description="Command palette subtitle for Move to Safe Folder. [CHAR_LIMIT=75]">Protect selected files and folders behind your Safe Folder lock</string>
+    <string name="palette_move_out_of_safe_folder_desc" description="Command palette subtitle for Move out of Safe Folder. [CHAR_LIMIT=78]">Restore selected items from Safe Folder back to shared storage</string>
+    <string name="palette_toggle_safe_folder_sidebar_desc" description="Command palette subtitle for showing or hiding Safe Folder in the sidebar. [CHAR_LIMIT=68]">Show or hide Safe Folder in the navigation sidebar</string>
+    <string name="drag_move_to_safe_folder" description="Drag badge label when hovering dragged items over Safe Folder. %1$s is the item name or count. [CHAR_LIMIT=60]">Move %1$s to Safe Folder</string>
     <string name="err_name_empty" description="Validation error shown when a file or folder name is blank. [CHAR_LIMIT=35]">Name can\'t be empty</string>
     <string name="err_name_invalid" description="Validation error shown when a file or folder name is . or ... [CHAR_LIMIT=28]">Invalid name</string>
     <string name="err_name_slashes" description="Validation error shown when a file or folder name contains / or \. [CHAR_LIMIT=42]">Names can\'t contain slashes</string>

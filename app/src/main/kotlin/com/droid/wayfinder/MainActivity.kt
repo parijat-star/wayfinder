@@ -42,6 +42,7 @@ import com.droid.wayfinder.ui.AppRoot
 import com.droid.wayfinder.ui.BrowserViewModel
 import com.droid.wayfinder.ui.SharedUi
 import com.droid.wayfinder.ui.activeLocale
+import com.droid.wayfinder.ui.onSafeFolderAppStopped
 import com.droid.wayfinder.ui.theme.WayfinderTheme
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -248,7 +249,10 @@ class MainActivity : ComponentActivity() {
               androidx.lifecycle.LifecycleEventObserver { _, event ->
                 when (event) {
                   Lifecycle.Event.ON_START -> vm.setLiveWatchActive(true)
-                  Lifecycle.Event.ON_STOP -> vm.setLiveWatchActive(false)
+                  Lifecycle.Event.ON_STOP -> {
+                    vm.setLiveWatchActive(false)
+                    vm.onSafeFolderAppStopped()
+                  }
                   else -> {}
                 }
               }

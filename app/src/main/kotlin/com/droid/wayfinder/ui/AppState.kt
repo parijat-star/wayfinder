@@ -14,6 +14,7 @@ import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FileOpsBarMode
 import com.droid.wayfinder.data.FsSpace
 import com.droid.wayfinder.data.ImageInfo
+import com.droid.wayfinder.data.InboundContentItem
 import com.droid.wayfinder.data.Marks
 import com.droid.wayfinder.data.MediaInfo
 import com.droid.wayfinder.data.OneDriveAccount
@@ -21,6 +22,7 @@ import com.droid.wayfinder.data.OneDriveDeviceCodeSession
 import com.droid.wayfinder.data.PickerRequest
 import com.droid.wayfinder.data.PosixInfo
 import com.droid.wayfinder.data.Progress
+import com.droid.wayfinder.data.SafeLockType
 import com.droid.wayfinder.data.SavedServer
 import com.droid.wayfinder.data.ThemeMode
 import com.droid.wayfinder.data.TouchHold
@@ -167,6 +169,53 @@ sealed interface Dialog {
    * Pre-permission rationale or settings-recovery dialog for Android 17+ `ACCESS_LOCAL_NETWORK`.
    */
   data class LocalNetworkPermission(val forDiscovery: Boolean = false) : Dialog
+}
+
+/** Pending action gated by Safe Folder setup or PIN/password verification. */
+sealed interface SafeAuthPurpose {
+  data class OpenSafeFolder(
+    val targetSafePath: String = com.droid.wayfinder.data.FsPath.SAFE_ROOT,
+    val tabId: Long? = null,
+    val inNewTab: Boolean = false,
+  ) : SafeAuthPurpose
+
+  data class MoveIntoSafeFolder(
+    val sources: List<String>,
+    val targetSafeDir: String = com.droid.wayfinder.data.FsPath.SAFE_ROOT,
+  ) : SafeAuthPurpose
+
+  data class ImportIntoSafeFolder(
+    val items: List<InboundContentItem>,
+    val targetSafeDir: String = com.droid.wayfinder.data.FsPath.SAFE_ROOT,
+  ) : SafeAuthPurpose
+}
+
+/**
+ * Modal dialogs dedicated to Safe Folder setup, authentication, lock management, reset, and
+ * disclosures.
+ */
+sealed interface SafeFolderDialog {
+  data class Setup(
+    val afterSetup: SafeAuthPurpose? = null,
+    val error: String? = null,
+  ) : SafeFolderDialog
+
+  data class Authenticate(
+    val purpose: SafeAuthPurpose,
+    val lockType: SafeLockType,
+    val error: String? = null,
+    val cooldownRemainingMs: Long = 0L,
+  ) : SafeFolderDialog
+
+  data class ChangeLock(
+    val currentLockType: SafeLockType,
+    val error: String? = null,
+    val cooldownRemainingMs: Long = 0L,
+  ) : SafeFolderDialog
+
+  data object ResetConfirm : SafeFolderDialog
+
+  data object Info : SafeFolderDialog
 }
 
 sealed interface UiEvent {
@@ -442,8 +491,8 @@ data class AppState(
    */
   val addressTabCompletable: Boolean = false,
   /**
-   * Localized display labels for virtual locations (`Recents`, `Starred`, `Trash`, `Network`, tags,
-   * Linux).
+   * Localized display labels for virtual locations (`Recents`, `Starred`, `Trash`, `Safe Folder`,
+   * `Network`, tags, Linux).
    */
   val localizedVirtualLabels: Map<String, String> = emptyMap(),
   /** True when Wayfinder's opt-in on-device AppSearch index for Booklight is enabled. */
@@ -455,7 +504,29 @@ data class AppState(
     com.droid.wayfinder.BooklightCertStatus.NotInstalled,
   /** True while a Booklight AppSearch sync job is running. */
   val booklightSyncing: Boolean = false,
+  /** Active Safe Folder modal dialog (setup, authentication, change lock, reset, or info). */
+  val safeFolderDialog: SafeFolderDialog? = null,
+  /** True when a Safe Folder PIN or password has been configured on this device. */
+  val safeFolderConfigured: Boolean = false,
+  /** Whether the Safe Folder entry is shown in the sidebar above Trash. */
+  val showSafeFolderInSidebar: Boolean = true,
+  /**
+   * Tab IDs currently unlocked to view `safe://...` (cleared immediately on leaving `safe://`, tab
+   * switch, or `ON_STOP`).
+   */
+  val safeFolderUnlockedTabIds: Set<Long> = emptySet(),
 ) {
+  /**
+   * True when `FLAG_SECURE` must be enforced on the window to prevent screenshots/recents
+   * thumbnails of Safe Folder.
+   */
+  val isSafeFolderScreenSecure: Boolean
+    get() =
+      safeFolderDialog != null ||
+        safeFolderUnlockedTabIds.isNotEmpty() ||
+        tabs.any { com.droid.wayfinder.data.FsPath.isSafe(it.path) } ||
+        (dualPane && secondary != null && com.droid.wayfinder.data.FsPath.isSafe(secondary.path))
+
   /**
    * Tabs currently rendered in the tab strip (excludes [detachedTabId] while torn off mid-drag).
    */

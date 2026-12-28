@@ -79,6 +79,7 @@ import androidx.compose.material.icons.outlined.VerticalSplit
 import androidx.compose.material.icons.outlined.ViewColumn
 import androidx.compose.material.icons.outlined.ViewHeadline
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Web
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
@@ -700,11 +701,14 @@ fun paletteCommands(
             !it.isShare &&
             !FsPath.isZip(it.path) &&
             !FsPath.isVirtual(it.path) &&
+            !FsPath.isSafe(it.path) &&
             !vm.isInTrash(it.path)
         }
         .map { it.path }
     val effectivePinTargets = pinTargets.ifEmpty {
-      listOf(tab.path).filter { !FsPath.isVirtual(it) && !FsPath.isZip(it) && !vm.isInTrash(it) }
+      listOf(tab.path).filter {
+        !FsPath.isVirtual(it) && !FsPath.isSafe(it) && !FsPath.isZip(it) && !vm.isInTrash(it)
+      }
     }
     val pinned = effectivePinTargets.isNotEmpty() && effectivePinTargets.all { it in s.pins }
     val pinLabel =
@@ -790,6 +794,74 @@ fun paletteCommands(
           Icons.Outlined.Dns,
         ) {
           vm.navigate(FsPath.SMB_ROOT)
+        },
+      )
+    }
+    if (s.picker == null) {
+      add(
+        c(
+          vm.str(R.string.palette_open_safe_folder),
+          vm.str(R.string.palette_open_safe_folder_desc),
+          "Ctrl+Shift+L",
+          Icons.Outlined.Lock,
+        ) {
+          vm.openSafeFolder()
+        },
+      )
+      if (s.safeFolderUnlockedTabIds.isNotEmpty()) {
+        add(
+          c(
+            vm.str(R.string.action_lock_safe_folder),
+            vm.str(R.string.palette_lock_safe_folder_desc),
+            "Ctrl+Shift+L",
+            Icons.Outlined.Lock,
+          ) {
+            vm.lockSafeFolder(showToast = true)
+          },
+        )
+      }
+      val selectedItems = tab.selectedEntries(s.showHidden)
+      if (FsPath.isSafe(tab.path) && selectedItems.isNotEmpty()) {
+        add(
+          c(
+            vm.str(R.string.action_move_out_of_safe_folder),
+            vm.str(R.string.palette_move_out_of_safe_folder_desc),
+            null,
+            Icons.AutoMirrored.Outlined.DriveFileMove,
+          ) {
+            vm.requestMoveOutOfSafeFolder()
+          },
+        )
+      } else if (
+        !FsPath.isSafe(tab.path) &&
+          selectedItems.isNotEmpty() &&
+          selectedItems.all {
+            !it.isServer && !it.isShare && FsPath.isLocalFile(it.path) && !vm.isInTrash(it.path)
+          }
+      ) {
+        add(
+          c(
+            vm.str(R.string.action_move_to_safe_folder),
+            vm.str(R.string.palette_move_to_safe_folder_desc),
+            null,
+            Icons.Outlined.Lock,
+          ) {
+            vm.requestMoveSelectionToSafeFolder()
+          },
+        )
+      }
+      add(
+        c(
+          vm.str(
+            if (s.showSafeFolderInSidebar) R.string.action_hide_safe_folder
+            else R.string.action_show_safe_folder,
+          ),
+          vm.str(R.string.palette_toggle_safe_folder_sidebar_desc),
+          null,
+          if (s.showSafeFolderInSidebar) Icons.Outlined.VisibilityOff
+          else Icons.Outlined.Visibility,
+        ) {
+          vm.setShowSafeFolderInSidebar(!s.showSafeFolderInSidebar)
         },
       )
     }
@@ -1139,7 +1211,7 @@ fun paletteCommands(
       )
     }
     val one = tab.selectedEntries(s.showHidden).singleOrNull()
-    if (one != null && !one.isDir)
+    if (one != null && !one.isDir && !FsPath.isSafe(one.path))
       add(
         c(
           vm.str(R.string.action_open_with),
@@ -1377,6 +1449,9 @@ fun CommandPalette(
       s.activeFontScale,
       s.statusBarVisible,
       s.hideStatusBar,
+      s.showSafeFolderInSidebar,
+      s.safeFolderConfigured,
+      s.safeFolderUnlockedTabIds,
       hasDesktopCaption,
       windowId,
       currentDisplayId,

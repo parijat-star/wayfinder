@@ -214,15 +214,16 @@ private fun Pane(
       Modifier.fillMaxWidth()
         .heightIn(min = 32.dp)
         .background(if (active) cs.secondaryContainer else cs.surfaceContainerLow)
-        .dropTarget(tab.path.takeIf { !FsPath.isVirtual(it) })
+        .dropTarget(tab.path.takeIf { !FsPath.isVirtual(it) || it == FsPath.SAFE_ROOT })
         .padding(horizontal = 12.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       val paneIcon =
-        if (com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(tab.path)) {
-          Icons.Outlined.Smartphone
-        } else {
-          Icons.Outlined.FolderOpen
+        when {
+          FsPath.isSafe(tab.path) -> Icons.Outlined.Lock
+          com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(tab.path) ->
+            Icons.Outlined.Smartphone
+          else -> Icons.Outlined.FolderOpen
         }
       Icon(
         paneIcon,
@@ -281,6 +282,7 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
       emptyPaneFocusable &&
         !focusCoord.nonListZoneFocused &&
         s.dialog == null &&
+        s.safeFolderDialog == null &&
         !s.addressEditing &&
         !s.paletteOpen &&
         !s.textFocus
@@ -291,6 +293,11 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
   }
 
   Column(Modifier.fillMaxSize().externalDrop(vm, tab.path)) {
+    if (FsPath.isSafe(tab.path)) {
+      Box(Modifier.trackContentAuxFocus("safe_folder_banner")) {
+        SafeFolderBanner(vm)
+      }
+    }
     if (tab.path == FsPath.PHONE_ROOT && (s.phoneConnected || s.quickAccessAvailable)) {
       Box(Modifier.trackContentAuxFocus("phone_banner")) {
         PhoneQuickAccessBanner(vm, s.pairedPhone, s.quickAccessAvailable)
@@ -1105,6 +1112,12 @@ private fun EmptyView(vm: BrowserViewModel, s: AppState, tab: TabState) {
             Text(stringResource(R.string.action_rescan_network))
           }
         }
+      tab.path == FsPath.SAFE_ROOT ->
+        CenterMessage(
+          Icons.Outlined.Lock,
+          stringResource(R.string.nav_safe_folder),
+          stringResource(R.string.safe_folder_empty_body),
+        )
       tab.path == FsPath.TRASH_ROOT ->
         CenterMessage(
           Icons.Outlined.FolderOpen,
@@ -1212,6 +1225,7 @@ private fun EntryList(
         rovingPath != null &&
         !focusCoord.nonListZoneFocused &&
         s.dialog == null &&
+        s.safeFolderDialog == null &&
         !s.addressEditing &&
         !s.paletteOpen &&
         !s.textFocus
@@ -1899,6 +1913,7 @@ private fun Modifier.entryInteractions(
       isRovingTarget &&
         !focusCoord.nonListZoneFocused &&
         st.dialog == null &&
+        st.safeFolderDialog == null &&
         !st.addressEditing &&
         !st.paletteOpen &&
         !st.textFocus
@@ -1949,6 +1964,7 @@ private fun Modifier.entryInteractions(
           if (e.isDir) add(e.path)
         }
       },
+      safeFolderUnlocked = { vm.isSafeFolderUnlocked() },
     )
     .mouseGestures(
       e.path,
@@ -2565,6 +2581,7 @@ private fun CurrentColumn(
         rovingPath != null &&
         !focusCoord.nonListZoneFocused &&
         s.dialog == null &&
+        s.safeFolderDialog == null &&
         !s.addressEditing &&
         !s.paletteOpen &&
         !s.textFocus
@@ -2640,6 +2657,7 @@ private fun CurrentColumn(
                   isRoving &&
                     !focusCoord.nonListZoneFocused &&
                     st.dialog == null &&
+                    st.safeFolderDialog == null &&
                     !st.addressEditing &&
                     !st.paletteOpen &&
                     !st.textFocus
@@ -2698,6 +2716,7 @@ private fun CurrentColumn(
                         if (e.isDir) add(e.path)
                       }
                     },
+                    safeFolderUnlocked = { vm.isSafeFolderUnlocked() },
                   )
                   .mouseGestures(
                     e.path,

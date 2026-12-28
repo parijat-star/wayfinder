@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Icon
@@ -956,6 +957,7 @@ private fun TabPathIcon(path: String, s: AppState, selected: Boolean) {
       when {
         com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(path) ->
           if (s.phoneConnected || FsPath.isDoc(path)) Icons.Outlined.Smartphone else pinIcon(path)
+        FsPath.isSafe(path) -> Icons.Outlined.Lock
         path == FsPath.SMB_ROOT || FsPath.isRemote(path) -> Icons.Outlined.Dns
         path == FsPath.TRASH_ROOT -> Icons.Outlined.Delete
         path == FsPath.RECENTS_ROOT -> Icons.Outlined.History

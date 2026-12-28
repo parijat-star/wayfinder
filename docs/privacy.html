@@ -155,12 +155,16 @@
       When you choose to remember a password for an SMB, WebDAV, or FTP server, or sign in to Microsoft OneDrive or Dropbox, your credentials and OAuth tokens are encrypted locally on your device using an AES-256-GCM key stored inside the hardware-backed <code>AndroidKeyStore</code>.
     </li>
     <li>
+      <strong>Safe Folder Storage &amp; Lock Verifier:</strong>
+      When you set up Safe Folder, your separate PIN or password verifier is derived locally with <code>PBKDF2WithHmacSHA256</code> and encrypted with an AES-256-GCM key in the hardware-backed <code>AndroidKeyStore</code> (<code>safe_folder_auth.xml</code>). Files and folders moved into Safe Folder are stored locally on your device inside Wayfinder's private, app-sandboxed data directory inaccessible to other apps; Wayfinder does not encrypt the files themselves. If you forget your PIN or password, reset Safe Folder, clear app data, or uninstall Wayfinder, files stored in Safe Folder are permanently deleted and cannot be recovered.
+    </li>
+    <li>
       <strong>Temporary Staging Caches:</strong>
       When opening or previewing files from archives, cloud drives, or remote servers (including image and video thumbnails for network shares, OneDrive, and Dropbox), temporary local cache copies stored inside Wayfinder's private cache directory are automatically pruned after 24 hours and remain inaccessible to other apps unless you explicitly open or share a file with another app.
     </li>
     <li>
       <strong>Backups &amp; Device Transfers:</strong>
-      Cloud backups are disabled (<code>android:allowBackup="false"</code>), and Android device-to-device data extraction rules explicitly exclude saved server credentials, Microsoft OneDrive account tokens (<code>onedrive_accounts.xml</code>), Dropbox account tokens (<code>dropbox_accounts.xml</code>), intent-guard secrets, local session preferences (<code>settings.xml</code>), and temporary file caches.
+      Cloud backups are disabled (<code>android:allowBackup="false"</code>), and Android device-to-device data extraction rules explicitly exclude saved server credentials, Microsoft OneDrive account tokens (<code>onedrive_accounts.xml</code>), Dropbox account tokens (<code>dropbox_accounts.xml</code>), Safe Folder lock verifiers (<code>safe_folder_auth.xml</code>), Safe Folder files, intent-guard secrets, local session preferences (<code>settings.xml</code>), and temporary file caches.
     </li>
   </ul>
 

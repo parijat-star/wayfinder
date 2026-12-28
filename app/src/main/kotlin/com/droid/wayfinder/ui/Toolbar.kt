@@ -40,6 +40,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.outlined.KeyboardReturn
 import androidx.compose.material.icons.automirrored.outlined.KeyboardTab
 import androidx.compose.material.icons.automirrored.outlined.NoteAdd
@@ -563,6 +564,7 @@ internal fun resolveAddress(
       } else null
     }
     t.equals("trash", true) -> return FsPath.TRASH_ROOT
+    t.equals("safe://", true) -> return FsPath.SAFE_ROOT
     t.equals("network", true) -> return FsPath.SMB_ROOT
     t.equals("recents", true) || t == FsPath.RECENTS_ROOT -> return FsPath.RECENTS_ROOT
     t.equals("starred", true) || t == FsPath.STARRED_ROOT -> return FsPath.STARRED_ROOT
@@ -719,7 +721,8 @@ private fun PathBar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
     val density = LocalDensity.current
     val initialAddress =
       remember(tab.id, tab.path, s.rootLabels, s.roots) {
-        if (vm.isInTrash(tab.path)) "" else sanitizeAddressDisplay(s.addressBarPath(tab.path))
+        if (vm.isInTrash(tab.path) || FsPath.isSafe(tab.path)) ""
+        else sanitizeAddressDisplay(s.addressBarPath(tab.path))
       }
     var tf by
       remember(tab.id, tab.path) {
@@ -2331,6 +2334,46 @@ private fun SelectionActionButtons(
     ) {
       vm.requestDelete(permanent = true)
     }
+  } else if (actions.inSafeFolder) {
+    if (showCut) {
+      SelectionActionButton(
+        icon = Icons.Outlined.ContentCut,
+        tooltip = stringResource(R.string.tooltip_cut),
+        contentDesc = stringResource(R.string.action_cut),
+        enabled = actions.canCut,
+        colors = colors,
+      ) {
+        vm.cut()
+      }
+    }
+    SelectionActionButton(
+      icon = Icons.Outlined.ContentCopy,
+      tooltip = stringResource(R.string.tooltip_copy),
+      contentDesc = stringResource(R.string.action_copy),
+      enabled = actions.canCopy,
+      colors = colors,
+    ) {
+      vm.copy()
+    }
+    val moveOutLabel = stringResource(R.string.action_move_out_of_safe_folder)
+    SelectionActionButton(
+      icon = Icons.AutoMirrored.Outlined.DriveFileMove,
+      tooltip = moveOutLabel,
+      contentDesc = moveOutLabel,
+      enabled = actions.canMoveOutOfSafeFolder,
+      colors = colors,
+    ) {
+      vm.requestMoveOutOfSafeFolder()
+    }
+    SelectionActionButton(
+      icon = Icons.Outlined.DeleteForever,
+      tooltip = stringResource(R.string.tooltip_delete_permanently),
+      contentDesc = stringResource(R.string.action_delete_permanently),
+      enabled = actions.canDelete,
+      colors = colors,
+    ) {
+      vm.requestDelete(permanent = true)
+    }
   } else {
     if (showCut) {
       SelectionActionButton(
@@ -2583,12 +2626,13 @@ private fun OverflowMenu(
               !it.isShare &&
               !FsPath.isZip(it.path) &&
               !FsPath.isVirtual(it.path) &&
+              !FsPath.isSafe(it.path) &&
               !vm.isInTrash(it.path)
           }
           .map { it.path }
           .ifEmpty {
             listOf(s.active.path).filter {
-              !FsPath.isVirtual(it) && !FsPath.isZip(it) && !vm.isInTrash(it)
+              !FsPath.isVirtual(it) && !FsPath.isSafe(it) && !FsPath.isZip(it) && !vm.isInTrash(it)
             }
           }
       if (pinTargets.isNotEmpty()) {
@@ -2602,6 +2646,16 @@ private fun OverflowMenu(
           onClick = {
             open = false
             vm.togglePins(pinTargets)
+          },
+        )
+      }
+      if (FsPath.isSafe(s.active.path)) {
+        ToolbarMenuItem(
+          label = stringResource(R.string.action_lock_safe_folder),
+          trailingIcon = { Hint("Ctrl+Shift+L") },
+          onClick = {
+            open = false
+            vm.lockSafeFolder(showToast = true)
           },
         )
       }

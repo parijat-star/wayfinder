@@ -94,7 +94,7 @@ object InboundDropResolver {
   fun isAcceptableExternalDropTarget(path: String): Boolean {
     if (path.isBlank() || path.contains('\u0000')) return false
     val norm = FsPath.normalize(path)
-    if (norm == FsPath.PHONE_ROOT) return true
+    if (norm == FsPath.PHONE_ROOT || FsPath.isSafe(norm)) return true
     if (norm.endsWith("://")) return false
     if (FsPath.isVirtual(norm) || FsPath.isZip(norm) || FsPath.isReadOnly(norm)) return false
     if (TrashManager.isTrashSegmentPath(norm)) return false
