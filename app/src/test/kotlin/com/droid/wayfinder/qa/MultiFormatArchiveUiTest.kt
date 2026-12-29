@@ -173,7 +173,11 @@ class MultiFormatArchiveUiTest {
     // Now create a second password-protected .7z with "Encrypt file names" unchecked:
     // browsing succeeds without a password, while opening the file prompts to unlock.
     harness.vm.navigate(harness.root.path)
-    harness.until(what = "back in root") { harness.s.active.path == harness.root.path }
+    harness.until(what = "back in root") {
+      harness.s.active.path == harness.root.path &&
+        !harness.s.active.loading &&
+        "docs" in harness.names()
+    }
     harness.select("docs")
     idle(harness)
 
@@ -430,7 +434,11 @@ class MultiFormatArchiveUiTest {
     harness.vm.browseArchive(epubEntry.path)
     harness.until(what = "browsed epub contents") { harness.names() == listOf("chapter1.txt") }
     harness.vm.navigate(harness.root.path)
-    harness.until(what = "back in root") { harness.s.active.path == harness.root.path }
+    harness.until(what = "back in root") {
+      harness.s.active.path == harness.root.path &&
+        !harness.s.active.loading &&
+        "bundle.part1.rar" in harness.names()
+    }
     idle(harness)
 
     // H6: Selecting all 3 parts of bundle.part1..3.rar and extracting creates ONLY ONE `bundle/`
@@ -463,7 +471,11 @@ class MultiFormatArchiveUiTest {
 
     // C2/C3: Extracting archive with symlink surfaces skipped-link toast
     harness.vm.navigate(harness.root.path)
-    harness.until(what = "root reloaded") { harness.s.active.path == harness.root.path }
+    harness.until(what = "root reloaded") {
+      harness.s.active.path == harness.root.path &&
+        !harness.s.active.loading &&
+        "with_link.rar" in harness.names()
+    }
     harness.select("with_link.rar")
     idle(harness)
     harness.events.clear()

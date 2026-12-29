@@ -10,6 +10,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
 import org.apache.commons.compress.archivers.ar.ArArchiveEntry
 import org.apache.commons.compress.archivers.ar.ArArchiveInputStream
 import org.apache.commons.compress.archivers.cpio.CpioArchiveEntry
@@ -19,7 +20,6 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
-import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import org.apache.commons.compress.compressors.lz4.FramedLZ4CompressorInputStream
 import org.apache.commons.compress.compressors.z.ZCompressorInputStream
 import org.tukaani.xz.MemoryLimitException
@@ -1195,7 +1195,7 @@ class ZipFileSystem : FileSystem {
       val memKb = ArchiveMemoryBudget.maxPerDecoderKb()
       return try {
         when (ArchiveFormats.tarCompressionOf(archiveName)) {
-          TarCompression.GZIP -> GzipCompressorInputStream(buffered, true)
+          TarCompression.GZIP -> GZIPInputStream(buffered)
           TarCompression.BZIP2 -> BZip2CompressorInputStream(buffered, true)
           TarCompression.XZ -> XZInputStream(buffered, memKb)
           TarCompression.LZ4 -> FramedLZ4CompressorInputStream(buffered, true)
@@ -1228,17 +1228,37 @@ class ZipFileSystem : FileSystem {
      * Wraps [rawInput] in a standalone single-file stream decompressor (`.gz`, `.bz2`, `.xz`,
      * `.lz4`), closing on failure.
      */
-    fun openSingleCompressedStream(rawInput: InputStream, kind: SingleStreamKind): InputStream {
+    fun openSingleCompressedStream(
+      rawInput: InputStream,
+      kind: SingleStreamKind,
+      archiveName: String = "Compressed file",
+      archiveSize: Long = 0L,
+      limits: ExtractLimits? = null,
+    ): InputStream {
       val buffered = rawInput.buffered(64 * 1024)
       val memKb = ArchiveMemoryBudget.maxPerDecoderKb()
+      var decomp: InputStream? = null
       return try {
-        when (kind) {
-          SingleStreamKind.GZIP -> GzipCompressorInputStream(buffered, true)
-          SingleStreamKind.BZIP2 -> BZip2CompressorInputStream(buffered, true)
-          SingleStreamKind.XZ -> XZInputStream(buffered, memKb)
-          SingleStreamKind.LZ4 -> FramedLZ4CompressorInputStream(buffered, true)
+        decomp =
+          when (kind) {
+            SingleStreamKind.GZIP -> GZIPInputStream(buffered)
+            SingleStreamKind.BZIP2 -> BZip2CompressorInputStream(buffered, true)
+            SingleStreamKind.XZ -> XZInputStream(buffered, memKb)
+            SingleStreamKind.LZ4 -> FramedLZ4CompressorInputStream(buffered, true)
+          }
+        if (limits != null) {
+          BoundedInputStream(
+            input = decomp,
+            limit = limits.maxTotalBytes,
+            what = archiveName,
+            archiveSize = archiveSize,
+            limits = limits,
+          )
+        } else {
+          decomp
         }
       } catch (e: MemoryLimitException) {
+        runCatching { decomp?.close() }
         runCatching { buffered.close() }
         throw ArchiveErrorException(
           kind = ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT,
@@ -1247,6 +1267,7 @@ class ZipFileSystem : FileSystem {
           cause = e,
         )
       } catch (e: OutOfMemoryError) {
+        runCatching { decomp?.close() }
         runCatching { buffered.close() }
         throw ArchiveErrorException(
           kind = ArchiveErrorKind.ARCHIVE_OUT_OF_MEMORY,
@@ -1254,22 +1275,49 @@ class ZipFileSystem : FileSystem {
           cause = e,
         )
       } catch (t: Throwable) {
+        runCatching { decomp?.close() }
         runCatching { buffered.close() }
         throw t
       }
     }
 
-    fun openTarStream(rawInput: InputStream, archiveName: String): TarArchiveInputStream {
+    fun openTarStream(
+      rawInput: InputStream,
+      archiveName: String,
+      archiveSize: Long = 0L,
+      limits: ExtractLimits = STREAM_EXTRACT_LIMITS,
+    ): TarArchiveInputStream {
+      val comp = ArchiveFormats.tarCompressionOf(archiveName)
       val decomp = wrapTarDecompressor(rawInput, archiveName)
+      var tarSource: InputStream = decomp
       return try {
-        TarArchiveInputStream(decomp, "UTF-8")
+        if (comp != null && comp != TarCompression.NONE) {
+          tarSource =
+            BoundedInputStream(
+              input = decomp,
+              limit = limits.maxTotalBytes,
+              what = archiveName,
+              archiveSize = archiveSize,
+              limits = limits,
+            )
+        }
+        TarArchiveInputStream(tarSource, "UTF-8")
       } catch (t: Throwable) {
-        runCatching { decomp.close() }
+        runCatching { tarSource.close() }
+        if (tarSource !== decomp) runCatching { decomp.close() }
         throw t
       }
     }
 
-    fun openTar(f: File): TarArchiveInputStream = openTarStream(FileInputStream(f), f.name)
+    fun openTar(f: File): TarArchiveInputStream {
+      val raw = FileInputStream(f)
+      return try {
+        openTarStream(raw, f.name, archiveSize = f.length(), limits = STREAM_EXTRACT_LIMITS)
+      } catch (t: Throwable) {
+        runCatching { raw.close() }
+        throw t
+      }
+    }
 
     fun openCpio(f: File): CpioArchiveInputStream {
       val raw = FileInputStream(f).buffered(64 * 1024)

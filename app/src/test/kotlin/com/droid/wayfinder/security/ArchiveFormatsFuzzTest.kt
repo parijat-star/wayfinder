@@ -16,6 +16,7 @@ import com.droid.wayfinder.data.Rar4TestBuilder
 import com.droid.wayfinder.data.Rar5Archive
 import com.droid.wayfinder.data.Rar5TestBuilder
 import com.droid.wayfinder.data.SevenZSupport
+import com.droid.wayfinder.data.WinZipAesCtrCipher
 import com.droid.wayfinder.data.ZipCrypto
 import com.droid.wayfinder.data.ZipFileSystem
 import java.io.File
@@ -28,6 +29,10 @@ import java.util.zip.CRC32
 import kotlinx.coroutines.runBlocking
 import org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry
 import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
+import org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream
+import org.apache.commons.compress.compressors.lz4.FramedLZ4CompressorOutputStream
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -35,6 +40,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import org.tukaani.xz.LZMA2Options
+import org.tukaani.xz.XZOutputStream
 
 class ArchiveFormatsFuzzTest {
   private lateinit var tmpRoot: File
@@ -342,6 +349,127 @@ class ArchiveFormatsFuzzTest {
       )
       fail("Expected IOException for 7z decompression bomb")
     } catch (_: IOException) {}
+  }
+
+  @Test
+  fun compressedTarStreamsEnforceBoundedDecompressionOnBrowseAndExtractAndCloseOnCorruptHeader() =
+    runBlocking {
+      // 1. High-ratio 36 MiB zero-filled tarball compressed with GZIP, BZIP2, XZ, and LZ4 (>200:1,
+      // >32 MiB floor).
+      //    Browsing (ZipFileSystem.openTar / list / summary) and extraction must reject ALL of them
+      // via BoundedInputStream
+      //    before unbounded outer-stream expansion can occur.
+      val zeroChunk = ByteArray(1024 * 1024) // 1 MiB chunk
+      val bombSize =
+        36L * 1024L * 1024L // 36 MiB (> STREAM_EXTRACT_LIMITS.ratioFloorBytes = 32 MiB)
+
+      fun writeTarBomb(dest: File, wrap: (java.io.OutputStream) -> java.io.OutputStream) {
+        dest.outputStream().buffered(64 * 1024).use { raw ->
+          wrap(raw).use { comp ->
+            TarArchiveOutputStream(comp).use { tout ->
+              val e = TarArchiveEntry("zeros.bin").apply { size = bombSize }
+              tout.putArchiveEntry(e)
+              repeat(36) { tout.write(zeroChunk) }
+              tout.closeArchiveEntry()
+              val e2 = TarArchiveEntry("after.txt").apply { size = 2L }
+              tout.putArchiveEntry(e2)
+              tout.write("ok".toByteArray())
+              tout.closeArchiveEntry()
+            }
+          }
+        }
+      }
+
+      val tarBombs =
+        listOf(
+          File(tmpRoot, "bomb.tar.gz").also { f ->
+            writeTarBomb(f) { java.util.zip.GZIPOutputStream(it) }
+          },
+          File(tmpRoot, "bomb.tar.bz2").also { f ->
+            writeTarBomb(f) { BZip2CompressorOutputStream(it, 1) }
+          },
+          File(tmpRoot, "bomb.tar.xz").also { f ->
+            writeTarBomb(f) { XZOutputStream(it, LZMA2Options(0)) }
+          },
+          File(tmpRoot, "bomb.tar.lz4").also { f ->
+            writeTarBomb(f) { FramedLZ4CompressorOutputStream(it) }
+          },
+        )
+
+      val fs = ZipFileSystem()
+      val strictExtractLimits =
+        ExtractLimits(
+          maxEntries = 100,
+          maxTotalBytes = 1024 * 1024,
+          maxRatio = 20,
+          ratioFloorBytes = 64 * 1024,
+        )
+      for (bomb in tarBombs) {
+        try {
+          fs.list(FsPath.zipRoot(bomb.path))
+          fail("Expected IOException rejecting decompression bomb while browsing ${bomb.name}")
+        } catch (_: IOException) {}
+        try {
+          ZipFileSystem.summary(bomb)
+          fail("Expected IOException rejecting decompression bomb in summary of ${bomb.name}")
+        } catch (_: IOException) {}
+        try {
+          ops.extract(
+            bomb.path,
+            File(tmpRoot, "out-${bomb.name}").apply { mkdirs() }.path,
+            {},
+            limits = strictExtractLimits,
+          )
+          fail("Expected IOException rejecting decompression bomb while extracting ${bomb.name}")
+        } catch (_: IOException) {}
+      }
+
+      // 2. Corrupt compressed tar header must close underlying raw stream cleanly without leaking
+      // FDs.
+      val closedFlag = BooleanArray(1)
+      val trackingStream =
+        object : java.io.ByteArrayInputStream(byteArrayOf(0x00, 0x01, 0x02, 0x03)) {
+          override fun close() {
+            closedFlag[0] = true
+            super.close()
+          }
+        }
+      try {
+        ZipFileSystem.openTarStream(trackingStream, "corrupt.tar.gz")
+        fail("Expected IOException for corrupt gzip header")
+      } catch (_: IOException) {}
+      assertTrue(
+        "Underlying raw stream must be closed when GZIPInputStream header parsing fails",
+        closedFlag[0],
+      )
+    }
+
+  @Test
+  fun winZipAesCtrCipherMatchesKnownNistVectorsAcrossBatchBoundaryWithoutEcb() {
+    // Independent OpenSSL-verified NIST AES-128 / AES-256 little-endian CTR keystream vectors
+    // covering counters 1, 2, and 257 (across the 4 KiB internal batch refill boundary).
+    fun toHex(b: ByteArray): String = b.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+
+    val key128 = ByteArray(16) { it.toByte() }
+    val ks128 = ByteArray(257 * 16)
+    WinZipAesCtrCipher(key128).processInPlace(ks128, 0, ks128.size)
+    assertEquals("e37cd363dd7c87a09aff0e3e60e09c82", toHex(ks128.copyOfRange(0, 16)))
+    assertEquals("fb8ae31ba5db9cad97364d8722d47326", toHex(ks128.copyOfRange(16, 32)))
+    assertEquals("6d820fbb3ae162cdae0387ea5a1a7bfd", toHex(ks128.copyOfRange(256 * 16, 257 * 16)))
+
+    val key256 = ByteArray(32) { it.toByte() }
+    val ks256 = ByteArray(257 * 16)
+    WinZipAesCtrCipher(key256).processInPlace(ks256, 0, ks256.size)
+    assertEquals("c7b519846a11411cd6ac07cb03f801a8", toHex(ks256.copyOfRange(0, 16)))
+    assertEquals("4ef4b88bebd54953c37ffaf66efaca7b", toHex(ks256.copyOfRange(16, 32)))
+    assertEquals("7ab7df3fef9b90c7503292e0204741a7", toHex(ks256.copyOfRange(256 * 16, 257 * 16)))
+
+    val plain = "WinZip AES-256 CTR round-trip across 4 KiB refill! ".repeat(100).toByteArray()
+    val ct = plain.copyOf()
+    WinZipAesCtrCipher(key256).processInPlace(ct, 0, ct.size)
+    assertFalse(plain.contentEquals(ct))
+    WinZipAesCtrCipher(key256).processInPlace(ct, 0, ct.size)
+    assertEquals(plain.toList(), ct.toList())
   }
 
   @Test

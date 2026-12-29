@@ -1740,37 +1740,38 @@ class FileOperations(
     var written = 0L
     var lastReport = 0L
     try {
-      val rawIn = repo.fs(archivePath).openInput(archivePath)
-      val decomp =
-        try {
-          ZipFileSystem.openSingleCompressedStream(rawIn, kind)
-        } catch (t: Throwable) {
-          runCatching { rawIn.close() }
-          throw t
-        }
-      decomp.use { stream ->
-        fs.openOutput(workTarget).useCommit { out ->
-          try {
-            val buf = ByteArray(128 * 1024)
-            while (true) {
-              check()
-              val n = stream.read(buf)
-              if (n < 0) break
-              written += n
-              limits.check(written, total)
-              out.write(buf, 0, n)
-              state = state.copy(doneBytes = (state.doneBytes + n / 2).coerceAtMost(total))
-              val now = System.nanoTime()
-              if (now - lastReport > 60_000_000L) {
-                onProgress(state)
-                lastReport = now
+      repo.fs(archivePath).openInput(archivePath).use { rawIn ->
+        ZipFileSystem.openSingleCompressedStream(
+            rawInput = rawIn,
+            kind = kind,
+            archiveName = FsPath.name(archivePath),
+            archiveSize = total,
+            limits = limits,
+          )
+          .use { stream ->
+            fs.openOutput(workTarget).useCommit { out ->
+              try {
+                val buf = ByteArray(128 * 1024)
+                while (true) {
+                  check()
+                  val n = stream.read(buf)
+                  if (n < 0) break
+                  written += n
+                  limits.check(written, total)
+                  out.write(buf, 0, n)
+                  state = state.copy(doneBytes = (state.doneBytes + n / 2).coerceAtMost(total))
+                  val now = System.nanoTime()
+                  if (now - lastReport > 60_000_000L) {
+                    onProgress(state)
+                    lastReport = now
+                  }
+                }
+              } catch (t: Throwable) {
+                (out as? AbortableOutputStream)?.abort()
+                throw t
               }
             }
-          } catch (t: Throwable) {
-            (out as? AbortableOutputStream)?.abort()
-            throw t
           }
-        }
       }
       if (!useLocalStage) return workTarget
       val finalTarget = FsPath.child(destDir, uniqueName(destDir, safeStem))
@@ -2182,127 +2183,129 @@ class FileOperations(
     val extractedFilePaths = HashMap<String, String>()
     val buf = ByteArray(128 * 1024)
     try {
-      val raw = repo.fs(archivePath).openInput(archivePath)
-      val tin =
-        try {
-          ZipFileSystem.openTarStream(raw, FsPath.name(archivePath))
-        } catch (t: Throwable) {
-          runCatching { raw.close() }
-          throw t
-        }
-      tin.use { tarStream ->
-        var e = tarStream.nextEntry
-        while (e != null) {
-          check()
-          if (++entries > limits.maxEntries)
-            throw IOException("This archive has too many entries (over ${limits.maxEntries})")
-          if (e.isSymbolicLink) {
-            summary.skippedLinks++
-            e = tarStream.nextEntry
-            continue
-          }
-          val rawRel = FileInfo.safeZipEntryPath(e.name)
-          if (rawRel == null && e.name.replace('\\', '/').split('/').any { it == ".." }) {
-            throw IOException("Unsafe path in archive: ${e.name}")
-          }
-          if (ZipFileSystem.isSafeTarHardLink(e) && rawRel != null) {
-            val linkRel = FileInfo.safeZipEntryPath(e.linkName.orEmpty())
-            val srcOnDisk = linkRel?.let { extractedFilePaths[it] }
-            if (srcOnDisk != null) {
-              val (rel, overwrite) =
-                resolveExtractEntryPath(
-                  rel = rawRel,
-                  isDir = false,
-                  seenExactFiles = seenExactFiles,
-                  seenLowerFiles = seenLowerFiles,
-                  seenLowerDirs = seenLowerDirs,
-                  allowExactFileOverwrite = true,
-                  localKernelCheck = localKernelCheck,
-                  outDir = outDir,
-                  summary = summary,
-                )
-              val target = FsPath.child(outDir, rel)
-              if (outCanonical != null && !File(target).canonicalPath.startsWith(outCanonical)) {
+      repo.fs(archivePath).openInput(archivePath).use { raw ->
+        ZipFileSystem.openTarStream(
+            rawInput = raw,
+            archiveName = FsPath.name(archivePath),
+            archiveSize = total,
+            limits = limits,
+          )
+          .use { tarStream ->
+            var e = tarStream.nextEntry
+            while (e != null) {
+              check()
+              if (++entries > limits.maxEntries)
+                throw IOException("This archive has too many entries (over ${limits.maxEntries})")
+              if (e.isSymbolicLink) {
+                summary.skippedLinks++
+                e = tarStream.nextEntry
+                continue
+              }
+              val rawRel = FileInfo.safeZipEntryPath(e.name)
+              if (rawRel == null && e.name.replace('\\', '/').split('/').any { it == ".." }) {
                 throw IOException("Unsafe path in archive: ${e.name}")
               }
-              FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
-              if (overwrite) runCatching { fs.delete(target) }
-              else checkLocalExtractFileTarget(target, rel, localKernelCheck)
-              written =
-                copyExtractedHardLink(
-                  fs,
-                  srcOnDisk,
-                  target,
-                  outCanonical,
-                  total,
-                  limits,
-                  written,
-                  buf,
-                )
-              extractedFilePaths[rawRel] = target
-            } else {
-              summary.skippedLinks++
-            }
-          } else if (ZipFileSystem.isSafeTarEntry(e) && rawRel != null) {
-            val (rel, overwrite) =
-              resolveExtractEntryPath(
-                rel = rawRel,
-                isDir = e.isDirectory,
-                seenExactFiles = seenExactFiles,
-                seenLowerFiles = seenLowerFiles,
-                seenLowerDirs = seenLowerDirs,
-                allowExactFileOverwrite = true, // standard tar -r last-entry-wins semantics
-                localKernelCheck = localKernelCheck,
-                outDir = outDir,
-                summary = summary,
-              )
-            val segs = rel.split('/')
-            val target = FsPath.child(outDir, rel)
-            if (outCanonical != null && !File(target).canonicalPath.startsWith(outCanonical)) {
-              throw IOException("Unsafe path in archive: ${e.name}")
-            }
-            if (e.isDirectory) {
-              ensureExtractDir(outDir, target, rel, localKernelCheck)
-            } else {
-              FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
-              if (overwrite) runCatching { fs.delete(target) }
-              else checkLocalExtractFileTarget(target, rel, localKernelCheck)
-              var entryRead = 0L
-              fs.openOutput(target).useCommit { out ->
-                try {
-                  while (true) {
-                    check()
-                    val n = tarStream.read(buf)
-                    if (n < 0) break
-                    entryRead += n
-                    written += n
-                    limits.check(written, total)
-                    out.write(buf, 0, n)
-                    state =
-                      state.copy(
-                        doneBytes = (state.doneBytes + n / 2).coerceAtMost(total),
-                        current = segs.last(),
-                      )
-                    val now = System.nanoTime()
-                    if (now - lastReport > 60_000_000L) {
-                      onProgress(state)
-                      lastReport = now
+              if (ZipFileSystem.isSafeTarHardLink(e) && rawRel != null) {
+                val linkRel = FileInfo.safeZipEntryPath(e.linkName.orEmpty())
+                val srcOnDisk = linkRel?.let { extractedFilePaths[it] }
+                if (srcOnDisk != null) {
+                  val (rel, overwrite) =
+                    resolveExtractEntryPath(
+                      rel = rawRel,
+                      isDir = false,
+                      seenExactFiles = seenExactFiles,
+                      seenLowerFiles = seenLowerFiles,
+                      seenLowerDirs = seenLowerDirs,
+                      allowExactFileOverwrite = true,
+                      localKernelCheck = localKernelCheck,
+                      outDir = outDir,
+                      summary = summary,
+                    )
+                  val target = FsPath.child(outDir, rel)
+                  if (
+                    outCanonical != null && !File(target).canonicalPath.startsWith(outCanonical)
+                  ) {
+                    throw IOException("Unsafe path in archive: ${e.name}")
+                  }
+                  FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
+                  if (overwrite) runCatching { fs.delete(target) }
+                  else checkLocalExtractFileTarget(target, rel, localKernelCheck)
+                  written =
+                    copyExtractedHardLink(
+                      fs,
+                      srcOnDisk,
+                      target,
+                      outCanonical,
+                      total,
+                      limits,
+                      written,
+                      buf,
+                    )
+                  extractedFilePaths[rawRel] = target
+                } else {
+                  summary.skippedLinks++
+                }
+              } else if (ZipFileSystem.isSafeTarEntry(e) && rawRel != null) {
+                val (rel, overwrite) =
+                  resolveExtractEntryPath(
+                    rel = rawRel,
+                    isDir = e.isDirectory,
+                    seenExactFiles = seenExactFiles,
+                    seenLowerFiles = seenLowerFiles,
+                    seenLowerDirs = seenLowerDirs,
+                    allowExactFileOverwrite = true, // standard tar -r last-entry-wins semantics
+                    localKernelCheck = localKernelCheck,
+                    outDir = outDir,
+                    summary = summary,
+                  )
+                val segs = rel.split('/')
+                val target = FsPath.child(outDir, rel)
+                if (outCanonical != null && !File(target).canonicalPath.startsWith(outCanonical)) {
+                  throw IOException("Unsafe path in archive: ${e.name}")
+                }
+                if (e.isDirectory) {
+                  ensureExtractDir(outDir, target, rel, localKernelCheck)
+                } else {
+                  FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
+                  if (overwrite) runCatching { fs.delete(target) }
+                  else checkLocalExtractFileTarget(target, rel, localKernelCheck)
+                  var entryRead = 0L
+                  fs.openOutput(target).useCommit { out ->
+                    try {
+                      while (true) {
+                        check()
+                        val n = tarStream.read(buf)
+                        if (n < 0) break
+                        entryRead += n
+                        written += n
+                        limits.check(written, total)
+                        out.write(buf, 0, n)
+                        state =
+                          state.copy(
+                            doneBytes = (state.doneBytes + n / 2).coerceAtMost(total),
+                            current = segs.last(),
+                          )
+                        val now = System.nanoTime()
+                        if (now - lastReport > 60_000_000L) {
+                          onProgress(state)
+                          lastReport = now
+                        }
+                      }
+                      if (e.size >= 0L && entryRead != e.size) {
+                        throw IOException("Truncated TAR archive entry: ${e.name}")
+                      }
+                    } catch (t: Throwable) {
+                      (out as? AbortableOutputStream)?.abort()
+                      throw t
                     }
                   }
-                  if (e.size >= 0L && entryRead != e.size) {
-                    throw IOException("Truncated TAR archive entry: ${e.name}")
-                  }
-                } catch (t: Throwable) {
-                  (out as? AbortableOutputStream)?.abort()
-                  throw t
+                  extractedFilePaths[rawRel] = target
+                  onProgress(state)
                 }
               }
-              extractedFilePaths[rawRel] = target
-              onProgress(state)
+              e = tarStream.nextEntry
             }
           }
-          e = tarStream.nextEntry
-        }
       }
     } catch (e: IOException) {
       throw e
