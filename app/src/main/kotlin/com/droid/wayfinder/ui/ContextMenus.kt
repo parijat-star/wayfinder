@@ -880,7 +880,7 @@ fun fileMenu(vm: BrowserViewModel, s: AppState, entry: FileEntry): List<MenuEntr
     }
   val dirs = sel.filter { it.isDir }
   val isArchive = single && vm.isBrowsableArchive(entry)
-  val canExtract = sel.any { vm.isBrowsableArchive(it) }
+  val canExtract = sel.any { vm.isExtractableArchive(it) }
   val inZip = FsPath.isZip(entry.path)
   val readOnlyHere = FsPath.isReadOnly(tab.path)
   val markable = sel.filter { !it.isServer && !it.isShare }.map { it.path }
@@ -1020,7 +1020,7 @@ fun fileMenu(vm: BrowserViewModel, s: AppState, entry: FileEntry): List<MenuEntr
       )
     add(
       item(
-        vm.str(R.string.action_compress_to_zip),
+        vm.str(R.string.action_compress),
         Icons.Outlined.Archive,
         enabled = !entry.isServer && !entry.isShare && !readOnlyHere,
       ) {

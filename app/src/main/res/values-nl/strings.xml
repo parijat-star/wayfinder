@@ -36,7 +36,6 @@
     <string name="action_show_in_enclosing_folder">Tonen in bovenliggende map</string>
     <string name="action_browse_archive">Archief verkennen</string>
     <string name="action_extract_archive_here">Archief hier uitpakken</string>
-    <string name="action_compress_to_zip">Comprimeren naar ZIP</string>
     <string name="action_cut">Knippen</string>
     <string name="action_copy">Kopiëren</string>
     <string name="action_paste">Plakken</string>
@@ -602,6 +601,8 @@
     <string name="action_move_column_up">%1$s omhoog</string>
     <string name="action_move_column_down">%1$s omlaag</string>
     <string name="compress_archive_name_label">Archiefnaam</string>
+    <string name="compress_format_label">Indeling</string>
+    <string name="compress_title_format">Comprimeren naar %1$s</string>
     <string name="compress_advanced_options">Geavanceerde opties</string>
     <string name="compress_level_label">Compressieniveau</string>
     <string name="compress_level_none">Geen</string>
@@ -612,6 +613,19 @@
     <string name="compress_password_confirm_label">Wachtwoord bevestigen</string>
     <string name="compress_password_hint">Optionele AES-256-versleuteling voor bestandsinhoud</string>
     <string name="compress_password_aes_note">Versleuteld met AES-256. Bestandsnamen blijven zichtbaar.</string>
+    <string name="compress_password_7z_encrypted_note">Versleuteld met AES-256 (inclusief bestandsnamen).</string>
+    <string name="compress_encrypt_filenames_label">Bestandsnamen versleutelen</string>
+    <string name="compress_encrypt_filenames_desc">Verberg bestands- en mapnamen tot het archief is ontgrendeld</string>
+    <string name="compress_format_no_password_note">%1$s-archieven ondersteunen geen wachtwoordversleuteling.</string>
+    <string name="error_archive_rar4_unsupported">Zeer oude RAR-archieven (RAR 1.4/1.5) worden niet ondersteund.</string>
+    <string name="error_archive_7z_codec_unsupported">Dit 7z-archief gebruikt een niet-ondersteunde compressiemethode (%1$s).</string>
+    <string name="error_archive_damaged">Dit archief is beschadigd of onvolledig.</string>
+    <string name="error_archive_out_of_memory">Momenteel onvoldoende geheugen om dit archief te openen.</string>
+    <string name="error_archive_remote_multivolume_rar">Kopieer alle delen van dit gesplitste RAR-archief naar lokale opslag voordat je het uitpakt.</string>
+    <string name="error_archive_kdf_limit">De versleutelingsinstellingen van dit archief overschrijden de veiligheidslimiet.</string>
+    <string name="error_archive_dictionary_limit">Dit archief vereist te veel geheugen om veilig uit te pakken.</string>
+    <string name="toast_extract_skipped_links_plural">{0, plural, =1 {Uitgepakt — # symbolische link overgeslagen voor de veiligheid} other {Uitgepakt — # symbolische links overgeslagen voor de veiligheid}}</string>
+    <string name="toast_extract_renamed_collisions_plural">{0, plural, =1 {Uitgepakt — # dubbele bestandsnaam hernoemd} other {Uitgepakt — # dubbele bestandsnamen hernoemd}}</string>
     <string name="compress_password_7zip_note">Versleuteld met AES-256. Wachtwoorden boven 99 bytes openen mogelijk niet in 7-Zip.</string>
     <string name="compress_password_mismatch">Wachtwoorden komen niet overeen</string>
     <string name="compress_exclude_hidden_label">Verborgen bestanden uitsluiten</string>

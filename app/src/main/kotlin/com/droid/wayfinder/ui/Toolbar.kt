@@ -2353,7 +2353,7 @@ private fun SelectionActionButtons(
       vm.copy()
     }
     if (showCompress) {
-      val compressLabel = stringResource(R.string.action_compress_to_zip)
+      val compressLabel = stringResource(R.string.action_compress)
       SelectionActionButton(
         icon = Icons.Outlined.Archive,
         tooltip = compressLabel,

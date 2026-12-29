@@ -319,9 +319,7 @@ class ShortcutAndSemanticsParityTest {
     )
     assertFalse(
       "Compress disabled inside .zip",
-      zipMenuItems
-        .single { it.label == harness.app.getString(R.string.action_compress_to_zip) }
-        .enabled,
+      zipMenuItems.single { it.label == harness.app.getString(R.string.action_compress) }.enabled,
     )
     assertFalse(
       "Delete disabled inside .zip",

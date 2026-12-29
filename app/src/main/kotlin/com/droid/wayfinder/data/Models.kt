@@ -228,7 +228,34 @@ enum class FileKind(val label: String) {
       add(Document, "doc", "docx", "odt", "rtf", "pages")
       add(Sheet, "xls", "xlsx", "ods", "csv", "numbers")
       add(Slides, "ppt", "pptx", "odp", "key")
-      add(Archive, "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz")
+      add(
+        Archive,
+        "zip",
+        "rar",
+        "7z",
+        "tar",
+        "gz",
+        "bz2",
+        "xz",
+        "tgz",
+        "tbz2",
+        "tbz",
+        "txz",
+        "tlz4",
+        "taz",
+        "lz4",
+        "cbz",
+        "cb7",
+        "cbr",
+        "cbt",
+        "cpio",
+        "deb",
+        "ar",
+        "jar",
+        "aar",
+        "whl",
+        "epub",
+      )
       add(
         Code,
         "kt",

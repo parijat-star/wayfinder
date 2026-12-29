@@ -40,3 +40,6 @@
 -keep class com.droid.wayfinder.data.RootHelper {
     public static void main(java.lang.String[]);
 }
+
+# Vendored AOSP Public Domain xz-java classes referenced by Apache Commons Compress SevenZ / XZ / LZMA codecs.
+-keep class org.tukaani.xz.** { *; }

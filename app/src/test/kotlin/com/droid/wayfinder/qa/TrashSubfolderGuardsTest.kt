@@ -206,7 +206,7 @@ class TrashSubfolderGuardsTest {
         harness.app.getString(R.string.action_paste_into_folder),
         harness.app.getString(R.string.action_duplicate),
         harness.app.getString(R.string.action_rename),
-        harness.app.getString(R.string.action_compress_to_zip),
+        harness.app.getString(R.string.action_compress),
         harness.app.getString(R.string.action_extract_archive_here),
         harness.app.getString(R.string.action_add_to_starred),
         harness.app.getString(R.string.action_pin_to_sidebar),

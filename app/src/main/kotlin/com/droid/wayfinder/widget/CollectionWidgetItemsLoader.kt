@@ -243,8 +243,11 @@ object CollectionWidgetItemsLoader {
         val cleanName =
           CollectionWidgets.sanitizeDisplayName(FsPath.name(norm)).ifEmpty { FsPath.name(norm) }
         val inner = FsPath.zipSplit(norm)?.second.orEmpty()
+        val outerKind = com.droid.wayfinder.data.ArchiveFormats.containerKindOf(archiveOuter)
         val zipStat =
-          if (inner.isNotEmpty() && archiveOuter.lowercase(Locale.ROOT).endsWith(".zip")) {
+          if (
+            inner.isNotEmpty() && outerKind == com.droid.wayfinder.data.ArchiveContainerKind.ZIP
+          ) {
             inspectZipInnerEntry(archiveOuter, inner)
           } else {
             null

@@ -104,7 +104,12 @@ sealed interface Dialog {
     val names: List<String>,
   ) : Dialog
 
-  data class Compress(val sources: List<String>, val suggested: String) : Dialog
+  data class Compress(
+    val sources: List<String>,
+    val suggested: String,
+    val initialFormat: com.droid.wayfinder.data.ArchiveFormat =
+      com.droid.wayfinder.data.ArchiveFormat.ZIP,
+  ) : Dialog
 
   /**
    * Password prompt shown only when extracting, opening, or copying out of a password-protected

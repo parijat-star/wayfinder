@@ -37,7 +37,6 @@
     <string name="action_show_in_enclosing_folder" description="Context menu and command palette action to reveal the selected item inside its parent folder. [CHAR_LIMIT=40]">Show in enclosing folder</string>
     <string name="action_browse_archive" description="Context menu and command palette action to open a ZIP or TAR archive as a virtual folder. [CHAR_LIMIT=30]">Browse archive</string>
     <string name="action_extract_archive_here" description="Context menu and command palette action to unpack the selected archive into the current folder. [CHAR_LIMIT=35]">Extract archive here</string>
-    <string name="action_compress_to_zip" description="Context menu, dialog title, and command palette action to create a ZIP archive from selected items. [CHAR_LIMIT=30]">Compress to ZIP</string>
     <string name="action_cut" description="Context menu and command palette verb action to cut selected items to the clipboard. [CHAR_LIMIT=20]">Cut</string>
     <string name="action_copy" description="Context menu and command palette verb action to copy selected items to the clipboard. [CHAR_LIMIT=20]">Copy</string>
     <string name="action_paste" description="Context menu and command palette verb action to paste clipboard items into the current folder. [CHAR_LIMIT=20]">Paste</string>
@@ -92,7 +91,7 @@
     <string name="action_cancel" description="Button label in modal dialogs to cancel and dismiss without applying changes. [CHAR_LIMIT=18]">Cancel</string>
     <string name="action_close" description="Button label in informational dialogs (Properties, Shortcuts, About) to close the dialog. [CHAR_LIMIT=18]">Close</string>
     <string name="action_create" description="Confirm button label in the New folder / New file dialog to create the item. [CHAR_LIMIT=18]">Create</string>
-    <string name="action_compress" description="Confirm button label in the Compress to ZIP dialog to start archiving. [CHAR_LIMIT=20]">Compress</string>
+    <string name="action_compress" description="Toolbar button, context menu item, command palette action, and Compress dialog confirm button label to create an archive from selected items. [CHAR_LIMIT=20]">Compress</string>
     <string name="action_apply" description="Confirm button label in the Batch Rename dialog to apply planned renames. [CHAR_LIMIT=18]">Apply</string>
     <string name="action_replace" description="Conflict resolution dialog button to overwrite existing destination files. [CHAR_LIMIT=20]">Replace</string>
     <string name="action_keep_both" description="Conflict resolution dialog button to keep both files by renaming the incoming copy. [CHAR_LIMIT=25]">Keep both</string>
@@ -694,6 +693,8 @@
 
     <!-- Advanced ZIP archival & password-protected archive dialogs -->
     <string name="compress_archive_name_label" description="Text field label for the output ZIP file name in the Compress to ZIP dialog. [CHAR_LIMIT=25]">Archive name</string>
+    <string name="compress_format_label" description="Section label above archive format filter chips (ZIP, 7z, TAR.GZ) in the Compress dialog. [CHAR_LIMIT=25]">Format</string>
+    <string name="compress_title_format" description="Dialog title in the Compress dialog when a non-ZIP archive format is selected. %1$s is the archive format name (e.g. 7z or TAR.GZ). [CHAR_LIMIT=35]">Compress to %1$s</string>
     <string name="compress_advanced_options" description="Expandable section toggle label in the Compress to ZIP dialog revealing compression level, encryption, and hidden-file options. [CHAR_LIMIT=30]">Advanced options</string>
     <string name="compress_level_label" description="Section label above compression level filter chips in the Compress to ZIP dialog. [CHAR_LIMIT=30]">Compression level</string>
     <string name="compress_level_none" description="Filter chip label for uncompressed (STORED) ZIP archiving in the Compress to ZIP dialog. [CHAR_LIMIT=18]">None</string>
@@ -704,6 +705,19 @@
     <string name="compress_password_confirm_label" description="Text field label to re-enter and confirm the ZIP encryption password. [CHAR_LIMIT=30]">Confirm password</string>
     <string name="compress_password_hint" description="Helper text under the optional password field in the Compress to ZIP dialog when blank. [CHAR_LIMIT=70]">Optional AES-256 encryption for file contents</string>
     <string name="compress_password_aes_note" description="Helper text under the password field when a password is entered, clarifying that AES-256 encrypts file contents while ZIP filenames stay visible. [CHAR_LIMIT=75]">Encrypted with AES-256. Filenames remain visible.</string>
+    <string name="compress_password_7z_encrypted_note" description="Helper text under the password field when creating a password-protected 7z archive, noting that AES-256 encrypts both contents and filenames. [CHAR_LIMIT=75]">Encrypted with AES-256 (including filenames).</string>
+    <string name="compress_encrypt_filenames_label" description="Checkbox label in the Compress dialog for password-protected 7z archives to encrypt the archive header and hide filenames until unlocked. [CHAR_LIMIT=35]">Encrypt file names</string>
+    <string name="compress_encrypt_filenames_desc" description="Helper subtitle under the Encrypt file names checkbox in the Compress dialog for password-protected 7z archives. [CHAR_LIMIT=75]">Hide file and folder names until the archive is unlocked</string>
+    <string name="compress_format_no_password_note" description="Informational note inside Advanced options of the Compress dialog when the selected format (e.g. TAR.GZ) does not support password encryption. %1$s is the format label. [CHAR_LIMIT=65]">%1$s archives don\'t support password encryption.</string>
+    <string name="error_archive_rar4_unsupported" description="Error message shown when opening or extracting a pre-RAR 2.0 (RAR 1.4/1.5) archive or legacy RAR 1.5/2.0 encryption that is not supported. [CHAR_LIMIT=95]">Very old RAR (RAR 1.4/1.5) archives aren\'t supported.</string>
+    <string name="error_archive_7z_codec_unsupported" description="Error message shown when a 7z archive uses a compression method Wayfinder does not support. %1$s is the codec name (e.g. ARM64, BCJ2, PPMd, Zstd). [CHAR_LIMIT=80]">This 7z archive uses an unsupported compression method (%1$s).</string>
+    <string name="error_archive_damaged" description="Error message shown when an archive fails integrity or checksum verification. [CHAR_LIMIT=55]">This archive is damaged or incomplete.</string>
+    <string name="error_archive_out_of_memory" description="Error message shown when decompressing an archive exceeds available app memory. [CHAR_LIMIT=65]">Not enough memory to open this archive right now.</string>
+    <string name="error_archive_remote_multivolume_rar" description="Error message shown when attempting to extract a multi-volume split RAR archive directly from remote/network storage. [CHAR_LIMIT=95]">Copy all parts of this split RAR archive to local storage before extracting.</string>
+    <string name="error_archive_kdf_limit" description="Error message shown when an encrypted archive uses an excessive key-derivation iteration count above the safety limit. [CHAR_LIMIT=75]">This archive\'s encryption settings exceed the safety limit.</string>
+    <string name="error_archive_dictionary_limit" description="Error message shown when an archive requires a decompression dictionary larger than the app memory safety limit. [CHAR_LIMIT=75]">This archive requires too much memory to decompress safely.</string>
+    <string name="toast_extract_skipped_links_plural" description="Toast notification after archive extraction when symbolic links inside the archive were skipped for security. {0} is the count of skipped links. [CHAR_LIMIT=65] applies across all plural branch variants.">{0, plural, =1 {Extracted — skipped # symbolic link for safety} other {Extracted — skipped # symbolic links for safety}}</string>
+    <string name="toast_extract_renamed_collisions_plural" description="Toast notification after archive extraction when duplicate case-colliding filenames were automatically renamed. {0} is the count of renamed entries. [CHAR_LIMIT=60] applies across all plural branch variants.">{0, plural, =1 {Extracted — renamed # duplicate filename} other {Extracted — renamed # duplicate filenames}}</string>
     <string name="compress_password_7zip_note" description="Helper warning under the ZIP password field when the password exceeds 99 UTF-8 bytes, noting 7-Zip compatibility limits. [CHAR_LIMIT=95]">Encrypted with AES-256. Passwords over 99 bytes may not open in 7-Zip.</string>
     <string name="compress_password_mismatch" description="Inline validation error shown when the password and confirm password fields do not match. [CHAR_LIMIT=40]">Passwords don\'t match</string>
     <string name="compress_exclude_hidden_label" description="Checkbox label in the Compress to ZIP dialog to skip dotfiles and hidden items. [CHAR_LIMIT=35]">Exclude hidden files</string>
