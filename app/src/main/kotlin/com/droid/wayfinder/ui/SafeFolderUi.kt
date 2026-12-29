@@ -471,7 +471,9 @@ private fun SafeFolderAuthDialog(vm: BrowserViewModel, d: SafeFolderDialog.Authe
       is SafeAuthPurpose.OpenSafeFolder -> 0
       is SafeAuthPurpose.MoveIntoSafeFolder -> p.sources.size
       is SafeAuthPurpose.ImportIntoSafeFolder -> p.items.size
+      SafeAuthPurpose.ExportSafeFolderBackup -> 0
     }
+  val isExportPurpose = d.purpose is SafeAuthPurpose.ExportSafeFolderBackup
   val isCopyPurpose =
     when (val p = d.purpose) {
       is SafeAuthPurpose.MoveIntoSafeFolder -> p.copyOnly
@@ -484,6 +486,7 @@ private fun SafeFolderAuthDialog(vm: BrowserViewModel, d: SafeFolderDialog.Authe
   val titleText =
     stringResource(
       when {
+        isExportPurpose -> R.string.safe_folder_auth_export_title
         isTransferPurpose && isCopyPurpose -> R.string.safe_folder_auth_copy_title
         isTransferPurpose -> R.string.safe_folder_auth_move_title
         else -> R.string.safe_folder_unlock_title
@@ -491,6 +494,7 @@ private fun SafeFolderAuthDialog(vm: BrowserViewModel, d: SafeFolderDialog.Authe
     )
   val promptText =
     when {
+      isExportPurpose -> stringResource(R.string.safe_folder_auth_export_prompt)
       isTransferPurpose && isCopyPurpose ->
         icuStringResource(R.string.safe_folder_auth_copy_prompt_plural, transferCount)
       isTransferPurpose ->
@@ -570,6 +574,19 @@ private fun SafeFolderAuthDialog(vm: BrowserViewModel, d: SafeFolderDialog.Authe
           supportingText = shownError,
           modifier = Modifier.focusRequester(fr).testTag("safe_auth_secret"),
         )
+        if (coolingDown && !d.storageCorrupted) {
+          OutlinedButton(
+            onClick = {
+              vm.requestSafeFolderDeviceCredential(SafeDeviceCredentialPurpose.ClearLockoutCooldown)
+            },
+            modifier =
+              Modifier.fillMaxWidth()
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .testTag("safe_clear_cooldown_btn"),
+          ) {
+            Text(stringResource(R.string.safe_folder_clear_cooldown_button))
+          }
+        }
         if (d.storageCorrupted) {
           OutlinedButton(
             onClick = {
@@ -596,6 +613,7 @@ private fun SafeFolderAuthDialog(vm: BrowserViewModel, d: SafeFolderDialog.Authe
         Text(
           stringResource(
             when {
+              isExportPurpose -> R.string.safe_folder_export_submit
               isTransferPurpose && isCopyPurpose -> R.string.action_copy_to_safe_folder
               isTransferPurpose -> R.string.action_move_to_safe_folder
               else -> R.string.safe_folder_unlock_title
@@ -787,6 +805,21 @@ private fun SafeFolderChangeLockDialog(vm: BrowserViewModel, d: SafeFolderDialog
               supportingText = shownError,
               modifier = Modifier.testTag("safe_change_confirm"),
             )
+            if (coolingDown) {
+              OutlinedButton(
+                onClick = {
+                  vm.requestSafeFolderDeviceCredential(
+                    SafeDeviceCredentialPurpose.ClearLockoutCooldown,
+                  )
+                },
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .testTag("safe_clear_cooldown_btn"),
+              ) {
+                Text(stringResource(R.string.safe_folder_clear_cooldown_button))
+              }
+            }
           }
         }
         VerticalScrollbar(scroll, Modifier.align(Alignment.CenterEnd), tag = "safeChangeLock")
@@ -903,6 +936,21 @@ private fun SafeFolderResetDialog(vm: BrowserViewModel, d: SafeFolderDialog.Rese
               supportingText = shownError,
               modifier = Modifier.focusRequester(fr).testTag("safe_reset_secret"),
             )
+            if (coolingDown) {
+              OutlinedButton(
+                onClick = {
+                  vm.requestSafeFolderDeviceCredential(
+                    SafeDeviceCredentialPurpose.ClearLockoutCooldown,
+                  )
+                },
+                modifier =
+                  Modifier.fillMaxWidth()
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .testTag("safe_clear_cooldown_btn"),
+              ) {
+                Text(stringResource(R.string.safe_folder_clear_cooldown_button))
+              }
+            }
             TextButton(
               onClick = { vm.toggleResetSafeFolderForgotMode(true) },
               modifier =
@@ -1040,13 +1088,23 @@ private fun SafeFolderExportBackupDialog(vm: BrowserViewModel, d: SafeFolderDial
 
   val validation =
     remember(password, confirm) {
-      SafeFolderAuth.validateNewCredential(SafeLockType.Password, password, confirm)
+      SafeFolderAuth.validateExportPassword(password, confirm)
+    }
+  val strength = remember(password) { SafeFolderAuth.exportPasswordStrength(password) }
+  val strengthLabel =
+    when {
+      password.isEmpty() -> null
+      strength >= 2 -> stringResource(R.string.safe_folder_export_strength_strong)
+      strength == 1 -> stringResource(R.string.safe_folder_export_strength_fair)
+      else -> stringResource(R.string.safe_folder_export_strength_weak)
     }
   val inlineHint =
     when {
       d.error != null -> d.error
       password.isEmpty() -> null
       validation == SafeCredentialValidation.ConfirmationMismatch && confirm.isEmpty() -> null
+      validation is SafeCredentialValidation.TooShort ->
+        stringResource(R.string.safe_folder_export_password_too_short, validation.minLength)
       validation != SafeCredentialValidation.Valid ->
         vm.formatSafeCredentialValidationError(validation)
       else -> null
@@ -1078,6 +1136,29 @@ private fun SafeFolderExportBackupDialog(vm: BrowserViewModel, d: SafeFolderDial
           style = MaterialTheme.typography.bodyMedium,
           color = cs.onSurfaceVariant,
         )
+        Surface(
+          shape = RoundedCornerShape(10.dp),
+          color = cs.secondaryContainer.copy(alpha = 0.65f),
+          modifier = Modifier.fillMaxWidth(),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              Icons.Outlined.WarningAmber,
+              null,
+              Modifier.size(18.dp),
+              tint = cs.onSecondaryContainer,
+            )
+            Text(
+              stringResource(R.string.safe_folder_export_cloud_warning),
+              style = MaterialTheme.typography.bodySmall,
+              color = cs.onSecondaryContainer,
+            )
+          }
+        }
         SafeCredentialField(
           value = password,
           onValueChange = { password = it },
@@ -1087,6 +1168,7 @@ private fun SafeFolderExportBackupDialog(vm: BrowserViewModel, d: SafeFolderDial
           onToggleShowSecret = { showSecret = !showSecret },
           imeAction = ImeAction.Next,
           onDone = submit,
+          supportingText = strengthLabel,
           modifier = Modifier.focusRequester(fr).testTag("safe_export_password"),
         )
         SafeCredentialField(

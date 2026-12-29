@@ -17,6 +17,7 @@ import com.droid.wayfinder.data.SafeFolderAuth
 import com.droid.wayfinder.data.SafeFolderDragGrantRegistry
 import com.droid.wayfinder.data.SafeFolderManager
 import com.droid.wayfinder.data.SafeLockType
+import com.droid.wayfinder.ui.SafeAuthPurpose
 import com.droid.wayfinder.ui.SafeDeviceCredentialPurpose
 import com.droid.wayfinder.ui.SafeFolderDialog
 import com.droid.wayfinder.ui.confirmDangerousMoveToSafeFolder
@@ -24,10 +25,13 @@ import com.droid.wayfinder.ui.confirmResetSafeFolder
 import com.droid.wayfinder.ui.lockSafeFolder
 import com.droid.wayfinder.ui.onSafeFolderDeviceCredentialResult
 import com.droid.wayfinder.ui.openSafeFolder
+import com.droid.wayfinder.ui.recordSafeFolderUserActivity
+import com.droid.wayfinder.ui.requestExportSafeFolderBackup
 import com.droid.wayfinder.ui.requestImportItemsToSafeFolder
 import com.droid.wayfinder.ui.requestMovePathsToSafeFolder
 import com.droid.wayfinder.ui.requestResetSafeFolder
 import com.droid.wayfinder.ui.setSafeFolderIdleTimeout
+import com.droid.wayfinder.ui.submitExportSafeFolderBackup
 import com.droid.wayfinder.ui.submitSafeFolderAuth
 import com.droid.wayfinder.ui.toggleResetSafeFolderForgotMode
 import java.io.File
@@ -35,6 +39,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -281,6 +286,111 @@ class SafeFolderAuditVmProbeTest {
     assertTrue(
       "Inactivity auto-lock must notify user",
       harness.toasts().contains(harness.app.getString(R.string.toast_safe_folder_locked)),
+    )
+  }
+
+  /**
+   * N1 + N3 + N5 + N9 (VM level): noDeviceLock rejected for Recreate/ClearCooldown, fresh PIN
+   * before Export, throttled idle timer.
+   */
+  @Test
+  fun n1_n3_n5_n9_round2VmSecurityAndThrottlingChecks() {
+    val harness = VmHarness().also { h = it }
+    harness.settle()
+    assertTrue(harness.vm.safeFolderAuth.setup(SafeLockType.Pin, "482915", "482915"))
+
+    // N5: trigger cooldown, verify noDeviceLock is rejected, then verified device auth clears
+    // cooldown WITHOUT unlocking!
+    harness.vm.openSafeFolder()
+    harness.settle()
+    repeat(5) {
+      harness.vm.submitSafeFolderAuth("000000")
+      harness.settle()
+    }
+    assertTrue(
+      (harness.s.safeFolderDialog as? SafeFolderDialog.Authenticate)?.cooldownRemainingMs ?: 0L >
+        0L,
+    )
+
+    harness.vm.onSafeFolderDeviceCredentialResult(
+      SafeDeviceCredentialPurpose.ClearLockoutCooldown,
+      verified = false,
+      noDeviceLock = true,
+    )
+    harness.settle()
+    assertTrue(
+      "noDeviceLock must NEVER clear lockout cooldown",
+      harness.vm.safeFolderAuth.remainingCooldownMs() > 0L,
+    )
+
+    harness.vm.onSafeFolderDeviceCredentialResult(
+      SafeDeviceCredentialPurpose.ClearLockoutCooldown,
+      verified = true,
+      noDeviceLock = false,
+    )
+    harness.settle()
+    assertEquals(0L, harness.vm.safeFolderAuth.remainingCooldownMs())
+    assertTrue(
+      "Clearing cooldown must NOT unlock Safe Folder",
+      harness.s.safeFolderUnlockedTabIds.isEmpty() && !FsPath.isSafe(harness.s.active.path),
+    )
+
+    // Now unlock legitimately with the real PIN.
+    harness.vm.submitSafeFolderAuth("482915")
+    harness.settle()
+    assertEquals(FsPath.SAFE_ROOT, harness.s.active.path)
+
+    // N9: recordSafeFolderUserActivity updates timestamp without cancelling/relaunching the idle
+    // timer Job.
+    val timerJobBefore = harness.vm.safeFolderIdleJob
+    harness.vm.recordSafeFolderUserActivity()
+    assertSame(
+      "Idle timer coroutine must not be cancelled/relaunched on every input event",
+      timerJobBefore,
+      harness.vm.safeFolderIdleJob,
+    )
+
+    // N3: requesting Export requires fresh Safe Folder PIN authentication before showing
+    // ExportBackup.
+    harness.vm.requestExportSafeFolderBackup()
+    harness.settle()
+    val exportAuth = harness.s.safeFolderDialog as? SafeFolderDialog.Authenticate
+    assertEquals(SafeAuthPurpose.ExportSafeFolderBackup, exportAuth?.purpose)
+
+    harness.vm.submitSafeFolderAuth("482915")
+    harness.settle()
+    assertTrue(harness.s.safeFolderDialog is SafeFolderDialog.ExportBackup)
+
+    // N3: ExportBackup rejects short (< 12 char) passwords.
+    harness.vm.submitExportSafeFolderBackup("short123", "short123")
+    harness.settle()
+    val errDialog = harness.s.safeFolderDialog as? SafeFolderDialog.ExportBackup
+    assertTrue(
+      "Short export password must keep dialog open with an error",
+      errDialog?.error != null,
+    )
+
+    // N1: even when auth record IS genuinely corrupted, noDeviceLock must NOT allow recreating the
+    // lock.
+    harness.vm.lockSafeFolder()
+    harness.settle()
+    harness.app
+      .getSharedPreferences(SafeFolderAuth.PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString("auth_record_v1", "corrupted")
+      .commit()
+    assertTrue(harness.vm.safeFolderAuth.isCorrupted())
+    harness.vm.openSafeFolder()
+    harness.settle()
+    harness.vm.onSafeFolderDeviceCredentialResult(
+      SafeDeviceCredentialPurpose.RecreateCorruptedLock,
+      verified = false,
+      noDeviceLock = true,
+    )
+    harness.settle()
+    assertFalse(
+      "noDeviceLock must NEVER open Setup(recreateAfterCorruption=true)",
+      harness.s.safeFolderDialog is SafeFolderDialog.Setup,
     )
   }
 }

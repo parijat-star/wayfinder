@@ -385,10 +385,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   internal val safeFolderManager = com.droid.wayfinder.data.SafeFolderManager.forContext(app)
   internal val unlockedSafeTabIds: MutableSet<Long> =
     java.util.Collections.synchronizedSet(HashSet())
-  internal val activeAuthorizedSafeOps = java.util.concurrent.atomic.AtomicInteger(0)
   internal val activeSafeSessionOpIds: MutableSet<Long> =
     java.util.Collections.synchronizedSet(HashSet())
   internal var safeFolderIdleJob: Job? = null
+  @Volatile internal var lastSafeFolderActivityElapsedMs: Long = 0L
   internal var pendingSafeDeviceCredentialPurpose: SafeDeviceCredentialPurpose? = null
   internal var pendingSafeImportCallback: (() -> Unit)? = null
   internal var returnToSettingsAfterSafeDialog: SettingsSection? = null
@@ -407,7 +407,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   internal val fileOps: FileOperations
     get() = ops
 
-  private val repo =
+  private fun createFileRepository(safeUnlocked: () -> Boolean): FileRepository =
     FileRepository(
       RootAwareFileSystem(
         LocalFileSystem(),
@@ -429,12 +429,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           RemoteUri.DROPBOX_SCHEME to dropbox,
           RemoteUri.DOC_SCHEME to docFs,
           RemoteUri.PHONE_SCHEME to phoneFs,
-          "safe" to
-            com.droid.wayfinder.data.SafeFileSystem(safeFolderManager, app) {
-              isSafeFolderUnlocked() || activeAuthorizedSafeOps.get() > 0
-            },
+          "safe" to com.droid.wayfinder.data.SafeFileSystem(safeFolderManager, app, safeUnlocked),
         ),
     )
+
+  private val repo = createFileRepository { isSafeFolderUnlocked() }
   internal val vmSessionId: String = java.util.UUID.randomUUID().toString()
   private val ops = FileOperations(repo, stagingRoot = File(app.cacheDir, "zip-stage/$vmSessionId"))
 
@@ -9226,10 +9225,15 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
   }
 
-  private fun uniqueImportChildName(parentDir: String, desiredName: String): String {
-    val fs = repo.fs(parentDir)
+  private fun uniqueImportChildName(
+    parentDir: String,
+    desiredName: String,
+    targetRepo: FileRepository = repo,
+    targetOps: FileOperations = ops,
+  ): String {
+    val fs = targetRepo.fs(parentDir)
     if (!FsPath.isDoc(parentDir)) {
-      return ops.uniqueName(parentDir, desiredName)
+      return targetOps.uniqueName(parentDir, desiredName)
     }
     // Opaque-ID DocumentsProviders assign arbitrary document IDs rather than path suffixes,
     // so check existing child display names directly via list(parentDir).
@@ -9253,12 +9257,27 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     items: List<InboundContentItem>,
     destDir: String,
     report: (Progress) -> Unit,
-  ): List<String> = executeContentImport(items, destDir, report)
+  ): List<String> {
+    // Scope SafeFileSystem authorization strictly to this single authenticated import call (N9),
+    // leaving the window's regular `repo` locked when Safe Folder is not visible on screen.
+    val scopedRepo = createFileRepository { true }
+    val scopedOps =
+      FileOperations(scopedRepo, stagingRoot = File(app.cacheDir, "zip-stage/$vmSessionId"))
+    return executeContentImport(
+      items,
+      destDir,
+      report,
+      targetRepo = scopedRepo,
+      targetOps = scopedOps,
+    )
+  }
 
   private suspend fun executeContentImport(
     items: List<InboundContentItem>,
     destDir: String,
     report: (Progress) -> Unit,
+    targetRepo: FileRepository = repo,
+    targetOps: FileOperations = ops,
   ): List<String> {
     if (FsPath.isLocal(destDir) && isUnsafeLocalAddressTarget(destDir, allKnownRootPaths())) {
       throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
@@ -9278,7 +9297,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       )
       if (item.localPath != null) {
         val copied =
-          ops.transfer(listOf(item.localPath), destDir, move = false, Conflict.KeepBoth, report)
+          targetOps.transfer(
+            listOf(item.localPath),
+            destDir,
+            move = false,
+            Conflict.KeepBoth,
+            report,
+          )
         out += copied.map { it.target }
       } else if (item.isDirectory) {
         if (DocumentsContract.isTreeUri(item.uri)) {
@@ -9290,7 +9315,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
               ?: throw java.io.IOException(
                 str(com.droid.wayfinder.R.string.import_error_folder_unsupported, item.displayName),
               )
-          val uniqueDirName = uniqueImportChildName(destDir, item.displayName)
+          val uniqueDirName =
+            uniqueImportChildName(destDir, item.displayName, targetRepo, targetOps)
           val importedCount = intArrayOf(0)
           var createdTopDir: String? = null
           try {
@@ -9308,11 +9334,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 totalTopItems = items.size,
                 report = report,
                 onTopDirCreated = { createdTopDir = it },
+                targetRepo = targetRepo,
+                targetOps = targetOps,
               )
             out += actualDir
           } catch (t: Throwable) {
             createdTopDir?.let { partial ->
-              runCatching { repo.fs(destDir).delete(partial) }
+              runCatching { targetRepo.fs(destDir).delete(partial) }
             }
             throw t
           }
@@ -9322,7 +9350,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           )
         }
       } else {
-        val uniqueFileName = uniqueImportChildName(destDir, item.displayName)
+        val uniqueFileName = uniqueImportChildName(destDir, item.displayName, targetRepo, targetOps)
         out +=
           streamContentUri(
             uri = item.uri,
@@ -9333,6 +9361,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             doneItems = i,
             totalItems = items.size,
             report = report,
+            targetRepo = targetRepo,
           )
       }
     }
@@ -9352,12 +9381,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     totalTopItems: Int,
     report: (Progress) -> Unit,
     onTopDirCreated: ((String) -> Unit)? = null,
+    targetRepo: FileRepository = repo,
+    targetOps: FileOperations = ops,
   ): String {
     if (depth > MAX_IMPORT_TREE_DEPTH) {
       throw java.io.IOException(str(com.droid.wayfinder.R.string.import_error_nesting_too_deep))
     }
     currentCoroutineContext().ensureActive()
-    val fs = repo.fs(destRoot)
+    val fs = targetRepo.fs(destRoot)
     val actualDir =
       if (fs is com.droid.wayfinder.data.DocFileSystem) {
         fs.createDirectoryIn(parentDestDir, dirName)
@@ -9401,7 +9432,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       }
     }
     for ((childId, name, isDir) in children) {
-      val uniqueChild = uniqueImportChildName(actualDir, name)
+      val uniqueChild = uniqueImportChildName(actualDir, name, targetRepo, targetOps)
       if (isDir) {
         importSafTreeDirectory(
           treeUri = treeUri,
@@ -9415,6 +9446,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           doneTopItems = doneTopItems,
           totalTopItems = totalTopItems,
           report = report,
+          targetRepo = targetRepo,
+          targetOps = targetOps,
         )
       } else {
         val childDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
@@ -9427,6 +9460,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           doneItems = doneTopItems,
           totalItems = totalTopItems,
           report = report,
+          targetRepo = targetRepo,
         )
       }
     }
@@ -9442,6 +9476,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     doneItems: Int,
     totalItems: Int,
     report: (Progress) -> Unit,
+    targetRepo: FileRepository = repo,
   ): String {
     val knownSize = runCatching {
       app.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
@@ -9454,7 +9489,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         ?: throw java.io.IOException(
           str(com.droid.wayfinder.R.string.import_error_cannot_read, name),
         )
-    val fs = repo.fs(destRoot)
+    val fs = targetRepo.fs(destRoot)
     input.use { inp ->
       val (actualTarget, outStream) =
         if (fs is com.droid.wayfinder.data.DocFileSystem) {

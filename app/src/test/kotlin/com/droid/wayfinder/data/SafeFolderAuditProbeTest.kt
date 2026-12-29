@@ -5,13 +5,23 @@ package com.droid.wayfinder.data
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
+import java.util.zip.ZipInputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -187,7 +197,9 @@ class SafeFolderAuditProbeTest {
     encryptWorks = false // e.g. transient Keystore failure
     val results = (0 until 30).map { i -> auth.verify("%04d".format(i)) }
     val everThrottled = results.any {
-      it is SafeVerifyResult.CooldownActive || it is SafeVerifyResult.StorageCorrupted
+      it is SafeVerifyResult.CooldownActive ||
+        it is SafeVerifyResult.StorageCorrupted ||
+        it is SafeVerifyResult.StorageUnavailable
     }
     assertTrue(
       "RATE LIMIT BYPASS: 30 wrong PINs accepted without cooldown when counter persist fails: ${results.distinct()}",
@@ -221,7 +233,8 @@ class SafeFolderAuditProbeTest {
     val slot2 = File(m.itemsDir, "slot_" + "2".repeat(32)).apply { mkdirs() }
     File(slot2, "payload").apply { mkdirs() }.let { File(it, "recovered.txt").writeText("KEEP-2") }
 
-    // Case 3: power loss while .staging present and local origPath is ALREADY gone -> MUST promote!
+    // Case 3 (N4): unverified .staging while local origPath is gone on mounted volume -> keep data
+    // & label incomplete!
     val missingOrig = File(docsDir, "already_deleted.txt").path
     val slot3 = File(m.itemsDir, "slot_" + "3".repeat(32)).apply { mkdirs() }
     File(slot3, "payload")
@@ -229,7 +242,7 @@ class SafeFolderAuditProbeTest {
       .let { File(it, "already_deleted.txt").writeText("KEEP-3") }
     File(slot3, ".staging")
       .writeText(
-        """{"v":1,"rootName":"already_deleted.txt","origPath":"$missingOrig","origModifiedMs":1,"isDir":false,"copyOnly":false}""",
+        """{"v":2,"rootName":"already_deleted.txt","origPath":"$missingOrig","originVolumeRoot":"${storageRoot.path}","origModifiedMs":1,"isDir":false,"copyOnly":false,"verified":false}""",
       )
 
     // Case 4: incomplete .staging where local origPath STILL exists -> safe to sweep!
@@ -240,13 +253,54 @@ class SafeFolderAuditProbeTest {
       .let { File(it, "still_here.txt").writeText("PARTIAL") }
     File(slot4, ".staging")
       .writeText(
-        """{"v":1,"rootName":"still_here.txt","origPath":"${existingOrig.path}","origModifiedMs":1,"isDir":false,"copyOnly":false}""",
+        """{"v":2,"rootName":"still_here.txt","origPath":"${existingOrig.path}","originVolumeRoot":"${storageRoot.path}","origModifiedMs":1,"isDir":false,"copyOnly":false,"verified":false}""",
+      )
+
+    // Case 5 (N4): verified .staging with valid SHA-256 manifest where local origPath is gone ->
+    // promote cleanly!
+    val verifiedOrig = File(docsDir, "verified_clean.txt").path
+    val verifiedBytes = "VERIFIED-PAYLOAD".toByteArray(Charsets.UTF_8)
+    val verifiedShaHex =
+      MessageDigest.getInstance("SHA-256").digest(verifiedBytes).joinToString("") {
+        "%02x".format(it)
+      }
+    val slot5 = File(m.itemsDir, "slot_" + "5".repeat(32)).apply { mkdirs() }
+    File(slot5, "payload")
+      .apply { mkdirs() }
+      .let { File(it, "verified_clean.txt").writeBytes(verifiedBytes) }
+    File(slot5, ".staging")
+      .writeText(
+        """{"v":2,"rootName":"verified_clean.txt","origPath":"$verifiedOrig","originVolumeRoot":"${storageRoot.path}","origModifiedMs":1,"isDir":false,"copyOnly":false,"verified":true,"manifest":[{"rel":"verified_clean.txt","size":${verifiedBytes.size},"sha256":"$verifiedShaHex"}]}""",
+      )
+
+    // Case 6 (N4): unmounted SD card origin volume -> state is unknown; MUST skip (neither promote
+    // nor delete)!
+    val unmountedSdRoot = File(temp.root, "unmounted_sd_card").path // does NOT exist on disk
+    val slot6 = File(m.itemsDir, "slot_" + "6".repeat(32)).apply { mkdirs() }
+    File(slot6, "payload")
+      .apply { mkdirs() }
+      .let { File(it, "from_sd.jpg").writeText("SD-PARTIAL") }
+    File(slot6, ".staging")
+      .writeText(
+        """{"v":2,"rootName":"from_sd.jpg","origPath":"$unmountedSdRoot/DCIM/from_sd.jpg","originVolumeRoot":"$unmountedSdRoot","origModifiedMs":1,"isDir":false,"copyOnly":false,"verified":false}""",
       )
 
     m.recoverIncompleteTransfers(knownStorageRoots = listOf(storageRoot.path), force = true)
-    val listedNames = m.list(FsPath.SAFE_ROOT).map { it.name }.toSet()
-    assertEquals(setOf("committed.pdf", "recovered.txt", "already_deleted.txt"), listedNames)
+    val listed = m.list(FsPath.SAFE_ROOT).associateBy { it.name }
+    assertEquals(
+      setOf("committed.pdf", "recovered.txt", "already_deleted.txt", "verified_clean.txt"),
+      listed.keys,
+    )
+    assertEquals(
+      SafeFolderManager.RECOVERED_INCOMPLETE_FALLBACK_LABEL,
+      listed["already_deleted.txt"]?.subtitle,
+    )
+    assertEquals(docsDir.path, listed["verified_clean.txt"]?.subtitle)
     assertFalse("Incomplete slot whose original still exists should be swept", slot4.exists())
+    assertTrue(
+      "Slot from unmounted origin volume must remain untouched (neither deleted nor promoted)",
+      slot6.exists() && File(slot6, ".staging").exists(),
+    )
 
     // Concurrent recovery during an active move-in must never touch the active slot.
     val bigFile =
@@ -395,14 +449,24 @@ class SafeFolderAuditProbeTest {
     assertTrue(exportedZip.isFile)
     assertTrue("Original item must remain in Safe Folder after export", vaultContains("secret.txt"))
 
-    // Verify the exported ZIP requires the password and decrypts cleanly via Wayfinder's
-    // ZipFileSystem.
+    // Verify the exported ZIP requires the password, hides real filenames behind encrypted
+    // vault.zip (N3),
+    // and decrypts cleanly via Wayfinder's ZipFileSystem.
     val zipFs = ZipFileSystem()
-    val innerPath = "${exportedZip.path}!/secret.txt"
-    assertTrue(zipFs.needsPassword(innerPath))
+    val innerArchivePath = "${exportedZip.path}!/${SafeFolderManager.EXPORT_INNER_ARCHIVE_NAME}"
+    assertTrue(zipFs.needsPassword(innerArchivePath))
     zipFs.setPassword(exportedZip.path, "ExportPass#2026")
-    val extractedText = zipFs.openInput(innerPath).bufferedReader().use { it.readText() }
-    assertEquals("TOP-SECRET-CONTENT", extractedText)
+    val innerZipBytes = zipFs.openInput(innerArchivePath).use { it.readBytes() }
+    val innerEntries = LinkedHashMap<String, String>()
+    ZipInputStream(ByteArrayInputStream(innerZipBytes)).use { zis ->
+      while (true) {
+        val entry = zis.nextEntry ?: break
+        if (!entry.isDirectory) {
+          innerEntries[entry.name] = zis.readBytes().toString(Charsets.UTF_8)
+        }
+      }
+    }
+    assertEquals("TOP-SECRET-CONTENT", innerEntries["secret.txt"])
 
     // Verify Keystore corruption recovery keeps files intact while resetting only the lock
     // verifier.
@@ -513,6 +577,213 @@ class SafeFolderAuditProbeTest {
       SafeFolderManager.isExcludedFromIndexes(
         "/data/user/0/com.droid.wayfinder/files/safe_folder/items/a",
       ),
+    )
+  }
+
+  /**
+   * N5: device credential clears lockout cooldown without altering PIN, and honest elapsed time
+   * checkpoints across reboot.
+   */
+  @Test
+  fun n5_clearCooldownAfterDeviceAuthAndRebootCheckpoint() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    ctx
+      .getSharedPreferences(SafeFolderAuth.PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .clear()
+      .commit()
+    var epoch = 1_700_000_000_000L
+    var elapsed = 100_000L
+    var bootCount = 10
+    val auth =
+      SafeFolderAuth(
+        context = ctx,
+        cipher = JceAesGcmTestCipher(),
+        iterations = 1_000,
+        nowEpochMs = { epoch },
+        nowElapsedMs = { elapsed },
+        bootCountProvider = { bootCount },
+      )
+    assertTrue(auth.setup(SafeLockType.Pin, "654321", "654321"))
+    repeat(5) { auth.verify("000000") }
+    assertEquals(30_000L, auth.remainingCooldownMs())
+
+    // Honest 10 seconds elapse and checkpoint -> reboot must preserve the 20s remaining rather than
+    // restarting at 30s!
+    elapsed += 10_000L
+    epoch += 10_000L
+    assertEquals(20_000L, auth.remainingCooldownMs())
+    bootCount = 11
+    elapsed = 2_000L
+    epoch +=
+      86_400_000L // even with forward wall-clock jump, remaining stays 20s (not 0 and not 30s)
+    assertEquals(20_000L, auth.remainingCooldownMs())
+    assertTrue(auth.verify("654321") is SafeVerifyResult.CooldownActive)
+
+    // Device owner proves device lock -> clears cooldown only; wrong PIN still fails, right PIN now
+    // works.
+    assertTrue(auth.clearCooldownAfterDeviceAuth())
+    assertEquals(0L, auth.remainingCooldownMs())
+    assertTrue(auth.verify("000000") is SafeVerifyResult.WrongCredential)
+    assertEquals(SafeVerifyResult.Verified, auth.verify("654321"))
+  }
+
+  /**
+   * N6: remote source cleanup deletes copied files one-by-one and NEVER recursively deletes newly
+   * added remote files.
+   */
+  @Test
+  fun n6_remoteManifestCleanupPreservesConcurrentlyAddedFiles() = runBlocking {
+    val files = LinkedHashMap<String, Pair<ByteArray, Long>>()
+    val dirs = LinkedHashSet<String>()
+    dirs += "dav://nas/Photos"
+    files["dav://nas/Photos/old.jpg"] = "OLD-IMG".toByteArray() to 1_000L
+
+    var injectedConcurrentFile = false
+    val fakeRemoteFs =
+      object : FileSystem {
+        override fun list(path: String): List<FileEntry> {
+          val p = path.trimEnd('/')
+          val prefix = "$p/"
+          val out = ArrayList<FileEntry>()
+          for (d in dirs) {
+            if (d.startsWith(prefix) && !d.removePrefix(prefix).contains('/')) {
+              out += FileEntry(d, FsPath.name(d), isDir = true, modified = 1_000L)
+            }
+          }
+          for ((fPath, data) in files) {
+            if (fPath.startsWith(prefix) && !fPath.removePrefix(prefix).contains('/')) {
+              out +=
+                FileEntry(
+                  fPath,
+                  FsPath.name(fPath),
+                  isDir = false,
+                  size = data.first.size.toLong(),
+                  modified = data.second,
+                )
+            }
+          }
+          return out
+        }
+
+        override fun stat(path: String): FileEntry? {
+          if (path in dirs)
+            return FileEntry(path, FsPath.name(path), isDir = true, modified = 1_000L)
+          val f = files[path] ?: return null
+          return FileEntry(
+            path,
+            FsPath.name(path),
+            isDir = false,
+            size = f.first.size.toLong(),
+            modified = f.second,
+          )
+        }
+
+        override fun mkdir(path: String) {
+          dirs += path
+        }
+
+        override fun createFile(path: String) {
+          files[path] = ByteArray(0) to 1_000L
+        }
+
+        override fun delete(path: String) {
+          if (path in files) {
+            files.remove(path)
+          } else if (path in dirs) {
+            // Simulate recursive remote delete if a caller mistakenly calls delete(dir) while
+            // non-empty!
+            val prefix = "${path.trimEnd('/')}/"
+            files.keys.removeAll { it.startsWith(prefix) }
+            dirs.removeAll { it == path || it.startsWith(prefix) }
+          }
+        }
+
+        override fun rename(path: String, newName: String): String = path
+
+        override fun openInput(path: String): InputStream {
+          if (!injectedConcurrentFile && path == "dav://nas/Photos/old.jpg") {
+            injectedConcurrentFile = true
+            files["dav://nas/Photos/concurrent_new.jpg"] =
+              "NEW-FROM-OTHER-DEVICE".toByteArray() to 2_000L
+          }
+          return ByteArrayInputStream(files[path]?.first ?: throw IOException("Missing $path"))
+        }
+
+        override fun openOutput(path: String): OutputStream = ByteArrayOutputStream()
+      }
+
+    val repo =
+      FileRepository(
+        local = LocalFileSystem(),
+        smb = fakeRemoteFs,
+        trash = TrashManager(File(storageRoot, ".Wayfinder-Trash")),
+        byScheme = mapOf("dav" to fakeRemoteFs),
+      )
+    val m = manager()
+    val moved =
+      m.moveIntoSafeFolder(
+        sources = listOf("dav://nas/Photos"),
+        validLocalOriginRoots = listOf(storageRoot.path),
+        repo = repo,
+        copyOnly = false,
+      )
+    assertEquals(1, moved.size)
+    assertTrue(moved.single().hasSkippedNewOrModifiedFiles)
+    assertTrue("Copied file must be in vault", vaultContains("old.jpg"))
+    assertFalse("Copied remote file should have been removed", "dav://nas/Photos/old.jpg" in files)
+    assertTrue(
+      "N6 DATA LOSS: concurrently added remote file must NOT be wiped by recursive remote delete!",
+      "dav://nas/Photos/concurrent_new.jpg" in files,
+    )
+    assertTrue("Non-empty remote dir must not be deleted", "dav://nas/Photos" in dirs)
+  }
+
+  /**
+   * N8: cancelling move-out after item 1 commits reports restored item via
+   * SafeFolderPartialMoveOutException(wasCancelled=true) and leaves no vault duplicate.
+   */
+  @Test
+  fun n8_moveOutCancellationAfterCommitReportsRestoredItemCleanly() = runBlocking {
+    val m = manager()
+    val a = File(docsDir, "a.txt").apply { writeText("AAA") }
+    val b = File(docsDir, "b.txt").apply { writeText("BBB") }
+    val moved = m.moveIntoSafeFolder(listOf(a.path, b.path), listOf(storageRoot.path))
+    assertEquals(2, moved.size)
+
+    var caught: Throwable? = null
+    val job = launch {
+      try {
+        m.moveOutOfSafeFolder(
+          safePaths = moved.map { it.safePath },
+          fallbackDir = dlDir,
+          validRestoreRoots = listOf(storageRoot.path),
+          onProgress = { done, _, _ ->
+            // Cancel right as item 2 begins (after item 1 has committed).
+            if (done == 1) cancel(CancellationException("User locked Safe Folder"))
+          },
+        )
+      } catch (t: Throwable) {
+        caught = t
+      }
+    }
+    job.join()
+
+    val partial = caught as? SafeFolderPartialMoveOutException
+    assertNotNull(
+      "Expected SafeFolderPartialMoveOutException with restored item, got $caught",
+      partial,
+    )
+    assertTrue(partial!!.wasCancelled)
+    assertEquals(1, partial.restored.size)
+    assertTrue(
+      "Restored file must exist on disk",
+      File(partial.restored.single().restoredPath).isFile,
+    )
+    assertEquals(
+      "Only remaining un-restored item should stay in vault",
+      1,
+      m.list(FsPath.SAFE_ROOT).size,
     )
   }
 }

@@ -191,12 +191,15 @@ sealed interface SafeAuthPurpose {
     val targetSafeDir: String = com.droid.wayfinder.data.FsPath.SAFE_ROOT,
     val copyOnly: Boolean = true,
   ) : SafeAuthPurpose
+
+  data object ExportSafeFolderBackup : SafeAuthPurpose
 }
 
 /** Reason for requesting Android's system device-lock confirmation (`KeyguardManager`). */
 enum class SafeDeviceCredentialPurpose {
   ForgotReset,
   RecreateCorruptedLock,
+  ClearLockoutCooldown,
 }
 
 /**
