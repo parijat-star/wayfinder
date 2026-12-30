@@ -396,7 +396,7 @@ object InboundDropResolver {
     if (!allMovableSources) return false
     if (localPaths.any { FsPath.isZip(it) }) return false
 
-    if (destDir == FsPath.TRASH_ROOT) return true
+    if (destDir == FsPath.TRASH_ROOT || FsPath.isSafe(destDir)) return true
     if (!FsPath.isLocalFile(destDir)) return false
     return localPaths.all { isSameLocalVolume(it, destDir, primaryStorageRoot) }
   }

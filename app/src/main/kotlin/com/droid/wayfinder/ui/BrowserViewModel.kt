@@ -128,6 +128,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -202,6 +203,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     private const val PREVIEW_META_CACHE_MAX = 64
     private const val MAX_IMPORT_TREE_DEPTH = 32
     private const val MAX_IMPORT_TREE_ITEMS = 10_000
+    private val STAGED_ARCHIVE_CACHE_SUBDIRS = arrayOf("view-archive", "zip-open", "remote-open")
     private val ADDRESS_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
     @Volatile
@@ -1046,6 +1048,26 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         .distinctUntilChanged()
         .collect { dirs -> liveWatcher.updateVisibleLocalDirs(dirs) }
     }
+    viewModelScope.launch {
+      safeFolderManager.vaultChangeSeq.drop(1).collect {
+        val s = _state.value
+        val openTabs =
+          buildList(s.tabs.size + 1) {
+            addAll(s.tabs)
+            s.secondary?.let { sec -> if (s.tabs.none { it.id == sec.id }) add(sec) }
+          }
+        val vis = visibleTabIds(s)
+        for (t in openTabs) {
+          if (FsPath.isSafe(t.path) && isTabUnlockedForSafeFolder(t.id)) {
+            if (t.id in vis) {
+              load(t.id, keepSelection = true, silent = true)
+            } else {
+              stale += t.id
+            }
+          }
+        }
+      }
+    }
   }
 
   /**
@@ -1383,10 +1405,16 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     pendingZipRemoteStamp = null
     repo.zip.clearAllPasswords()
     wipeEncryptedStagedFiles()
-    unlockedSafeTabIds.clear()
+    val hadUnlockedSafe =
+      synchronized(unlockedSafeTabIds) {
+        unlockedSafeTabIds.isNotEmpty().also { unlockedSafeTabIds.clear() }
+      }
     cancelSafeFolderIdleTimer()
     cancelActiveSafeSessionOps()
     com.droid.wayfinder.data.SafeFolderDragGrantRegistry.revokeAll(app)
+    if (hadUnlockedSafe) {
+      com.droid.wayfinder.data.WayfinderFileDragRegistry.revokeAllSafeOut()
+    }
     pendingSafeImportCallback = null
     pendingSafeDeviceCredentialPurpose = null
     phoneRetryJob?.cancel()
@@ -2221,8 +2249,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     if (picker != null) return
     val s = _state.value
     val persistable =
-      s.tabs.map { t -> if (FsPath.isSafe(t.path)) nonSafeFallbackPath(t) else t.path }
-    val external = s.tabs.filter { it.external && !FsPath.isSafe(it.path) }.map { it.path }
+      s.tabs.map { t ->
+        if (FsPath.isSafe(t.path) || isStagedViewArchiveZip(t.path)) nonSafeFallbackPath(t)
+        else t.path
+      }
+    val external =
+      s.tabs
+        .filter { it.external && !FsPath.isSafe(it.path) && !isStagedViewArchiveZip(it.path) }
+        .map { it.path }
     if (secondaryWindow) {
       handle[STATE_SECONDARY_TABS] = ArrayList(persistable)
       handle[STATE_EXTERNAL_TABS] = ArrayList(external)
@@ -2248,6 +2282,22 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     pendingSilentReloadAfterExplicit.remove(id)
     clearQueuedSilentRecentsDirs(id)
     stale.remove(id)
+    if (FsPath.isSafe(path) && !isTabUnlockedForSafeFolder(id)) {
+      activeExplicitLoadTokens.remove(id)
+      updateTab(id) {
+        it.copy(
+          loading = false,
+          error = null,
+          entries = emptyList(),
+          selection = emptySet(),
+          focused = null,
+          anchor = null,
+          searchResults = null,
+          searching = false,
+        )
+      }
+      return
+    }
     if (path == FsPath.RECENTS_ROOT) {
       if (silent) {
         silentRefreshRecents(id, emptySet())
@@ -2913,7 +2963,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
   }
 
-  private fun quickShareDir(): File =
+  internal fun quickShareDir(): File =
     (runCatching {
         File(
           Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
@@ -3270,7 +3320,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         addressTabCompletable = if (activate) false else s.addressTabCompletable,
       )
     }
-    if (activate) lockNonVisibleSafeTabs()
     load(t.id)
     persist()
     if (activate) revealInTree(t.path)
@@ -3296,7 +3345,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         addressTabCompletable = if (activate) false else s.addressTabCompletable,
       )
     }
-    if (activate) lockNonVisibleSafeTabs()
     load(t.id)
     persist()
     if (activate) revealInTree(t.path)
@@ -3336,7 +3384,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         addressTabCompletable = false,
       )
     }
-    lockNonVisibleSafeTabs()
     load(dup.id)
     persist()
     revealInTree(dup.path)
@@ -3518,7 +3565,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         addressTabCompletable = if (changed) false else it.addressTabCompletable,
       )
     }
-    if (changed) lockNonVisibleSafeTabs()
     activateStale(id)
     persist()
     revealInTree(tab.path)
@@ -3852,7 +3898,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           addressTabCompletable = if (s.rightActive) false else it.addressTabCompletable,
         )
       }
-      lockNonVisibleSafeTabs()
+      revokeSecondarySafeTabIfClosed()
       revealInTree(tab.path)
       return
     }
@@ -4723,6 +4769,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         } else staged
       if (isEncryptedZipEntry && dir != null) {
         trackEncryptedStagedFile(dir, target)
+      }
+      val stagedCandidate = FileEntry(path = target, name = FsPath.name(target), isDir = false)
+      if (!chooser && isBrowsableArchive(stagedCandidate)) {
+        navigate(FsPath.zipRoot(target))
+        return@launchOp
       }
       emit(UiEvent.OpenFile(target, chooser))
     }
@@ -7656,8 +7707,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         trash.isInTrash(dest)
     )
       return
-    if (!copy && real.all { FsPath.isSafe(it) } && FsPath.isLocalFile(dest)) {
-      requestMoveOutOfSafeFolder(explicitSafePaths = real, explicitDestDir = File(dest))
+    if (real.all { FsPath.isSafe(it) } && FsPath.isLocalFile(dest)) {
+      requestMoveOutOfSafeFolder(
+        explicitSafePaths = real,
+        explicitDestDir = File(dest),
+        copyOnly = copy,
+      )
       return
     }
     // Items dragged out of an archive or Trash are always copied so slots/archives stay intact.
@@ -12319,28 +12374,34 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       isUnsafeLocalAddressTargetImpl(path, allKnownRootPaths(), checkOverrideFs = false)
   }
 
-  internal fun isStagedViewArchiveZip(path: String): Boolean {
-    val zipParts = FsPath.zipSplit(path) ?: return false
+  private fun stagedArchiveCacheRootFor(path: String): String? {
+    val zipParts = FsPath.zipSplit(path) ?: return null
     val rawArchive = zipParts.first
-    if (rawArchive.split('/').any { it == "." || it == ".." }) return false
-    val stagedArchiveDir = FsPath.normalize(File(app.cacheDir, "view-archive").path)
+    if (rawArchive.split('/').any { it == "." || it == ".." }) return null
     val archiveFile = FsPath.normalize(rawArchive)
-    if (archiveFile == stagedArchiveDir || !FsPath.isWithin(stagedArchiveDir, archiveFile))
-      return false
-    if (
-      FileInfo.isSymlink(stagedArchiveDir) ||
-        LocalUriResolver.hasSymlinkAncestor(archiveFile, setOf(stagedArchiveDir))
-    ) {
-      return false
+    for (subdir in STAGED_ARCHIVE_CACHE_SUBDIRS) {
+      val root = FsPath.normalize(File(app.cacheDir, subdir).path)
+      if (archiveFile == root || !FsPath.isWithin(root, archiveFile)) continue
+      if (
+        FileInfo.isSymlink(root) || LocalUriResolver.hasSymlinkAncestor(archiveFile, setOf(root))
+      ) {
+        return null
+      }
+      val inside =
+        try {
+          val canonStaged = FsPath.normalize(File(root).canonicalPath)
+          val canonArchive = FsPath.normalize(File(archiveFile).canonicalPath)
+          canonArchive != canonStaged && canonArchive.startsWith("$canonStaged/")
+        } catch (_: java.io.IOException) {
+          false
+        }
+      if (inside) return root
     }
-    return try {
-      val canonStaged = FsPath.normalize(File(stagedArchiveDir).canonicalPath)
-      val canonArchive = FsPath.normalize(File(archiveFile).canonicalPath)
-      canonArchive != canonStaged && canonArchive.startsWith("$canonStaged/")
-    } catch (_: java.io.IOException) {
-      false
-    }
+    return null
   }
+
+  internal fun isStagedViewArchiveZip(path: String): Boolean =
+    stagedArchiveCacheRootFor(path) != null
 
   /** Pure lexical check (no disk I/O) for app-private or protected system directories. */
   private fun isLexicalPrivateLocalPath(path: String): Boolean {
@@ -12386,7 +12447,25 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     stopRoots: Collection<String>,
     external: Boolean = false,
   ): Boolean {
-    if (isStagedViewArchiveZip(path)) return false
+    val stagedRoot = stagedArchiveCacheRootFor(path)
+    if (stagedRoot != null) {
+      val archiveFile = FsPath.normalize(FsPath.zipSplit(path)!!.first)
+      val canonicalRoot =
+        FsPath.normalize(runCatching { File(stagedRoot).canonicalPath }.getOrDefault(stagedRoot))
+      val canonicalFile =
+        FsPath.normalize(runCatching { File(archiveFile).canonicalPath }.getOrDefault(archiveFile))
+      if (!FsPath.isWithin(canonicalRoot, canonicalFile) || canonicalFile == canonicalRoot)
+        return true
+      var cur: File? = File(archiveFile)
+      var steps = 0
+      while (cur != null && steps++ <= FsPath.MAX_DEPTH) {
+        val curNorm = FsPath.normalize(cur.path)
+        if (FileInfo.isSymlink(curNorm)) return true
+        if (curNorm == stagedRoot) break
+        cur = cur.parentFile
+      }
+      return false
+    }
     // Root mode opens any folder the user browses to, except Wayfinder's own; locations other apps
     // ask for are still checked.
     if (!external && needsRoot(path)) return isOwnStorage(path)

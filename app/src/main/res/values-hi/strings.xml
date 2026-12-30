@@ -1179,12 +1179,19 @@
     <string name="safe_folder_auth_export_title">सुरक्षित फ़ोल्डर बैकअप की पुष्टि करें</string>
     <string name="safe_folder_auth_export_prompt">एन्क्रिप्टेड बैकअप बनाने से पहले अपने सुरक्षित फ़ोल्डर लॉक को सत्यापित करें।</string>
     <string name="safe_folder_export_password_too_short">ऑफ़लाइन बैकअप पासवर्ड के लिए कम से कम %1$d वर्ण उपयोग करें</string>
-    <string name="safe_folder_export_cloud_warning">डाउनलोड क्लाउड में सिंक हो सकते हैं। मज़बूत पासवर्ड (12+ वर्ण) चुनें। बाद में पुनर्स्थापित करने के लिए पासवर्ड से ZIP खोलें और फ़ाइलें वापस सुरक्षित फ़ोल्डर में ले जाएँ।</string>
+    <string name="safe_folder_export_cloud_warning">डाउनलोड क्लाउड में सिंक हो सकते हैं। मज़बूत पासवर्ड (12+ वर्ण) की अनुशंसा की जाती है। बाद में पुनर्स्थापित करने के लिए पासवर्ड से ZIP खोलें और फ़ाइलें वापस सुरक्षित फ़ोल्डर में ले जाएँ।</string>
     <string name="safe_folder_export_strength_weak">मज़बूती: कमज़ोर</string>
+    <string name="safe_folder_export_strength_weak_hint">मज़बूती: कमज़ोर — डाउनलोड में सहेजे गए बैकअप के लिए 12+ वर्ण अनुशंसित हैं।</string>
     <string name="safe_folder_export_strength_fair">मज़बूती: मध्यम</string>
     <string name="safe_folder_export_strength_strong">मज़बूती: मज़बूत</string>
     <string name="safe_folder_recovered_incomplete_label">पुनर्प्राप्त — अधूरा हो सकता है</string>
     <string name="safe_folder_err_recreate_requires_device_lock">क्षतिग्रस्त लॉक को पुनर्प्राप्त करने के लिए डिवाइस स्क्रीन लॉक सेट करें, या सुरक्षित फ़ोल्डर रीसेट करें।</string>
+    <string name="safe_folder_locked_title">सुरक्षित फ़ोल्डर लॉक है</string>
+    <string name="safe_folder_locked_reason_inactivity">निष्क्रियता के कारण लॉक किया गया।</string>
+    <string name="safe_folder_locked_reason_background">Wayfinder के मिनिमाइज़ या बैकग्राउंड में रहने पर लॉक किया गया।</string>
+    <string name="safe_folder_locked_reason_manual">अपनी सुरक्षित फ़ाइलें देखने के लिए अनलॉक करें।</string>
+    <string name="safe_folder_unlock_button">सुरक्षित फ़ोल्डर अनलॉक करें</string>
+    <string name="toast_copied_out_of_safe_folder_plural">{0, plural, =1 {# आइटम सुरक्षित फ़ोल्डर से बाहर कॉपी किया गया} other {# आइटम सुरक्षित फ़ोल्डर से बाहर कॉपी किए गए}}</string>
     <string name="err_name_empty">नाम खाली नहीं हो सकता</string>
     <string name="err_name_invalid">अमान्य नाम</string>
     <string name="err_name_slashes">नाम में स्लैश नहीं हो सकते</string>

@@ -1179,12 +1179,19 @@
     <string name="safe_folder_auth_export_title">Conferma backup Cartella protetta</string>
     <string name="safe_folder_auth_export_prompt">Verifica il blocco della Cartella protetta prima di creare un backup crittografato.</string>
     <string name="safe_folder_export_password_too_short">Usa almeno %1$d caratteri per una password di backup offline</string>
-    <string name="safe_folder_export_cloud_warning">Download può essere sincronizzato sul cloud. Usa una password robusta (12+ caratteri). Per ripristinare, apri lo ZIP con la password e sposta i file nella Cartella protetta.</string>
+    <string name="safe_folder_export_cloud_warning">Download può essere sincronizzato sul cloud. Si consiglia una password robusta (12+ caratteri). Per ripristinare, apri lo ZIP con la password e sposta i file nella Cartella protetta.</string>
     <string name="safe_folder_export_strength_weak">Sicurezza: debole</string>
+    <string name="safe_folder_export_strength_weak_hint">Sicurezza: debole — consigliati 12+ caratteri per i backup salvati in Download.</string>
     <string name="safe_folder_export_strength_fair">Sicurezza: discreta</string>
     <string name="safe_folder_export_strength_strong">Sicurezza: forte</string>
     <string name="safe_folder_recovered_incomplete_label">Recuperato — potrebbe essere incompleto</string>
     <string name="safe_folder_err_recreate_requires_device_lock">Imposta un blocco schermo per recuperare un blocco danneggiato o reimposta la Cartella protetta.</string>
+    <string name="safe_folder_locked_title">La Cartella protetta è bloccata</string>
+    <string name="safe_folder_locked_reason_inactivity">Bloccata per inattività.</string>
+    <string name="safe_folder_locked_reason_background">Bloccata mentre Wayfinder era ridotto a icona o in background.</string>
+    <string name="safe_folder_locked_reason_manual">Sblocca per visualizzare i file protetti.</string>
+    <string name="safe_folder_unlock_button">Sblocca Cartella protetta</string>
+    <string name="toast_copied_out_of_safe_folder_plural">{0, plural, =1 {# elemento copiato fuori dalla Cartella protetta} other {# elementi copiati fuori dalla Cartella protetta}}</string>
     <string name="err_name_empty">Il nome non può essere vuoto</string>
     <string name="err_name_invalid">Nome non valido</string>
     <string name="err_name_slashes">I nomi non possono contenere barre</string>

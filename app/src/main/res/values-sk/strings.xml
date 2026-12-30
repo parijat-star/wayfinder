@@ -1179,12 +1179,19 @@
     <string name="safe_folder_auth_export_title">Potvrdiť zálohu Bezpečného priečinka</string>
     <string name="safe_folder_auth_export_prompt">Pred vytvorením šifrovanej zálohy overte zámok Bezpečného priečinka.</string>
     <string name="safe_folder_export_password_too_short">Pre heslo offline zálohy použite aspoň %1$d znakov</string>
-    <string name="safe_folder_export_cloud_warning">Priečinok Stiahnuté môže byť synchronizovaný s cloudom. Použite silné heslo (12+ znakov). Na obnovenie otvorte ZIP heslom a presuňte súbory späť do Bezpečného priečinka.</string>
+    <string name="safe_folder_export_cloud_warning">Priečinok Stiahnuté môže byť synchronizovaný s cloudom. Odporúčame silné heslo (12+ znakov). Na obnovenie otvorte ZIP heslom a presuňte súbory späť do Bezpečného priečinka.</string>
     <string name="safe_folder_export_strength_weak">Sila: slabé</string>
+    <string name="safe_folder_export_strength_weak_hint">Sila: slabé — pre zálohy ukladané do Stiahnutých odporúčame 12+ znakov.</string>
     <string name="safe_folder_export_strength_fair">Sila: stredné</string>
     <string name="safe_folder_export_strength_strong">Sila: silné</string>
     <string name="safe_folder_recovered_incomplete_label">Obnovené — môže byť neúplné</string>
     <string name="safe_folder_err_recreate_requires_device_lock">Na obnovenie poškodeného zámku nastavte zámok obrazovky alebo resetujte Bezpečný priečinok.</string>
+    <string name="safe_folder_locked_title">Bezpečný priečinok je zamknutý</string>
+    <string name="safe_folder_locked_reason_inactivity">Zamknuté z dôvodu nečinnosti.</string>
+    <string name="safe_folder_locked_reason_background">Zamknuté, keď bol Wayfinder minimalizovaný alebo na pozadí.</string>
+    <string name="safe_folder_locked_reason_manual">Odomknite pre zobrazenie chránených súborov.</string>
+    <string name="safe_folder_unlock_button">Odomknúť Bezpečný priečinok</string>
+    <string name="toast_copied_out_of_safe_folder_plural">{0, plural, =1 {Skopírovaná # položka z Bezpečného priečinka} few {Skopírované # položky z Bezpečného priečinka} other {Skopírovaných # položiek z Bezpečného priečinka}}</string>
     <string name="err_name_empty">Názov nemôže byť prázdny</string>
     <string name="err_name_invalid">Neplatný názov</string>
     <string name="err_name_slashes">Názvy nesmú obsahovať lomky</string>

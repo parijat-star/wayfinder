@@ -202,6 +202,13 @@ enum class SafeDeviceCredentialPurpose {
   ClearLockoutCooldown,
 }
 
+/** Reason why an open Safe Folder tab is currently displaying its locked screen. */
+enum class SafeFolderLockReason {
+  Inactivity,
+  AppBackgrounded,
+  Manual,
+}
+
 /**
  * Modal dialogs dedicated to Safe Folder setup, authentication, lock management, reset, export, and
  * disclosures.
@@ -211,6 +218,7 @@ sealed interface SafeFolderDialog {
     val afterSetup: SafeAuthPurpose? = null,
     val recreateAfterCorruption: Boolean = false,
     val error: String? = null,
+    val verifying: Boolean = false,
   ) : SafeFolderDialog
 
   data class Authenticate(
@@ -219,6 +227,7 @@ sealed interface SafeFolderDialog {
     val error: String? = null,
     val cooldownRemainingMs: Long = 0L,
     val storageCorrupted: Boolean = false,
+    val verifying: Boolean = false,
   ) : SafeFolderDialog
 
   data class ChangeLock(
@@ -226,6 +235,7 @@ sealed interface SafeFolderDialog {
     val error: String? = null,
     val cooldownRemainingMs: Long = 0L,
     val storageCorrupted: Boolean = false,
+    val verifying: Boolean = false,
   ) : SafeFolderDialog
 
   data class ResetConfirm(
@@ -234,6 +244,7 @@ sealed interface SafeFolderDialog {
     val deviceCredentialVerified: Boolean = false,
     val error: String? = null,
     val cooldownRemainingMs: Long = 0L,
+    val verifying: Boolean = false,
   ) : SafeFolderDialog
 
   data class ConfirmDangerousMove(
@@ -549,10 +560,15 @@ data class AppState(
   /** Whether the Safe Folder entry is shown in the sidebar above Trash. */
   val showSafeFolderInSidebar: Boolean = true,
   /**
-   * Tab IDs currently unlocked to view `safe://...` (cleared immediately on leaving `safe://`, tab
-   * switch, or `ON_STOP`).
+   * Tab IDs currently unlocked to view `safe://...` (cleared on leaving `safe://`, manual lock,
+   * idle timeout, or `ON_STOP`).
    */
   val safeFolderUnlockedTabIds: Set<Long> = emptySet(),
+  /**
+   * Reason each open locked `safe://` tab was locked so its in-tab locked view informs the user
+   * accurately.
+   */
+  val safeFolderLockReasons: Map<Long, SafeFolderLockReason> = emptyMap(),
   /** Inactivity auto-lock duration (ms) for an unlocked Safe Folder window (0 = disabled). */
   val safeFolderIdleTimeoutMs: Long =
     com.droid.wayfinder.data.Settings.DEFAULT_SAFE_FOLDER_IDLE_TIMEOUT_MS,
@@ -564,9 +580,13 @@ data class AppState(
   val isSafeFolderScreenSecure: Boolean
     get() =
       safeFolderDialog != null ||
-        safeFolderUnlockedTabIds.isNotEmpty() ||
-        tabs.any { com.droid.wayfinder.data.FsPath.isSafe(it.path) } ||
-        (dualPane && secondary != null && com.droid.wayfinder.data.FsPath.isSafe(secondary.path))
+        (tabs.isNotEmpty() &&
+          com.droid.wayfinder.data.FsPath.isSafe(mainTab.path) &&
+          mainTab.id in safeFolderUnlockedTabIds) ||
+        (dualPane &&
+          secondary != null &&
+          com.droid.wayfinder.data.FsPath.isSafe(secondary.path) &&
+          secondary.id in safeFolderUnlockedTabIds)
 
   /**
    * Tabs currently rendered in the tab strip (excludes [detachedTabId] while torn off mid-drag).

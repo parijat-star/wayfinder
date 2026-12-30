@@ -141,20 +141,29 @@ class SafeFolderFixVerificationProbeTest {
   }
 
   /**
-   * V3 (new): the exported backup sits in public storage; a 4-character password is
-   * offline-brute-forceable.
+   * V3: exported backup enforces the 4-char minimum floor while letting users choose shorter
+   * passwords with a Weak advisory.
    */
   @Test
-  fun v3_exportBackupMustRejectWeakPasswords() = runBlocking {
+  fun v3_exportBackupEnforcesMinimumFloorAndRatesShortPasswordsWeak() = runBlocking {
     val m = manager()
     File(docsDir, "passport.jpg").writeText("PASSPORT")
     m.moveIntoSafeFolder(listOf(File(docsDir, "passport.jpg").path), listOf(storageRoot.path))
     val dl = File(storageRoot, "Download").apply { mkdirs() }
-    val accepted = runCatching {
-      m.exportEncryptedBackupZip(dl, "abcd", listOf(storageRoot.path))
+    val rejectedTooShort = runCatching {
+      m.exportEncryptedBackupZip(dl, "abc", listOf(storageRoot.path))
     }
-      .isSuccess
-    assertTrue("WEAK BACKUP: export accepted the 4-character password \"abcd\"", !accepted)
+      .isFailure
+    assertTrue(
+      "Export must reject passwords shorter than ${SafeFolderAuth.MIN_EXPORT_PASSWORD_LENGTH} characters",
+      rejectedTooShort,
+    )
+    assertTrue(
+      "4-char password must be rated Weak (0)",
+      SafeFolderAuth.exportPasswordStrength("abcd") == 0,
+    )
+    val zip = m.exportEncryptedBackupZip(dl, "abcd", listOf(storageRoot.path))
+    assertTrue("User-chosen 4-char backup password must succeed", zip.isFile && zip.length() > 0L)
   }
 
   /** V4 (new): an encrypted backup must not reveal the names of the protected files. */

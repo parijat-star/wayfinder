@@ -12,17 +12,24 @@ import com.droid.wayfinder.MainActivity
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.InboundContentItem
+import com.droid.wayfinder.data.InboundDropPlan
+import com.droid.wayfinder.data.InboundDropResolver
 import com.droid.wayfinder.data.JceAesGcmTestCipher
 import com.droid.wayfinder.data.SafeFolderAuth
 import com.droid.wayfinder.data.SafeFolderDragGrantRegistry
 import com.droid.wayfinder.data.SafeFolderManager
 import com.droid.wayfinder.data.SafeLockType
+import com.droid.wayfinder.data.WayfinderFileDragRegistry
 import com.droid.wayfinder.ui.SafeAuthPurpose
 import com.droid.wayfinder.ui.SafeDeviceCredentialPurpose
 import com.droid.wayfinder.ui.SafeFolderDialog
+import com.droid.wayfinder.ui.SafeFolderLockReason
+import com.droid.wayfinder.ui.UiEvent
 import com.droid.wayfinder.ui.confirmDangerousMoveToSafeFolder
 import com.droid.wayfinder.ui.confirmResetSafeFolder
+import com.droid.wayfinder.ui.handleCrossWindowSafeDragOut
 import com.droid.wayfinder.ui.lockSafeFolder
+import com.droid.wayfinder.ui.onSafeFolderAppStopped
 import com.droid.wayfinder.ui.onSafeFolderDeviceCredentialResult
 import com.droid.wayfinder.ui.openSafeFolder
 import com.droid.wayfinder.ui.recordSafeFolderUserActivity
@@ -62,6 +69,7 @@ class SafeFolderAuditVmProbeTest {
     SafeFolderAuth.testCipherOverride = JceAesGcmTestCipher()
     SafeFolderAuth.testIterationsOverride = 1_500
     SafeFolderDragGrantRegistry.clearForTesting()
+    WayfinderFileDragRegistry.clearForTesting()
     SafeFolderManager.clearInstancesForTesting()
     val app = ApplicationProvider.getApplicationContext<Context>()
     app
@@ -77,6 +85,7 @@ class SafeFolderAuditVmProbeTest {
     MainActivity.hasAccessOverride = null
     h?.close()
     SafeFolderDragGrantRegistry.clearForTesting()
+    WayfinderFileDragRegistry.clearForTesting()
     SafeFolderManager.clearInstancesForTesting()
     SafeFolderAuth.testCipherOverride = null
     SafeFolderAuth.testIterationsOverride = null
@@ -281,8 +290,15 @@ class SafeFolderAuditVmProbeTest {
     org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
       .idleFor(java.time.Duration.ofMillis(350))
     harness.until(4000, "inactivity auto-lock") {
-      !FsPath.isSafe(harness.s.active.path) && harness.s.safeFolderUnlockedTabIds.isEmpty()
+      harness.s.safeFolderUnlockedTabIds.isEmpty() &&
+        harness.s.safeFolderLockReasons[harness.s.active.id] == SafeFolderLockReason.Inactivity
     }
+    assertEquals(
+      "Inactivity auto-lock must keep the Safe Folder tab open in locked state",
+      FsPath.SAFE_ROOT,
+      harness.s.active.path,
+    )
+    assertTrue("Inactivity auto-lock must scrub tab entries", harness.s.active.entries.isEmpty())
     assertTrue(
       "Inactivity auto-lock must notify user",
       harness.toasts().contains(harness.app.getString(R.string.toast_safe_folder_locked)),
@@ -361,13 +377,21 @@ class SafeFolderAuditVmProbeTest {
     harness.settle()
     assertTrue(harness.s.safeFolderDialog is SafeFolderDialog.ExportBackup)
 
-    // N3: ExportBackup rejects short (< 12 char) passwords.
-    harness.vm.submitExportSafeFolderBackup("short123", "short123")
+    // ExportBackup enforces the 4-char minimum floor while letting users choose 4+ char passwords.
+    harness.vm.submitExportSafeFolderBackup("abc", "abc")
     harness.settle()
     val errDialog = harness.s.safeFolderDialog as? SafeFolderDialog.ExportBackup
     assertTrue(
-      "Short export password must keep dialog open with an error",
+      "3-char export password must keep dialog open with an error",
       errDialog?.error != null,
+    )
+
+    harness.vm.submitExportSafeFolderBackup("abcd", "abcd")
+    harness.settle()
+    harness.until(4000, "export done") { harness.s.ops.isEmpty() }
+    assertNull(
+      "Valid 4-char export password must dismiss dialog and complete export",
+      harness.s.safeFolderDialog,
     )
 
     // N1: even when auth record IS genuinely corrupted, noDeviceLock must NOT allow recreating the
@@ -392,5 +416,267 @@ class SafeFolderAuditVmProbeTest {
       "noDeviceLock must NEVER open Setup(recreateAfterCorruption=true)",
       harness.s.safeFolderDialog is SafeFolderDialog.Setup,
     )
+  }
+
+  /**
+   * Issue #3: opening/switching tabs in foreground keeps Safe Folder unlocked; ON_STOP locks in
+   * place with reason and unlock CTA.
+   */
+  @Test
+  fun issue3_foregroundTabSwitchRetainsSafeFolder_andBackgroundLocksInPlaceWithReason() {
+    val harness = VmHarness().also { h = it }
+    harness.settle()
+    assertTrue(harness.vm.safeFolderAuth.setup(SafeLockType.Pin, "4815", "4815"))
+    val docsDir = harness.dir("Docs")
+    val note = harness.file("Docs/secret.txt", "top-secret")
+    harness.vm.dropOn(FsPath.SAFE_ROOT, listOf(note.path), copy = false)
+    harness.settle()
+    harness.vm.submitSafeFolderAuth("4815")
+    harness.settle()
+    harness.until(4000, "move in done") { harness.s.ops.isEmpty() }
+
+    harness.vm.openSafeFolder()
+    harness.settle()
+    harness.vm.submitSafeFolderAuth("4815")
+    harness.settle()
+    val safeTabId = harness.s.active.id
+    assertEquals(FsPath.SAFE_ROOT, harness.s.active.path)
+    assertTrue(safeTabId in harness.s.safeFolderUnlockedTabIds)
+    assertTrue(harness.s.isSafeFolderScreenSecure)
+
+    // Opening another tab in the foreground must NOT close or lock the Safe Folder tab.
+    harness.vm.newTab(docsDir.path, activate = true)
+    harness.settle()
+    val bgSafeTab = harness.s.tabs.first { it.id == safeTabId }
+    assertEquals(FsPath.SAFE_ROOT, bgSafeTab.path)
+    assertTrue(
+      "Safe Folder tab must stay unlocked while Wayfinder is active in foreground",
+      safeTabId in harness.s.safeFolderUnlockedTabIds,
+    )
+    assertFalse(
+      "FLAG_SECURE should only apply when an unlocked Safe Folder pane or dialog is visible",
+      harness.s.isSafeFolderScreenSecure,
+    )
+
+    // Switching back to the Safe Folder tab resumes seamlessly without re-auth.
+    harness.vm.selectTab(safeTabId)
+    harness.settle()
+    assertEquals(FsPath.SAFE_ROOT, harness.s.active.path)
+    assertTrue(safeTabId in harness.s.safeFolderUnlockedTabIds)
+    assertEquals(listOf("secret.txt"), harness.names())
+    assertTrue(harness.s.isSafeFolderScreenSecure)
+
+    // Minimizing/backgrounding Wayfinder locks Safe Folder in place with AppBackgrounded reason and
+    // scrubs entries.
+    harness.vm.onSafeFolderAppStopped()
+    harness.settle()
+    assertEquals(FsPath.SAFE_ROOT, harness.s.active.path)
+    assertTrue(harness.s.safeFolderUnlockedTabIds.isEmpty())
+    assertTrue(harness.s.active.entries.isEmpty())
+    assertEquals(SafeFolderLockReason.AppBackgrounded, harness.s.safeFolderLockReasons[safeTabId])
+    assertFalse(harness.s.isSafeFolderScreenSecure)
+
+    // Refreshing a locked Safe Folder tab must stay clean (no ErrorView).
+    harness.vm.refresh()
+    harness.settle()
+    assertNull(harness.s.active.error)
+    assertTrue(harness.s.active.entries.isEmpty())
+
+    // Clicking Unlock re-opens Safe Folder in place.
+    harness.vm.openSafeFolder(targetPath = harness.s.active.path, tabId = safeTabId)
+    harness.settle()
+    assertTrue(harness.s.safeFolderDialog is SafeFolderDialog.Authenticate)
+    harness.vm.submitSafeFolderAuth("4815")
+    harness.settle()
+    assertTrue(safeTabId in harness.s.safeFolderUnlockedTabIds)
+    assertNull(harness.s.safeFolderLockReasons[safeTabId])
+    assertEquals(listOf("secret.txt"), harness.names())
+  }
+
+  /**
+   * Issue #4: cross-window drag out of Safe Folder moves or copies cleanly, syncs source window,
+   * and revokes on lock.
+   */
+  @Test
+  fun issue4_crossWindowSafeDragOutMovesOrCopiesAndRevokesOnLock() {
+    val winA = VmHarness().also { h = it }
+    winA.settle()
+    assertTrue(winA.vm.safeFolderAuth.setup(SafeLockType.Pin, "4815", "4815"))
+    val destDir = winA.dir("Outbox")
+    val f1 = winA.file("Docs/move_me.txt", "move-payload")
+    val f2 = winA.file("Docs/copy_me.txt", "copy-payload")
+
+    winA.vm.dropOn(FsPath.SAFE_ROOT, listOf(f1.path, f2.path), copy = false)
+    winA.settle()
+    winA.vm.submitSafeFolderAuth("4815")
+    winA.settle()
+    winA.until(4000, "move in") { winA.s.ops.isEmpty() }
+
+    winA.vm.openSafeFolder()
+    winA.settle()
+    winA.vm.submitSafeFolderAuth("4815")
+    winA.settle()
+    val safeMoveEntry = winA.s.active.entries.first { it.name == "move_me.txt" }
+    val safeCopyEntry = winA.s.active.entries.first { it.name == "copy_me.txt" }
+
+    // Simulate Window B (separate BrowserViewModel whose own Safe Folder is locked) receiving the
+    // cross-window drag.
+    val winB =
+      VmHarness(
+        startExtras = mapOf(com.droid.wayfinder.ui.BrowserViewModel.EXTRA_NEW_WINDOW to true),
+      )
+    try {
+      winB.settle()
+      assertTrue("Window B itself must remain locked", winB.s.safeFolderUnlockedTabIds.isEmpty())
+
+      // 1. Registry session works across windows, ignores same window, and revokes when Window A
+      // locks.
+      val sid =
+        WayfinderFileDragRegistry.register(
+          sourceWindowId = 101,
+          paths = listOf(safeMoveEntry.path),
+          initialCopyMode = false,
+          authorizedSafeOut = true,
+        )
+      assertNull(
+        "Same window must not consume its own cross-window session",
+        WayfinderFileDragRegistry.peek(sid, 101),
+      )
+      val session = WayfinderFileDragRegistry.consume(sid, 202)
+      assertTrue(session != null && session.authorizedSafeOut)
+      assertNull("Consumed session must be one-shot", WayfinderFileDragRegistry.consume(sid, 202))
+
+      // 2. Cross-window MOVE out of Safe Folder moves file into destDir and reloads Window A via
+      // vaultChangeSeq.
+      winB.vm.handleCrossWindowSafeDragOut(session!!.paths, destDir.path, copy = false)
+      winB.settle()
+      winB.until(4000, "cross-window move out") { winB.s.ops.isEmpty() }
+      assertEquals("move-payload", File(destDir, "move_me.txt").readText())
+      winA.until(4000, "window A sync") { winA.names() == listOf("copy_me.txt") }
+
+      // 3. Cross-window COPY (Ctrl) out of Safe Folder copies file into destDir while keeping
+      // original in vault.
+      winB.vm.handleCrossWindowSafeDragOut(listOf(safeCopyEntry.path), destDir.path, copy = true)
+      winB.settle()
+      winB.until(4000, "cross-window copy out") { winB.s.ops.isEmpty() }
+      assertEquals("copy-payload", File(destDir, "copy_me.txt").readText())
+      winA.settle()
+      assertEquals(listOf("copy_me.txt"), winA.names())
+
+      // 4. Locking Safe Folder in Window A immediately revokes all authorized Safe-out drag
+      // sessions.
+      val liveSid =
+        WayfinderFileDragRegistry.register(
+          sourceWindowId = 101,
+          paths = listOf(safeCopyEntry.path),
+          initialCopyMode = false,
+          authorizedSafeOut = true,
+        )
+      winA.vm.lockSafeFolder()
+      winA.settle()
+      assertNull(
+        "Locking Safe Folder must immediately revoke pending Safe-out drag sessions",
+        WayfinderFileDragRegistry.peek(liveSid, 202),
+      )
+    } finally {
+      winB.close()
+    }
+  }
+
+  /**
+   * Issue #6: opening nested vault.zip inside an exported Safe Folder backup opens directly inside
+   * Wayfinder.
+   */
+  @Test
+  fun issue6_openingNestedVaultZipInsideBackupNavigatesDirectlyInWayfinder() {
+    val harness = VmHarness().also { h = it }
+    harness.settle()
+    assertTrue(harness.vm.safeFolderAuth.setup(SafeLockType.Pin, "4815", "4815"))
+    val dlDir = harness.dir("Download")
+    val doc = harness.file("Docs/tax_return.txt", "refund-2026")
+    harness.vm.dropOn(FsPath.SAFE_ROOT, listOf(doc.path), copy = false)
+    harness.settle()
+    harness.vm.submitSafeFolderAuth("4815")
+    harness.settle()
+    harness.until(4000, "move in") { harness.s.ops.isEmpty() }
+
+    val backupZip =
+      kotlinx.coroutines.runBlocking {
+        harness.vm.safeFolderManager.exportEncryptedBackupZip(
+          destDir = dlDir,
+          password = "backup-pass",
+          validRestoreRoots = listOf(harness.root.path),
+        )
+      }
+
+    // Open outer backup ZIP in Wayfinder, then open nested vault.zip.
+    harness.navigate(FsPath.zipRoot(backupZip.path))
+    harness.settle()
+    val vaultZipEntry = harness.s.active.entries.single { it.name == "vault.zip" }
+
+    harness.events.clear()
+    harness.vm.open(vaultZipEntry)
+    harness.settle()
+    val pwdDialog = harness.s.dialog as? com.droid.wayfinder.ui.Dialog.ZipPassword
+    assertTrue("Opening encrypted vault.zip must prompt ZIP password dialog", pwdDialog != null)
+
+    harness.vm.submitZipPassword(pwdDialog!!.archivePath, "backup-pass")
+    harness.settle()
+    harness.until(6000, "nested vault.zip opened in Wayfinder") {
+      harness.s.ops.isEmpty() &&
+        FsPath.isZip(harness.s.active.path) &&
+        harness.s.active.path.contains("vault.zip") &&
+        harness.s.active.entries.isNotEmpty()
+    }
+    assertFalse(
+      "Opening nested vault.zip must NOT hand off to an external app",
+      harness.events.any { it is UiEvent.OpenFile },
+    )
+    assertEquals(listOf("tax_return.txt"), harness.names())
+    assertTrue(harness.vm.isStagedViewArchiveZip(harness.s.active.path))
+  }
+
+  /**
+   * Issue #7: dragging local files onto Safe Folder defaults to MOVE, while holding Ctrl switches
+   * to COPY.
+   */
+  @Test
+  fun issue7_dragIntoSafeFolderDefaultsToMoveAndAllowsCtrlCopy() {
+    val harness = VmHarness().also { h = it }
+    harness.settle()
+    val docs = harness.dir("Documents")
+    val targetFile = harness.file("Documents/report.txt", "quarterly")
+    val docUri =
+      android.provider.DocumentsContract.buildDocumentUri(
+        "com.android.externalstorage.documents",
+        "primary:Documents/report.txt",
+      )
+
+    val defaultPlan =
+      InboundDropResolver.resolve(
+        ctx = harness.app,
+        uris = listOf(docUri),
+        destDir = FsPath.SAFE_ROOT,
+        ctrlPressed = false,
+        primaryStorageRoot = harness.root.path,
+      )
+    assertTrue(
+      "Default drop onto Safe Folder must resolve as LocalTransfer(move = true), got $defaultPlan",
+      defaultPlan is InboundDropPlan.LocalTransfer && defaultPlan.move,
+    )
+
+    val ctrlPlan =
+      InboundDropResolver.resolve(
+        ctx = harness.app,
+        uris = listOf(docUri),
+        destDir = FsPath.SAFE_ROOT,
+        ctrlPressed = true,
+        primaryStorageRoot = harness.root.path,
+      )
+    assertTrue(
+      "Ctrl-drop onto Safe Folder must resolve as LocalTransfer(move = false), got $ctrlPlan",
+      ctrlPlan is InboundDropPlan.LocalTransfer && !ctrlPlan.move,
+    )
+    assertTrue(docs.isDirectory && targetFile.isFile)
   }
 }

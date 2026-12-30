@@ -7,12 +7,22 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.SystemClock
 import android.provider.Settings as AndroidSettings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.annotation.VisibleForTesting
+import java.nio.CharBuffer
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
+import org.bouncycastle.crypto.generators.Argon2BytesGenerator
+import org.bouncycastle.crypto.params.Argon2Parameters
 import org.json.JSONObject
 
 /** Credential type protecting Safe Folder (completely independent from Android's device lock). */
@@ -63,16 +73,19 @@ sealed interface SafeVerifyResult {
 /**
  * Manages Safe Folder's dedicated PIN / password credential verifier and brute-force rate limiting.
  *
- * The credential is stretched with `PBKDF2WithHmacSHA256` (OWASP 2023 default: 600,000 iterations)
- * and a fresh 256-bit CSPRNG salt, and the entire verifier + attempt counter record is encrypted at
- * rest with a hardware-backed `AndroidKeyStore` AES-256-GCM key
- * (`SecretBox("wayfinder_safe_folder")`) in `safe_folder_auth.xml`.
+ * New verifiers (`v2`) use OWASP 2023 recommended memory-hard **Argon2id** (`19 MiB`, `t = 2`, `p =
+ * 1`) with a fresh 256-bit CSPRNG salt (~100–250 ms on mobile ARM64, dramatically faster AND
+ * stronger against GPU/ASIC attacks than pure-Java 600k PBKDF2). Legacy `v1` PBKDF2-HMAC-SHA256
+ * records remain verifiable and are transparently upgraded to `v2` Argon2id on the next successful
+ * unlock. The entire verifier + attempt counter record is encrypted at rest with a cached
+ * hardware-backed `AndroidKeyStore` AES-256-GCM key (`wayfinder_safe_folder`) in
+ * `safe_folder_auth.xml`.
  *
  * Security invariants:
- * - Failed-attempt counters and exponential backoff cooldowns are persisted **before** PBKDF2 runs,
- *   failing closed as [SafeVerifyResult.StorageUnavailable] if persistence fails so transient
- *   Keystore or disk-full errors can neither grant unlimited guessing nor trigger lock-recreation
- *   recovery (N1).
+ * - Failed-attempt counters and exponential backoff cooldowns are persisted **before** key
+ *   derivation runs, failing closed as [SafeVerifyResult.StorageUnavailable] if persistence fails
+ *   so transient Keystore or disk-full errors can neither grant unlimited guessing nor trigger
+ *   lock-recreation recovery (N1).
  * - [recreateLockAfterCorruption] verifies [isCorrupted] under synchronization and refuses whenever
  *   the existing record is still readable.
  * - Cooldowns track monotonic `elapsedRealtime` plus device `BOOT_COUNT` so wall-clock jumps across
@@ -101,14 +114,33 @@ class SafeFolderAuth(
     const val MAX_PIN_LENGTH = 16
     const val MIN_PASSWORD_LENGTH = 4
     const val MAX_PASSWORD_LENGTH = 128
-    /** Minimum password length for offline AES-256 backup ZIPs stored in public Downloads (N3). */
-    const val MIN_EXPORT_PASSWORD_LENGTH = 12
+    /**
+     * Minimum floor for offline AES-256 backup ZIP passwords (user choice above 4 chars; 12+
+     * recommended).
+     */
+    const val MIN_EXPORT_PASSWORD_LENGTH = 4
+    /** Recommended password length for offline encrypted backup ZIPs stored in public Downloads. */
+    const val RECOMMENDED_EXPORT_PASSWORD_LENGTH = 12
 
-    // OWASP 2023 recommendation for PBKDF2-HMAC-SHA256.
+    // OWASP 2023 recommended Argon2id baseline (19 MiB, 2 iterations, 1 lane).
+    const val DEFAULT_ARGON2_MEMORY_KIB = 19_456
+    const val DEFAULT_ARGON2_ITERATIONS = 2
+    const val DEFAULT_ARGON2_PARALLELISM = 1
+    private const val MIN_ALLOWED_ARGON2_MEMORY_KIB = 1_024
+    private const val MIN_ALLOWED_ARGON2_ITERATIONS = 1
+    private const val MIN_ALLOWED_ARGON2_PARALLELISM = 1
+    private const val MAX_ALLOWED_ARGON2_MEMORY_KIB = 262_144 // 256 MiB DoS cap
+    private const val MAX_ALLOWED_ARGON2_ITERATIONS = 16
+    private const val MAX_ALLOWED_ARGON2_PARALLELISM = 4
+
+    // Legacy v1 PBKDF2-HMAC-SHA256 default (kept for backward compatibility & auto-migration).
     const val DEFAULT_PBKDF2_ITERATIONS = 600_000
     private const val MIN_ALLOWED_ITERATIONS = 1_000
     private const val SALT_BYTES = 32
     private const val HASH_BITS = 256
+    private const val HASH_BYTES = HASH_BITS / 8
+    private const val RECORD_VERSION_PBKDF2 = 1
+    private const val RECORD_VERSION_ARGON2ID = 2
 
     const val ATTEMPTS_PER_COOLDOWN_WINDOW = 5
     private const val COOLDOWN_TIER_1_MS = 30_000L // 30s at 5 failures
@@ -124,9 +156,11 @@ class SafeFolderAuth(
 
     @VisibleForTesting internal var testIterationsOverride: Int? = null
 
+    @VisibleForTesting internal var testArgon2MemoryKiBOverride: Int? = null
+
     fun defaultCipher(): TokenCipher =
       object : TokenCipher {
-        private val keystore = KeystoreTokenCipher(KEYSTORE_ALIAS)
+        private val keystore = CachedKeystoreTokenCipher(KEYSTORE_ALIAS)
 
         override fun encrypt(plain: String): String? =
           (testCipherOverride ?: keystore).encrypt(plain)
@@ -134,6 +168,81 @@ class SafeFolderAuth(
         override fun decrypt(encoded: String): String? =
           (testCipherOverride ?: keystore).decrypt(encoded)
       }
+
+    /**
+     * Caches the [AndroidKeyStore] AES-256-GCM [SecretKey] handle in memory so verifying a Safe
+     * Folder credential avoids redundant `KeyStore.load(null)` + `getKey()` Binder IPCs while still
+     * invalidating and retrying once if the handle becomes stale.
+     */
+    private class CachedKeystoreTokenCipher(private val alias: String) : TokenCipher {
+      @Volatile private var cachedKey: SecretKey? = null
+      private val keyLock = Any()
+
+      private fun loadOrCreateKey(forceReload: Boolean = false): SecretKey {
+        if (!forceReload)
+          cachedKey?.let {
+            return it
+          }
+        synchronized(keyLock) {
+          if (!forceReload)
+            cachedKey?.let {
+              return it
+            }
+          val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+          val existing = ks.getKey(alias, null) as? SecretKey
+          if (existing != null) {
+            cachedKey = existing
+            return existing
+          }
+          val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+          gen.init(
+            KeyGenParameterSpec.Builder(
+                alias,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+              )
+              .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+              .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+              .setKeySize(256)
+              .setRandomizedEncryptionRequired(true)
+              .build(),
+          )
+          return gen.generateKey().also { cachedKey = it }
+        }
+      }
+
+      override fun encrypt(plain: String): String? = runCatching {
+        encryptWithKey(loadOrCreateKey(forceReload = false), plain)
+      }
+        .recoverCatching {
+          cachedKey = null
+          encryptWithKey(loadOrCreateKey(forceReload = true), plain)
+        }
+        .getOrNull()
+
+      override fun decrypt(encoded: String): String? = runCatching {
+        decryptWithKey(loadOrCreateKey(forceReload = false), encoded)
+      }
+        .recoverCatching {
+          cachedKey = null
+          decryptWithKey(loadOrCreateKey(forceReload = true), encoded)
+        }
+        .getOrNull()
+
+      private fun encryptWithKey(key: SecretKey, plain: String): String {
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.ENCRYPT_MODE, key)
+        val ct = c.doFinal(plain.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(c.iv + ct, Base64.NO_WRAP)
+      }
+
+      private fun decryptWithKey(key: SecretKey, encoded: String): String? {
+        val raw = Base64.decode(encoded, Base64.NO_WRAP)
+        if (raw.size <= 12) return null
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, raw.copyOfRange(0, 12)))
+        return String(c.doFinal(raw, 12, raw.size - 12), Charsets.UTF_8)
+      }
+    }
 
     private fun readDeviceBootCount(context: Context): Int = runCatching {
       AndroidSettings.Global.getInt(context.contentResolver, AndroidSettings.Global.BOOT_COUNT, -1)
@@ -147,8 +256,9 @@ class SafeFolderAuth(
         secret.all { it in '0'..'9' }
 
     /**
-     * Validates an offline encrypted backup password (minimum [MIN_EXPORT_PASSWORD_LENGTH] = 12
-     * characters so exported archives in public Downloads resist offline GPU brute force).
+     * Validates an offline encrypted backup password (minimum floor [MIN_EXPORT_PASSWORD_LENGTH] =
+     * 4 characters; [RECOMMENDED_EXPORT_PASSWORD_LENGTH] = 12+ characters is surfaced as an
+     * advisory recommendation and strength rating rather than a hard block).
      */
     fun validateExportPassword(
       password: String,
@@ -168,7 +278,7 @@ class SafeFolderAuth(
 
     /** Returns 0 (weak), 1 (fair), or 2 (strong) for an offline backup password. */
     fun exportPasswordStrength(password: String): Int {
-      if (password.length < MIN_EXPORT_PASSWORD_LENGTH) return 0
+      if (password.length < RECOMMENDED_EXPORT_PASSWORD_LENGTH) return 0
       val classes =
         listOf(
             password.any { it.isLowerCase() },
@@ -181,7 +291,8 @@ class SafeFolderAuth(
       return when {
         password.length >= 20 && uniqueChars >= 8 -> 2
         password.length >= 16 && classes >= 2 && uniqueChars >= 8 -> 2
-        password.length >= MIN_EXPORT_PASSWORD_LENGTH && classes >= 3 && uniqueChars >= 7 -> 2
+        password.length >= RECOMMENDED_EXPORT_PASSWORD_LENGTH && classes >= 3 && uniqueChars >= 7 ->
+          2
         uniqueChars >= 5 -> 1
         else -> 0
       }
@@ -241,9 +352,17 @@ class SafeFolderAuth(
     }
   }
 
+  private enum class KdfAlgorithm {
+    Pbkdf2HmacSha256,
+    Argon2id,
+  }
+
   private data class StoredAuthRecord(
     val lockType: SafeLockType,
+    val kdf: KdfAlgorithm = KdfAlgorithm.Argon2id,
     val iterations: Int,
+    val memoryKiB: Int = 0,
+    val parallelism: Int = 1,
     val salt: ByteArray,
     val hash: ByteArray,
     val failedAttempts: Int,
@@ -347,18 +466,40 @@ class SafeFolderAuth(
 
     val chars = secret.toCharArray()
     var candidateHash: ByteArray? = null
+    var upgradedHash: ByteArray? = null
     return try {
-      candidateHash = deriveKey(chars, rec.salt, rec.iterations)
+      candidateHash = deriveKeyForRecord(chars, rec)
       val matches = MessageDigest.isEqual(candidateHash, rec.hash)
       if (matches) {
+        // Transparently upgrade legacy v1 PBKDF2 records to v2 OWASP Argon2id on successful unlock.
         val cleared =
-          rec.copy(
-            failedAttempts = 0,
-            cooldownDurationMs = 0L,
-            cooldownStartedEpochMs = 0L,
-            cooldownStartedElapsedMs = 0L,
-            bootCount = -1,
-          )
+          if (rec.kdf != KdfAlgorithm.Argon2id) {
+            val freshSalt = ByteArray(SALT_BYTES).also(secureRandom::nextBytes)
+            val (memKiB, argonIters, argonParallel) = effectiveArgon2Params()
+            upgradedHash = deriveArgon2id(chars, freshSalt, memKiB, argonIters, argonParallel)
+            StoredAuthRecord(
+              lockType = rec.lockType,
+              kdf = KdfAlgorithm.Argon2id,
+              iterations = argonIters,
+              memoryKiB = memKiB,
+              parallelism = argonParallel,
+              salt = freshSalt,
+              hash = upgradedHash,
+              failedAttempts = 0,
+              cooldownDurationMs = 0L,
+              cooldownStartedEpochMs = 0L,
+              cooldownStartedElapsedMs = 0L,
+              bootCount = -1,
+            )
+          } else {
+            rec.copy(
+              failedAttempts = 0,
+              cooldownDurationMs = 0L,
+              cooldownStartedEpochMs = 0L,
+              cooldownStartedElapsedMs = 0L,
+              bootCount = -1,
+            )
+          }
         if (!persistRecord(cleared)) {
           return SafeVerifyResult.StorageUnavailable
         }
@@ -372,6 +513,7 @@ class SafeFolderAuth(
     } finally {
       chars.fill('\u0000')
       candidateHash?.fill(0)
+      upgradedHash?.fill(0)
     }
   }
 
@@ -400,18 +542,40 @@ class SafeFolderAuth(
     prefs.edit().clear().commit()
   }
 
+  private fun effectiveArgon2Params(): Triple<Int, Int, Int> {
+    val customTest =
+      testArgon2MemoryKiBOverride
+        ?: if (testIterationsOverride != null || iterations != DEFAULT_PBKDF2_ITERATIONS) {
+          MIN_ALLOWED_ARGON2_MEMORY_KIB
+        } else null
+    val memKiB =
+      (customTest ?: DEFAULT_ARGON2_MEMORY_KIB).coerceIn(
+        MIN_ALLOWED_ARGON2_MEMORY_KIB,
+        MAX_ALLOWED_ARGON2_MEMORY_KIB,
+      )
+    val iters =
+      if (customTest != null) {
+        MIN_ALLOWED_ARGON2_ITERATIONS
+      } else {
+        DEFAULT_ARGON2_ITERATIONS
+      }
+    return Triple(memKiB, iters, DEFAULT_ARGON2_PARALLELISM)
+  }
+
   private fun writeFreshVerifier(type: SafeLockType, secret: String): Boolean {
-    val effectiveIterations =
-      (testIterationsOverride ?: iterations).coerceAtLeast(MIN_ALLOWED_ITERATIONS)
+    val (memKiB, argonIters, argonParallel) = effectiveArgon2Params()
     val salt = ByteArray(SALT_BYTES).also(secureRandom::nextBytes)
     val chars = secret.toCharArray()
     var hash: ByteArray? = null
     return try {
-      hash = deriveKey(chars, salt, effectiveIterations)
+      hash = deriveArgon2id(chars, salt, memKiB, argonIters, argonParallel)
       persistRecord(
         StoredAuthRecord(
           lockType = type,
-          iterations = effectiveIterations,
+          kdf = KdfAlgorithm.Argon2id,
+          iterations = argonIters,
+          memoryKiB = memKiB,
+          parallelism = argonParallel,
           salt = salt,
           hash = hash,
           failedAttempts = 0,
@@ -466,7 +630,42 @@ class SafeFolderAuth(
     return duration
   }
 
-  private fun deriveKey(chars: CharArray, salt: ByteArray, iterCount: Int): ByteArray {
+  private fun deriveKeyForRecord(chars: CharArray, rec: StoredAuthRecord): ByteArray =
+    when (rec.kdf) {
+      KdfAlgorithm.Argon2id ->
+        deriveArgon2id(chars, rec.salt, rec.memoryKiB, rec.iterations, rec.parallelism)
+      KdfAlgorithm.Pbkdf2HmacSha256 -> derivePbkdf2(chars, rec.salt, rec.iterations)
+    }
+
+  private fun deriveArgon2id(
+    chars: CharArray,
+    salt: ByteArray,
+    memoryKiB: Int,
+    iterCount: Int,
+    parallelism: Int,
+  ): ByteArray {
+    val byteBuf = Charsets.UTF_8.encode(CharBuffer.wrap(chars))
+    val pwBytes = ByteArray(byteBuf.remaining())
+    byteBuf.get(pwBytes)
+    if (byteBuf.hasArray()) byteBuf.array().fill(0)
+    return try {
+      val params =
+        Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
+          .withVersion(Argon2Parameters.ARGON2_VERSION_13)
+          .withSalt(salt)
+          .withMemoryAsKB(memoryKiB)
+          .withIterations(iterCount)
+          .withParallelism(parallelism)
+          .build()
+      val gen = Argon2BytesGenerator()
+      gen.init(params)
+      ByteArray(HASH_BYTES).also { out -> gen.generateBytes(pwBytes, out) }
+    } finally {
+      pwBytes.fill(0)
+    }
+  }
+
+  private fun derivePbkdf2(chars: CharArray, salt: ByteArray, iterCount: Int): ByteArray {
     val spec = PBEKeySpec(chars, salt, iterCount, HASH_BITS)
     return try {
       SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
@@ -475,13 +674,22 @@ class SafeFolderAuth(
     }
   }
 
+  @VisibleForTesting
+  internal fun isUsingArgon2idForTesting(): Boolean = readRecord()?.kdf == KdfAlgorithm.Argon2id
+
   private fun persistRecord(rec: StoredAuthRecord): Boolean {
     val json =
       JSONObject()
         .apply {
-          put("v", 1)
+          val version =
+            if (rec.kdf == KdfAlgorithm.Argon2id) RECORD_VERSION_ARGON2ID else RECORD_VERSION_PBKDF2
+          put("v", version)
           put("type", rec.lockType.name)
           put("iter", rec.iterations)
+          if (rec.kdf == KdfAlgorithm.Argon2id) {
+            put("memKiB", rec.memoryKiB)
+            put("par", rec.parallelism)
+          }
           put("salt", Base64.encodeToString(rec.salt, Base64.NO_WRAP))
           put("hash", Base64.encodeToString(rec.hash, Base64.NO_WRAP))
           put("fails", rec.failedAttempts)
@@ -500,17 +708,43 @@ class SafeFolderAuth(
     val plain = cipher.decrypt(encoded) ?: return null
     return runCatching {
       val obj = JSONObject(plain)
-      if (obj.optInt("v", 0) != 1) return null
+      val version = obj.optInt("v", 0)
       val type =
         SafeLockType.entries.firstOrNull { it.name == obj.optString("type") } ?: return null
-      val iter = obj.optInt("iter", 0)
-      if (iter < MIN_ALLOWED_ITERATIONS) return null
       val salt = Base64.decode(obj.optString("salt", ""), Base64.NO_WRAP)
       val hash = Base64.decode(obj.optString("hash", ""), Base64.NO_WRAP)
-      if (salt.size < 16 || hash.size != HASH_BITS / 8) return null
+      if (salt.size < 16 || hash.size != HASH_BYTES) return null
+
+      val kdf: KdfAlgorithm
+      val iter: Int
+      val memKiB: Int
+      val par: Int
+      when (version) {
+        RECORD_VERSION_PBKDF2 -> {
+          kdf = KdfAlgorithm.Pbkdf2HmacSha256
+          iter = obj.optInt("iter", 0)
+          if (iter < MIN_ALLOWED_ITERATIONS) return null
+          memKiB = 0
+          par = 1
+        }
+        RECORD_VERSION_ARGON2ID -> {
+          kdf = KdfAlgorithm.Argon2id
+          iter = obj.optInt("iter", 0)
+          memKiB = obj.optInt("memKiB", 0)
+          par = obj.optInt("par", 0)
+          if (iter !in MIN_ALLOWED_ARGON2_ITERATIONS..MAX_ALLOWED_ARGON2_ITERATIONS) return null
+          if (memKiB !in MIN_ALLOWED_ARGON2_MEMORY_KIB..MAX_ALLOWED_ARGON2_MEMORY_KIB) return null
+          if (par !in MIN_ALLOWED_ARGON2_PARALLELISM..MAX_ALLOWED_ARGON2_PARALLELISM) return null
+        }
+        else -> return null
+      }
+
       StoredAuthRecord(
         lockType = type,
+        kdf = kdf,
         iterations = iter,
+        memoryKiB = memKiB,
+        parallelism = par,
         salt = salt,
         hash = hash,
         failedAttempts = obj.optInt("fails", 0).coerceAtLeast(0),

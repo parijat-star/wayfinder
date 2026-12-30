@@ -36,6 +36,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -266,6 +269,15 @@ class SafeFolderManager(
   private val activeSlotIds = ConcurrentHashMap.newKeySet<String>()
   private val activeStagingFileNames = ConcurrentHashMap.newKeySet<String>()
   private val recoveryDone = AtomicBoolean(false)
+  private val _vaultChangeSeq = MutableStateFlow(0L)
+  /**
+   * Monotonic revision counter bumped whenever vault contents change (for cross-window refresh).
+   */
+  val vaultChangeSeq: StateFlow<Long> = _vaultChangeSeq.asStateFlow()
+
+  private fun notifyVaultChanged() {
+    _vaultChangeSeq.value = _vaultChangeSeq.value + 1L
+  }
 
   companion object {
     const val VAULT_DIR_NAME = "safe_folder"
@@ -1376,6 +1388,7 @@ class SafeFolderManager(
     }
 
     onProgress(prepared.size, prepared.size, "")
+    if (moved.isNotEmpty()) notifyVaultChanged()
 
     if (failures.isNotEmpty() || leftoverOriginals.isNotEmpty()) {
       val msg =
@@ -1411,6 +1424,7 @@ class SafeFolderManager(
     fallbackDir: File,
     validRestoreRoots: Collection<String>,
     explicitDestDir: File? = null,
+    copyOnly: Boolean = false,
     onProgress: (doneItems: Int, totalItems: Int, currentName: String) -> Unit = { _, _, _ -> },
   ): List<SafeFolderMovedOut> = vaultMutex.withLock {
     if (safePaths.isEmpty()) return@withLock emptyList()
@@ -1493,10 +1507,14 @@ class SafeFolderManager(
             }
             restoredSuccess = true
 
-            // Delete Safe Folder copy ONLY after destination is durably committed and verified.
-            SafeFolderDragGrantRegistry.revokeUnder(appContext, target.physicalFile)
-            deleteExistingItem(target)
-            fsyncDirectory(itemsDir)
+            // Delete Safe Folder copy ONLY after destination is durably committed and verified
+            // (unless copyOnly).
+            if (!copyOnly) {
+              SafeFolderDragGrantRegistry.revokeUnder(appContext, target.physicalFile)
+              deleteExistingItem(target)
+              fsyncDirectory(itemsDir)
+              notifyVaultChanged()
+            }
 
             SafeFolderMovedOut(
               safePath = target.safePath,
@@ -1742,9 +1760,12 @@ class SafeFolderManager(
           val dir = File(parentSlot.physicalFile, target.childName)
           if (!dir.mkdir()) throw IOException("Couldn't create folder ${target.childName}")
           fsyncDirectory(parentSlot.physicalFile)
+          notifyVaultChanged()
           "${parentSlot.safePath.trimEnd('/')}/${target.childName}"
         } else {
-          allocateEmptyTopLevelSlot(target.childName, isDir = true).second
+          allocateEmptyTopLevelSlot(target.childName, isDir = true).second.also {
+            notifyVaultChanged()
+          }
         }
       }
     }
@@ -1770,9 +1791,12 @@ class SafeFolderManager(
           val f = File(parentSlot.physicalFile, target.childName)
           if (!f.createNewFile()) throw IOException("Couldn't create ${target.childName}")
           fsyncDirectory(parentSlot.physicalFile)
+          notifyVaultChanged()
           "${parentSlot.safePath.trimEnd('/')}/${target.childName}"
         } else {
-          allocateEmptyTopLevelSlot(target.childName, isDir = false).second
+          allocateEmptyTopLevelSlot(target.childName, isDir = false).second.also {
+            notifyVaultChanged()
+          }
         }
       }
     }
@@ -1791,6 +1815,7 @@ class SafeFolderManager(
     fsyncDirectory(
       if (target.isSlotTopLevel) itemsDir else target.physicalFile.parentFile ?: itemsDir,
     )
+    notifyVaultChanged()
   }
 
   /**
@@ -1827,9 +1852,11 @@ class SafeFolderManager(
           }
         val updatedMeta = target.meta.copy(rootName = newName, origPath = updatedOrig)
         writeMetaAtomically(target.slotDir, updatedMeta)
+        notifyVaultChanged()
         "${FsPath.SAFE_ROOT}${target.slotId}/$newName"
       } else {
         val parentSafe = FsPath.parent(target.safePath) ?: FsPath.SAFE_ROOT
+        notifyVaultChanged()
         "${parentSafe.trimEnd('/')}/$newName"
       }
     }
@@ -1905,6 +1932,7 @@ class SafeFolderManager(
       FileInfo.deleteTree(rootDir)
     }
     ensureVaultDirs()
+    notifyVaultChanged()
   }
 
   private inline fun <T> withVaultLockBlocking(crossinline block: () -> T): T {
@@ -3288,6 +3316,7 @@ class SafeFolderManager(
               throw IOException("Couldn't commit ${targetFile.name}")
             }
             targetFile.parentFile?.let(::fsyncDirectory)
+            notifyVaultChanged()
           }
         }
       } finally {
@@ -3409,6 +3438,7 @@ class SafeFolderManager(
             fsyncDirectory(slotDir)
             fsyncDirectory(itemsDir)
             committed = true
+            notifyVaultChanged()
           }
         }
       } finally {

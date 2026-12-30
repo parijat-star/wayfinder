@@ -7,6 +7,8 @@ import android.content.Context
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.autofill.ContentDataType
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -40,6 +42,7 @@ import com.droid.wayfinder.ui.FocusCoordinator
 import com.droid.wayfinder.ui.LocalFocusCoordinator
 import com.droid.wayfinder.ui.MenuEntry
 import com.droid.wayfinder.ui.SafeFolderDialog
+import com.droid.wayfinder.ui.SafeFolderLockReason
 import com.droid.wayfinder.ui.SharedUi
 import com.droid.wayfinder.ui.UiEvent
 import com.droid.wayfinder.ui.fileMenu
@@ -200,12 +203,22 @@ class SafeFolderUiTest {
       isWindowFlagSecure(),
     )
 
-    // Lock via the Safe Folder banner button and verify FLAG_SECURE clears immediately.
+    // Lock via the Safe Folder banner button: tab stays open in locked state, entries scrubbed,
+    // FLAG_SECURE clears.
     rule.onNodeWithTag("safe_banner_lock").performClick()
     idle(harness)
-    assertEquals(docsPath, harness.s.active.path)
+    assertEquals(FsPath.SAFE_ROOT, harness.s.active.path)
     assertTrue(harness.s.safeFolderUnlockedTabIds.isEmpty())
+    assertTrue(harness.s.active.entries.isEmpty())
+    assertEquals(SafeFolderLockReason.Manual, harness.s.safeFolderLockReasons[harness.s.active.id])
     assertFalse("FLAG_SECURE must clear once Safe Folder locks", isWindowFlagSecure())
+    rule.onNodeWithTag("safe_folder_locked_pane").assertIsDisplayed()
+    rule.onNodeWithTag("safe_locked_unlock_btn").assertIsDisplayed()
+
+    // Navigate back to Docs for Step 2.
+    harness.navigate(docsPath)
+    idle(harness)
+    assertEquals(docsPath, harness.s.active.path)
 
     // 2. Star, tag, and pin items in public storage, then move them into Safe Folder.
     harness.vm.toggleStar(listOf(contractPath, receiptFile.path))
@@ -351,37 +364,56 @@ class SafeFolderUiTest {
     idle(harness)
     assertEquals(FsPath.SAFE_ROOT, harness.s.active.path)
 
-    // App backgrounding (ON_STOP) immediately locks Safe Folder and scrubs the active tab.
+    // App backgrounding (ON_STOP) locks Safe Folder in place, scrubs entries, and shows locked pane
+    // with reason + Unlock button.
     harness.vm.onSafeFolderAppStopped()
     idle(harness)
-    assertFalse(FsPath.isSafe(harness.s.active.path))
+    assertEquals(FsPath.SAFE_ROOT, harness.s.active.path)
     assertTrue(harness.s.safeFolderUnlockedTabIds.isEmpty())
+    assertTrue(harness.s.active.entries.isEmpty())
+    assertEquals(
+      SafeFolderLockReason.AppBackgrounded,
+      harness.s.safeFolderLockReasons[harness.s.active.id],
+    )
     assertFalse(isWindowFlagSecure())
+    rule.onNodeWithTag("safe_folder_locked_pane").assertIsDisplayed()
+    rule
+      .onNodeWithText(harness.app.getString(R.string.safe_folder_locked_reason_background))
+      .assertIsDisplayed()
 
-    // Tab switching also immediately locks and scrubs non-visible Safe Folder tabs.
-    harness.vm.openSafeFolder()
+    // Clicking Unlock prompts auth (with autofill disabled via ContentDataType.None +
+    // isSensitiveData) and unlocks in place.
+    rule.onNodeWithTag("safe_locked_unlock_btn").performClick()
     idle(harness)
+    assertTrue(harness.s.safeFolderDialog is SafeFolderDialog.Authenticate)
+    val authNodeCfg = rule.onNodeWithTag("safe_auth_secret").fetchSemanticsNode().config
+    assertEquals(ContentDataType.None, authNodeCfg[SemanticsProperties.ContentDataType])
+    assertTrue(SemanticsProperties.IsSensitiveData in authNodeCfg)
     rule.onNodeWithTag("safe_auth_secret").performTextInput("2580")
     rule.onNodeWithTag("safe_auth_submit").performClick()
     idle(harness)
     val safeTabId = harness.s.active.id
     assertEquals(FsPath.SAFE_ROOT, harness.s.active.path)
+    assertTrue(safeTabId in harness.s.safeFolderUnlockedTabIds)
 
+    // Opening another tab while Wayfinder stays in the foreground keeps the Safe Folder tab open
+    // and unlocked.
     harness.vm.newTab(docsPath, activate = true)
     idle(harness)
-    val formerSafeTab = harness.s.tabs.first { it.id == safeTabId }
-    assertFalse("Backgrounded tab must be scrubbed off safe://", FsPath.isSafe(formerSafeTab.path))
-    assertTrue(harness.s.safeFolderUnlockedTabIds.isEmpty())
+    val bgSafeTab = harness.s.tabs.first { it.id == safeTabId }
+    assertEquals(FsPath.SAFE_ROOT, bgSafeTab.path)
+    assertTrue(
+      "Safe Folder tab must stay unlocked when switching tabs in foreground",
+      safeTabId in harness.s.safeFolderUnlockedTabIds,
+    )
+    assertFalse("FLAG_SECURE must clear while viewing a non-Safe Folder tab", isWindowFlagSecure())
     harness.vm.closeTab(harness.s.active.id)
     idle(harness)
+    assertEquals(FsPath.SAFE_ROOT, harness.s.active.path)
+    assertTrue(isWindowFlagSecure())
 
     // 4. Move item out of Safe Folder, change lock from PIN to Password, hide/show sidebar, and
     // reset.
-    harness.vm.openSafeFolder()
-    idle(harness)
-    rule.onNodeWithTag("safe_auth_secret").performTextInput("2580")
-    rule.onNodeWithTag("safe_auth_submit").performClick()
-    idle(harness)
 
     val contractToRestore = harness.s.active.entries.first { it.name == "contract.txt" }
     harness.vm.setSelection(setOf(contractToRestore.path))
@@ -427,6 +459,8 @@ class SafeFolderUiTest {
     idle(harness)
     assertEquals(FsPath.SAFE_ROOT, harness.s.active.path)
     harness.vm.lockSafeFolder()
+    idle(harness)
+    harness.navigate(docsPath)
     idle(harness)
 
     // Hide and re-show Safe Folder in the sidebar.

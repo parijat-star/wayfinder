@@ -142,6 +142,7 @@ import com.droid.wayfinder.data.RecentsFilter
 import com.droid.wayfinder.data.SearchScope
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.ViewMode
+import com.droid.wayfinder.data.WayfinderFileDragRegistry
 import com.droid.wayfinder.data.headerLabel
 import com.droid.wayfinder.data.saturatingTotalBytes
 import com.droid.wayfinder.data.sortEntries
@@ -265,8 +266,9 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
       tab.visible(s.showHidden, locale = locale, typeLabelProvider = { it.localizedTypeLabel(res) })
     }
   val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
+  val isLockedSafeTab = FsPath.isSafe(tab.path) && tab.id !in s.safeFolderUnlockedTabIds
   val focusCoord = LocalFocusCoordinator.current
-  val emptyPaneFocusable = active && visible.isEmpty()
+  val emptyPaneFocusable = active && visible.isEmpty() && !isLockedSafeTab
   val emptyPaneRequester = remember { FocusRequester() }
 
   DisposableEffect(emptyPaneFocusable, emptyPaneRequester) {
@@ -293,7 +295,7 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
   }
 
   Column(Modifier.fillMaxSize().externalDrop(vm, tab.path)) {
-    if (FsPath.isSafe(tab.path)) {
+    if (FsPath.isSafe(tab.path) && !isLockedSafeTab) {
       Box(Modifier.trackContentAuxFocus("safe_folder_banner")) {
         SafeFolderBanner(vm)
       }
@@ -332,6 +334,7 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
         }
       }
       when {
+        isLockedSafeTab -> SafeFolderLockedPane(vm, tab, s.safeFolderLockReasons[tab.id])
         tab.viewMode == ViewMode.Columns && tab.searchResults == null && tab.error == null ->
           MillerColumns(vm, s, tab, visible, active)
         tab.error != null && visible.isEmpty() -> ErrorView(vm, s, tab)
@@ -521,10 +524,20 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
     remember(dest, activity, windowDragId, drag) {
       object : DragAndDropTarget {
         private fun isAcceptableTarget(de: android.view.DragEvent, path: String): Boolean {
+          val registrySession =
+            WayfinderFileDragRegistry.peek(
+              WayfinderFileDragRegistry.extractSessionId(de.clipDescription),
+              windowDragId,
+            )
+          if (registrySession?.authorizedSafeOut == true) {
+            return com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(
+              path,
+            ) && !FsPath.isSafe(path)
+          }
           val crossWindowWayfinder =
             (de.localState as? WayfinderDragLocalState)?.let {
               it.windowId != windowDragId
-            } == true || de.localState is List<*>
+            } == true || de.localState is List<*> || registrySession != null
           return if (crossWindowWayfinder) {
             com.droid.wayfinder.data.InboundDropResolver.isAcceptableCrossWindowDropTarget(path)
           } else {
@@ -565,6 +578,34 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
                 (copy || localPaths.any { FsPath.parent(it) != targetDest })
             ) {
               vm.dropOn(targetDest, localPaths, copy = copy)
+            }
+            return true
+          }
+          val registrySession =
+            WayfinderFileDragRegistry.consume(
+              WayfinderFileDragRegistry.extractSessionId(
+                de.clipData?.description ?: de.clipDescription,
+              ),
+              windowDragId,
+            )
+          if (registrySession != null && registrySession.paths.isNotEmpty()) {
+            val copy = copyHeld || registrySession.initialCopyMode
+            if (registrySession.paths.any { FsPath.isSafe(it) }) {
+              if (registrySession.authorizedSafeOut) {
+                vm.handleCrossWindowSafeDragOut(
+                  safePaths = registrySession.paths.filter { FsPath.isSafe(it) },
+                  targetDest = targetDest,
+                  copy = copy,
+                )
+                return true
+              }
+              return false
+            }
+            if (
+              targetDest !in registrySession.paths &&
+                (copy || registrySession.paths.any { FsPath.parent(it) != targetDest })
+            ) {
+              vm.dropOn(targetDest, registrySession.paths, copy = copy)
             }
             return true
           }
@@ -609,16 +650,33 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
           if (local != null && local.windowId == windowDragId) {
             false
           } else {
-            val crossWindowWayfinder =
-              (local != null && local.windowId != windowDragId) || de?.localState is List<*>
-            val destOk =
-              if (crossWindowWayfinder) {
-                com.droid.wayfinder.data.InboundDropResolver.isAcceptableCrossWindowDropTarget(dest)
-              } else {
-                com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(dest)
-              }
             val desc = de?.clipDescription
-            val hasPayload = mimes.isNotEmpty() || (desc != null && desc.mimeTypeCount > 0)
+            val registrySession =
+              WayfinderFileDragRegistry.peek(
+                WayfinderFileDragRegistry.extractSessionId(desc),
+                windowDragId,
+              )
+            val crossWindowWayfinder =
+              (local != null && local.windowId != windowDragId) ||
+                de?.localState is List<*> ||
+                registrySession != null
+            val destOk =
+              when {
+                registrySession?.authorizedSafeOut == true ->
+                  com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(
+                    dest,
+                  ) && !FsPath.isSafe(dest)
+                crossWindowWayfinder ->
+                  com.droid.wayfinder.data.InboundDropResolver.isAcceptableCrossWindowDropTarget(
+                    dest,
+                  )
+                else ->
+                  com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(dest)
+              }
+            val hasPayload =
+              mimes.isNotEmpty() ||
+                (desc != null && desc.mimeTypeCount > 0) ||
+                registrySession != null
             destOk && hasPayload
           }
         }

@@ -219,4 +219,82 @@ class SafeFolderAuthTest {
 
     assertEquals(SafeVerifyResult.StorageCorrupted, auth.verify("topSecret123"))
   }
+
+  @Test
+  fun newLocksUseArgon2idAndLegacyPbkdf2RecordsAutoUpgradeOnVerify() {
+    val auth = newAuth()
+    assertTrue(auth.setup(SafeLockType.Pin, "2580", "2580"))
+    assertTrue("New Safe Folder verifiers must use Argon2id (v2)", auth.isUsingArgon2idForTesting())
+    assertEquals(SafeVerifyResult.Verified, auth.verify("2580"))
+
+    // Manually inject a legacy v1 PBKDF2-HMAC-SHA256 encrypted record and confirm backward
+    // compatibility
+    // plus transparent upgrade to Argon2id v2 on the next successful verification.
+    val salt = ByteArray(16) { (it + 1).toByte() }
+    val iterations = 1_000
+    val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+    val hash =
+      factory
+        .generateSecret(javax.crypto.spec.PBEKeySpec("6174".toCharArray(), salt, iterations, 256))
+        .encoded
+    val legacyJson =
+      org.json
+        .JSONObject()
+        .apply {
+          put("v", 1)
+          put("type", SafeLockType.Pin.name)
+          put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
+          put("hash", Base64.encodeToString(hash, Base64.NO_WRAP))
+          put("iter", iterations)
+          put("fails", 0)
+          put("cdDur", 0L)
+          put("cdEpoch", 0L)
+          put("cdElapsed", 0L)
+          put("boot", -1)
+        }
+        .toString()
+    val encryptedLegacy = cipher.encrypt(legacyJson)!!
+    context
+      .getSharedPreferences(SafeFolderAuth.PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .putString("auth_record_v1", encryptedLegacy)
+      .commit()
+
+    val upgraded = newAuth()
+    assertFalse(
+      "Injected legacy record must start as v1 PBKDF2",
+      upgraded.isUsingArgon2idForTesting(),
+    )
+    assertTrue(upgraded.verify("0000") is SafeVerifyResult.WrongCredential)
+    assertFalse(
+      "Wrong credential must not migrate legacy v1 record",
+      upgraded.isUsingArgon2idForTesting(),
+    )
+
+    assertEquals(SafeVerifyResult.Verified, upgraded.verify("6174"))
+    assertTrue(
+      "Successful verification must transparently upgrade v1 record to v2 Argon2id",
+      upgraded.isUsingArgon2idForTesting(),
+    )
+    assertEquals(SafeVerifyResult.Verified, newAuth().verify("6174"))
+  }
+
+  @Test
+  fun exportPasswordEnforcesFourCharFloorAndRatesShortPasswordsWeak() {
+    assertEquals(
+      SafeCredentialValidation.TooShort(SafeFolderAuth.MIN_EXPORT_PASSWORD_LENGTH),
+      SafeFolderAuth.validateExportPassword("abc", "abc"),
+    )
+    assertEquals(
+      SafeCredentialValidation.ConfirmationMismatch,
+      SafeFolderAuth.validateExportPassword("abcd", "abce"),
+    )
+    assertEquals(
+      SafeCredentialValidation.Valid,
+      SafeFolderAuth.validateExportPassword("abcd", "abcd"),
+    )
+    assertEquals(0, SafeFolderAuth.exportPasswordStrength("abcd"))
+    assertEquals(0, SafeFolderAuth.exportPasswordStrength("short123456"))
+    assertTrue(SafeFolderAuth.exportPasswordStrength("CorrectHorse99!") >= 2)
+  }
 }

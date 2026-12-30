@@ -84,6 +84,7 @@ import com.droid.wayfinder.data.InboundDropResolver
 import com.droid.wayfinder.data.MIME_WAYFINDER_TAB
 import com.droid.wayfinder.data.OutboundDragResolver
 import com.droid.wayfinder.data.SafMount
+import com.droid.wayfinder.data.WayfinderFileDragRegistry
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -178,6 +179,7 @@ internal fun Modifier.sameWindowDragBridge(
               runCatching { event.toAndroidDragEvent().result }.getOrDefault(false)
           sessionPaths = emptyList()
           lastCopyMode = false
+          WayfinderFileDragRegistry.revokeWindow(windowDragId)
           drag.cancel()
           if (acceptedExternally) {
             externalDropHandler(externalPaths)
@@ -227,10 +229,18 @@ internal fun Modifier.externalWindowDropBridge(
         }
 
         private fun isAcceptableTarget(de: android.view.DragEvent, path: String): Boolean {
+          val registrySession =
+            WayfinderFileDragRegistry.peek(
+              WayfinderFileDragRegistry.extractSessionId(de.clipDescription),
+              windowDragId,
+            )
+          if (registrySession?.authorizedSafeOut == true) {
+            return InboundDropResolver.isAcceptableExternalDropTarget(path) && !FsPath.isSafe(path)
+          }
           val crossWindowWayfinder =
             (de.localState as? WayfinderDragLocalState)?.let {
               it.windowId != windowDragId
-            } == true || de.localState is List<*>
+            } == true || de.localState is List<*> || registrySession != null
           return if (crossWindowWayfinder) {
             InboundDropResolver.isAcceptableCrossWindowDropTarget(path)
           } else {
@@ -276,6 +286,34 @@ internal fun Modifier.externalWindowDropBridge(
             }
             return true
           }
+          val registrySession =
+            WayfinderFileDragRegistry.consume(
+              WayfinderFileDragRegistry.extractSessionId(
+                de.clipData?.description ?: de.clipDescription,
+              ),
+              windowDragId,
+            )
+          if (registrySession != null && registrySession.paths.isNotEmpty()) {
+            val copy = copyHeld || registrySession.initialCopyMode
+            if (registrySession.paths.any { FsPath.isSafe(it) }) {
+              if (registrySession.authorizedSafeOut) {
+                vm.handleCrossWindowSafeDragOut(
+                  safePaths = registrySession.paths.filter { FsPath.isSafe(it) },
+                  targetDest = targetDest,
+                  copy = copy,
+                )
+                return true
+              }
+              return false
+            }
+            if (
+              targetDest !in registrySession.paths &&
+                (copy || registrySession.paths.any { FsPath.parent(it) != targetDest })
+            ) {
+              vm.dropOn(targetDest, registrySession.paths, copy = copy)
+            }
+            return true
+          }
           val clip = de.clipData ?: return false
           val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }
           if (uris.isEmpty()) return false
@@ -308,7 +346,12 @@ internal fun Modifier.externalWindowDropBridge(
           false
         } else {
           val desc = de?.clipDescription
-          mimes.isNotEmpty() || (desc != null && desc.mimeTypeCount > 0)
+          val hasRegistrySession =
+            WayfinderFileDragRegistry.peek(
+              WayfinderFileDragRegistry.extractSessionId(desc),
+              windowDragId,
+            ) != null
+          mimes.isNotEmpty() || (desc != null && desc.mimeTypeCount > 0) || hasRegistrySession
         }
       }
     },
@@ -991,19 +1034,35 @@ internal fun startSystemFileDrag(
       safeFolderUnlocked = safeFolderUnlocked,
     ) ?: return false
   val shadow = WayfinderDragShadowBuilder(view.context, paths)
-  return runCatching {
-      view.startDragAndDrop(
-        payload.clipData,
-        shadow,
-        WayfinderDragLocalState(
-          windowId = windowId,
-          paths = paths,
-          initialCopyMode = initialCopyMode,
-        ),
-        payload.dragFlags(),
-      )
+  val sessionId =
+    WayfinderFileDragRegistry.register(
+      sourceWindowId = windowId,
+      paths = paths,
+      initialCopyMode = initialCopyMode,
+      authorizedSafeOut = safeFolderUnlocked && paths.any { FsPath.isSafe(it) },
+    )
+  WayfinderFileDragRegistry.attachSessionId(payload.clipData, sessionId)
+  val flags =
+    payload.dragFlags().let {
+      if (it == 0) View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_OPAQUE else it
     }
+  val started = runCatching {
+    view.startDragAndDrop(
+      payload.clipData,
+      shadow,
+      WayfinderDragLocalState(
+        windowId = windowId,
+        paths = paths,
+        initialCopyMode = initialCopyMode,
+      ),
+      flags,
+    )
+  }
     .getOrDefault(false)
+  if (!started) {
+    WayfinderFileDragRegistry.revokeWindow(windowId)
+  }
+  return started
 }
 
 /** Convenience wrapper around [VerticalScrollbar] for [LazyListState] containers. */
