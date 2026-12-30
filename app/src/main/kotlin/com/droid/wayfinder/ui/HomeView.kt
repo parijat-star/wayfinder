@@ -269,12 +269,15 @@ internal fun HomeView(
         snapshot.pinnedFolders.forEach { add(HomeFolderTile.Pinned(it)) }
       }
     }
-  val safeFolderLabel =
+  val rawSafeFolderLabel =
     if (s.picker == null) {
       s.localizedVirtualLabels[HomeDashboard.SAFE_FOLDER_ROOT]?.takeIf { it.isNotBlank() }
     } else {
       null
     }
+  val safeFolderVisible =
+    rememberSafeFolderVisibility(ctx = ctx, enabled = rawSafeFolderLabel != null)
+  val safeFolderLabel = rawSafeFolderLabel.takeIf { safeFolderVisible }
   val collections =
     remember(s.marks, snapshot.trashItemCount, s.sidebarVisibility.colorTags, safeFolderLabel) {
       HomeDashboard.buildCollections(
@@ -670,6 +673,37 @@ internal fun HomeView(
       tag = "home",
     )
   }
+}
+
+@Composable
+private fun rememberSafeFolderVisibility(
+  ctx: android.content.Context,
+  enabled: Boolean,
+): Boolean {
+  if (!enabled) return false
+  val prefs =
+    remember(ctx) {
+      ctx.applicationContext.getSharedPreferences(
+        HomeDashboard.SETTINGS_PREFS_NAME,
+        android.content.Context.MODE_PRIVATE,
+      )
+    }
+  var visible by
+    remember(prefs) {
+      mutableStateOf(prefs.getBoolean(HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR, true))
+    }
+  DisposableEffect(prefs) {
+    val listener =
+      android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
+        if (key == null || key == HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR) {
+          visible = sp.getBoolean(HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR, true)
+        }
+      }
+    prefs.registerOnSharedPreferenceChangeListener(listener)
+    visible = prefs.getBoolean(HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR, true)
+    onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+  }
+  return visible
 }
 
 @Composable

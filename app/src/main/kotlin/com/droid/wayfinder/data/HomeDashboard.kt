@@ -138,6 +138,8 @@ sealed interface HomeCollectionSpec {
 object HomeDashboard {
   const val DEFAULT_CAROUSEL_LIMIT = 24
   const val SAFE_FOLDER_ROOT = "safe://"
+  const val SETTINGS_PREFS_NAME = "settings"
+  const val PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR = "showSafeFolderInSidebar"
 
   internal fun isSafeFolderPath(path: String): Boolean =
     path.startsWith(SAFE_FOLDER_ROOT, ignoreCase = true)

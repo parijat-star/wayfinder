@@ -112,6 +112,11 @@ class HomePageUiTest {
       activeTab = 0
       pins = null
     }
+    ctx
+      .getSharedPreferences(HomeDashboard.SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .remove(HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR)
+      .commit()
   }
 
   @After
@@ -806,7 +811,9 @@ class HomePageUiTest {
   }
 
   @Test
-  fun safeFolderCardAppearsUnderCollectionsWhenRegisteredAndHidesInPickerMode() {
+  fun safeFolderCardAppearsUnderCollectionsWhenRegisteredAndRespectsVisibilityAndPicker() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    val prefs = ctx.getSharedPreferences(HomeDashboard.SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
     val h = newHarness()
     val withSafeState =
       h.s.copy(
@@ -837,7 +844,17 @@ class HomePageUiTest {
       .assertWidthIsAtLeast(48.dp)
     rule.onNodeWithText("Safe Folder").assertIsDisplayed()
 
-    // Safe Folder must stay hidden on Home in document picker mode.
+    // Toggling "Hide Safe Folder" (showSafeFolderInSidebar = false) hides it on Home immediately.
+    prefs.edit().putBoolean(HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR, false).commit()
+    rule.waitForIdle()
+    rule.onNodeWithTag(safeTag).assertDoesNotExist()
+
+    // Re-enabling "Show Safe Folder in sidebar" restores the card on Home immediately.
+    prefs.edit().putBoolean(HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR, true).commit()
+    rule.waitForIdle()
+    rule.onNodeWithTag(safeTag).performScrollTo().assertIsDisplayed()
+
+    // Safe Folder must stay hidden on Home in document picker mode even when enabled.
     pickerActive = true
     rule.waitForIdle()
     rule.onNodeWithTag(safeTag).assertDoesNotExist()
