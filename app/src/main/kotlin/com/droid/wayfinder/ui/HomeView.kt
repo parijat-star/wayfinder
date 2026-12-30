@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderShared
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.MusicNote
@@ -268,12 +269,19 @@ internal fun HomeView(
         snapshot.pinnedFolders.forEach { add(HomeFolderTile.Pinned(it)) }
       }
     }
+  val safeFolderLabel =
+    if (s.picker == null) {
+      s.localizedVirtualLabels[HomeDashboard.SAFE_FOLDER_ROOT]?.takeIf { it.isNotBlank() }
+    } else {
+      null
+    }
   val collections =
-    remember(s.marks, snapshot.trashItemCount, s.sidebarVisibility.colorTags) {
+    remember(s.marks, snapshot.trashItemCount, s.sidebarVisibility.colorTags, safeFolderLabel) {
       HomeDashboard.buildCollections(
         marks = s.marks,
         trashCount = snapshot.trashItemCount,
         showColorTags = s.sidebarVisibility.colorTags,
+        safeFolderLabel = safeFolderLabel,
       )
     }
   val storageCards =
@@ -1444,6 +1452,35 @@ private fun HomeCollectionCard(
               vm,
               vm.state.value,
               FsPath.STARRED_ROOT,
+              pinned = false,
+              showPinnedSidebarActions = false,
+            ),
+          )
+        },
+      )
+    }
+    is HomeCollectionSpec.SafeFolder -> {
+      HomeShortcutCard(
+        title = spec.label,
+        subtitle = null,
+        icon = Icons.Outlined.Lock,
+        iconTint = MaterialTheme.colorScheme.primary,
+        dropPath = spec.path,
+        tag = homeCollectionCardTag("safe_folder"),
+        onActivate = { newTab ->
+          if (newTab) {
+            vm.newTab(spec.path, activate = false)
+          } else {
+            vm.navigate(spec.path, id = tabId)
+          }
+        },
+        onSecondary = { pos ->
+          menu.show(
+            pos,
+            sidebarMenu(
+              vm,
+              vm.state.value,
+              spec.path,
               pinned = false,
               showPinnedSidebarActions = false,
             ),

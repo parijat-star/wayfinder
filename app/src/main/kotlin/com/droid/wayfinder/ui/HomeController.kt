@@ -251,9 +251,16 @@ class HomeController(
         for (pin in pins) {
           coroutineContext.ensureActive()
           if (refreshGeneration.get() != gen) return@withContext null
+          if (HomeDashboard.isSafeFolderPath(pin)) continue
           val norm = FsPath.normalize(pin)
           if (norm.isBlank() || norm.any { it == '\u0000' || it < ' ' || it == '\u007f' }) continue
-          if (norm == FsPath.HOME_ROOT || FsPath.isVirtual(norm) || FsPath.isZip(norm)) continue
+          if (
+            norm == FsPath.HOME_ROOT ||
+              HomeDashboard.isSafeFolderPath(norm) ||
+              FsPath.isVirtual(norm) ||
+              FsPath.isZip(norm)
+          )
+            continue
           if (norm in quickFolderPaths || !seenPins.add(norm)) continue
           if (FsPath.isLocalFile(norm)) {
             val inspection =

@@ -126,6 +126,9 @@ data class HomeStorageQuota(
 sealed interface HomeCollectionSpec {
   data class Starred(val count: Int) : HomeCollectionSpec
 
+  data class SafeFolder(val label: String, val path: String = HomeDashboard.SAFE_FOLDER_ROOT) :
+    HomeCollectionSpec
+
   data class Trash(val count: Int) : HomeCollectionSpec
 
   data class Tagged(val tag: ColorTag, val count: Int) : HomeCollectionSpec
@@ -134,6 +137,10 @@ sealed interface HomeCollectionSpec {
 /** Pure data selectors and builders for Wayfinder's desktop-optimized Home page (`home://`). */
 object HomeDashboard {
   const val DEFAULT_CAROUSEL_LIMIT = 24
+  const val SAFE_FOLDER_ROOT = "safe://"
+
+  internal fun isSafeFolderPath(path: String): Boolean =
+    path.startsWith(SAFE_FOLDER_ROOT, ignoreCase = true)
 
   /**
    * Resolves the initial tab path list for a window launch, honoring transferred tabs, picker mode,
@@ -176,6 +183,7 @@ object HomeDashboard {
     if (p.isBlank() || entry.name.isBlank()) return false
     if (p.any { it == '\u0000' || it < ' ' || it == '\u007f' }) return false
     if (entry.name.any { it == '\u0000' || it == '/' }) return false
+    if (isSafeFolderPath(p)) return false
     if (FsPath.isLocal(p)) {
       val segs = p.split('/')
       if (segs.any { it == "." || it == ".." || isTrashDirSegment(it) }) return false
@@ -276,15 +284,21 @@ object HomeDashboard {
   /**
    * Builds the Home page's Collections list:
    * 1. `Starred` (always present).
-   * 2. `Trash` (always present, showing current trashed item count).
-   * 3. Non-empty color tag collections when [showColorTags] is enabled.
+   * 2. `Safe Folder` (when registered as a virtual root in Wayfinder's localized virtual labels).
+   * 3. `Trash` (always present, showing current trashed item count).
+   * 4. Non-empty color tag collections when [showColorTags] is enabled.
    */
   fun buildCollections(
     marks: Marks,
     trashCount: Int = 0,
     showColorTags: Boolean = true,
+    safeFolderLabel: String? = null,
   ): List<HomeCollectionSpec> = buildList {
     add(HomeCollectionSpec.Starred(count = marks.starred.size))
+    val safeLabel = safeFolderLabel?.trim()?.takeIf { it.isNotEmpty() }
+    if (safeLabel != null) {
+      add(HomeCollectionSpec.SafeFolder(label = safeLabel, path = SAFE_FOLDER_ROOT))
+    }
     add(HomeCollectionSpec.Trash(count = trashCount.coerceAtLeast(0)))
     if (showColorTags) {
       for (tag in ColorTag.entries) {

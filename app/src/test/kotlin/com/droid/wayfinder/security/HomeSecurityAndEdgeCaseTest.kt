@@ -196,6 +196,8 @@ class HomeSecurityAndEdgeCaseTest {
             trashStorageDir.path,
             "${primaryRoot.path}/.TRASH-STORAGE/Documents/.trashed-1900000000-secret.pdf",
             "${primaryRoot.path}/Android/data/com.victim/files",
+            "safe://",
+            "safe://slot_0123456789abcdef0123456789abcdef/secret.pdf",
             legitWorkDir.path,
             legitPinnedFile.path,
           ),
@@ -482,6 +484,13 @@ class HomeSecurityAndEdgeCaseTest {
           isDir = false,
           modified = 9_000L,
         ),
+        FileEntry(
+          "safe://slot_0123456789abcdef0123456789abcdef/private.pdf",
+          "private.pdf",
+          isDir = false,
+          modified = 9_000L,
+        ),
+        FileEntry("SAFE://private.jpg", "private.jpg", isDir = false, modified = 9_000L),
         FileEntry(
           "/storage/emulated/0/Download/../etc/passwd.txt",
           "passwd.txt",

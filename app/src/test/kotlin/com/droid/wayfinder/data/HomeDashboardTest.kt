@@ -328,6 +328,27 @@ class HomeDashboardTest {
     assertEquals(HomeCollectionSpec.Trash(count = 3), collections[1])
     assertEquals(HomeCollectionSpec.Tagged(tag = ColorTag.Urgent, count = 1), collections[2])
 
+    // When Safe Folder is registered as a virtual root, it appears right after Starred and before
+    // Trash.
+    val collectionsWithSafe =
+      HomeDashboard.buildCollections(
+        marks = marks,
+        trashCount = 3,
+        showColorTags = true,
+        safeFolderLabel = "Safe Folder",
+      )
+    assertEquals(4, collectionsWithSafe.size)
+    assertEquals(HomeCollectionSpec.Starred(count = 2), collectionsWithSafe[0])
+    assertEquals(
+      HomeCollectionSpec.SafeFolder(label = "Safe Folder", path = HomeDashboard.SAFE_FOLDER_ROOT),
+      collectionsWithSafe[1],
+    )
+    assertEquals(HomeCollectionSpec.Trash(count = 3), collectionsWithSafe[2])
+    assertEquals(
+      HomeCollectionSpec.Tagged(tag = ColorTag.Urgent, count = 1),
+      collectionsWithSafe[3],
+    )
+
     // Remote pin file-vs-folder classification:
     assertTrue(HomeDashboard.isRemoteRegularFilePin("onedrive://acc1/Documents/report.pdf"))
     assertFalse(HomeDashboard.isRemoteRegularFilePin("onedrive://acc1/Documents"))

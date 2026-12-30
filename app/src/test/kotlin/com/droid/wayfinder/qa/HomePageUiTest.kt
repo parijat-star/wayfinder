@@ -11,6 +11,9 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.ProviderInfo
 import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -42,9 +45,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.data.ColorTag
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.GooglebookEcosystem
+import com.droid.wayfinder.data.HomeDashboard
 import com.droid.wayfinder.data.HomeFolderKind
 import com.droid.wayfinder.data.HomeRecentsCategory
 import com.droid.wayfinder.data.Marks
+import com.droid.wayfinder.data.PickerMode
+import com.droid.wayfinder.data.PickerRequest
 import com.droid.wayfinder.data.SearchCategory
 import com.droid.wayfinder.data.Settings
 import com.droid.wayfinder.data.SettingsSection
@@ -57,6 +63,7 @@ import com.droid.wayfinder.ui.HOME_FILES_SECTION_TAG
 import com.droid.wayfinder.ui.HOME_LIST_TAG
 import com.droid.wayfinder.ui.HOME_SEE_ALL_TAG
 import com.droid.wayfinder.ui.HOME_VIEW_TAG
+import com.droid.wayfinder.ui.HomeView
 import com.droid.wayfinder.ui.ONBOARDING_WELCOME_TAG
 import com.droid.wayfinder.ui.PointerSource
 import com.droid.wayfinder.ui.SharedUi
@@ -570,7 +577,9 @@ class HomePageUiTest {
     idle(h)
     rule.onNodeWithTag(HOME_FILES_SECTION_TAG).assertDoesNotExist()
 
-    // 2. Collections section: Starred, Trash, and active ColorTag navigate on single click.
+    // 2. Collections section: Starred, Trash, and active ColorTag navigate on single click (Safe
+    // Folder stays hidden unless registered).
+    rule.onNodeWithTag(homeCollectionCardTag("safe_folder")).assertDoesNotExist()
     rule
       .onNodeWithTag(homeCollectionCardTag("starred"))
       .performScrollTo()
@@ -794,6 +803,44 @@ class HomePageUiTest {
       DocumentsContract.buildRootUri(guestAuth, GooglebookEcosystem.AVF_GUEST_ROOT_ID),
       pickEvent?.initialUri,
     )
+  }
+
+  @Test
+  fun safeFolderCardAppearsUnderCollectionsWhenRegisteredAndHidesInPickerMode() {
+    val h = newHarness()
+    val withSafeState =
+      h.s.copy(
+        localizedVirtualLabels =
+          h.s.localizedVirtualLabels + (HomeDashboard.SAFE_FOLDER_ROOT to "Safe Folder"),
+      )
+    var pickerActive by mutableStateOf(false)
+
+    rule.setContent {
+      WayfinderTheme(false) {
+        val state =
+          if (pickerActive) {
+            withSafeState.copy(picker = PickerRequest(mode = PickerMode.OpenFile))
+          } else {
+            withSafeState
+          }
+        HomeView(vm = h.vm, s = state, tab = state.active, active = true)
+      }
+    }
+    idle(h)
+
+    val safeTag = homeCollectionCardTag("safe_folder")
+    rule
+      .onNodeWithTag(safeTag)
+      .performScrollTo()
+      .assertIsDisplayed()
+      .assertHeightIsAtLeast(48.dp)
+      .assertWidthIsAtLeast(48.dp)
+    rule.onNodeWithText("Safe Folder").assertIsDisplayed()
+
+    // Safe Folder must stay hidden on Home in document picker mode.
+    pickerActive = true
+    rule.waitForIdle()
+    rule.onNodeWithTag(safeTag).assertDoesNotExist()
   }
 
   @Test
