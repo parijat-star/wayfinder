@@ -192,6 +192,19 @@ class RootFilesTest {
         assertEquals(1007, sys.at("/data/system/old/log")!!.gid)
     }
 
+    @Test fun movingSetuidFileIntoRootFolderStripsSpecialBits() {
+        sys.dir("/data/local", uid = 0, mode = "755")
+        sys.add("/data/data/evil/suid-bin", FakeRootSys.Node("104755", uid = EVIL, gid = EVIL, data = "bin".toByteArray()))
+        assertTrue(files.move("/data/data/evil/suid-bin", "/data/local/suid-bin"))
+        val moved = sys.at("/data/local/suid-bin")!!
+        assertEquals(0, moved.uid)
+        assertEquals("755", moved.permissions)
+    }
+
+    @Test fun listOnNonDirectoryThrowsSpecialWithoutOpeningNames() {
+        assertEquals(RootError.Special, errorOf { files.list("/data/data/bank/db") })
+    }
+
     private companion object {
         const val EVIL = 10001
         const val BANK = 10002

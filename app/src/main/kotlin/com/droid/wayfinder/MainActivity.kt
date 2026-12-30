@@ -81,11 +81,16 @@ class MainActivity : ComponentActivity() {
         }
 
     override val defaultViewModelCreationExtras: CreationExtras
-        get() = MutableCreationExtras().apply {
-            application?.let { set(ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY, it) }
-            set(SAVED_STATE_REGISTRY_OWNER_KEY, this@MainActivity)
-            set(VIEW_MODEL_STORE_OWNER_KEY, this@MainActivity)
-            sanitizedViewModelArgs?.let { set(DEFAULT_ARGS_KEY, it) }
+        get() {
+            val base = super.defaultViewModelCreationExtras
+            return MutableCreationExtras().apply {
+                base[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY]?.let {
+                    set(ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY, it)
+                }
+                base[SAVED_STATE_REGISTRY_OWNER_KEY]?.let { set(SAVED_STATE_REGISTRY_OWNER_KEY, it) }
+                base[VIEW_MODEL_STORE_OWNER_KEY]?.let { set(VIEW_MODEL_STORE_OWNER_KEY, it) }
+                sanitizedViewModelArgs?.let { set(DEFAULT_ARGS_KEY, it) }
+            }
         }
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
@@ -677,7 +682,7 @@ class MainActivity : ComponentActivity() {
         ): String? {
             if (uri == null) return null
             val rawTarget = when (uri.scheme?.lowercase()) {
-                "file" -> uri.path?.takeIf { it.isNotBlank() && !it.contains('\u0000') }
+                "file" -> uri.path?.takeIf { it.startsWith("/") && !it.contains('\u0000') }
                 "content" -> {
                     val auth = uri.authority
                     if (auth.isNullOrBlank() || auth.contains('@') || auth.contains('\u0000') ||
@@ -739,6 +744,7 @@ class MainActivity : ComponentActivity() {
         private val VM_BOOLEAN_EXTRAS = arrayOf(
             BrowserViewModel.EXTRA_NEW_WINDOW,
             BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB,
+            BrowserViewModel.EXTRA_USER_PATH,
             BrowserViewModel.EXTRA_WIDGET_OPEN_FILE,
             BrowserViewModel.EXTRA_PICKER,
             BrowserViewModel.EXTRA_PICKER_MULTIPLE,
@@ -1122,7 +1128,7 @@ class MainActivity : ComponentActivity() {
                 if (com.droid.wayfinder.data.FsPath.isDoc(rawTarget)) {
                     return if (isTrustedDocPath(context, rawTarget)) rawTarget else null
                 }
-                return rawTarget
+                return null
             }
             // Fallback for non-DocumentsContract content:// URIs pointing to an archive (e.g. browser downloads / FileProvider).
             if (uri.scheme.equals("content", ignoreCase = true) && !isOwnFileProvider(context, uri)) {

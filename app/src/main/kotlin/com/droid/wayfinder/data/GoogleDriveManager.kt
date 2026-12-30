@@ -15,12 +15,15 @@ object GoogleDriveManager {
     private val MULTI_USER_CONTENT_PREFIX = Regex("(?i)content://\\d+@")
     private val DRIVE_ACCOUNT_ID_REGEX = Regex("acc=(\\d+);")
 
+    private val DRIVE_AUTHORITY_REGEX = Regex("^(?:\\d+@)?com\\.google\\.android\\.apps\\.docs\\.storage$", RegexOption.IGNORE_CASE)
+
     /** True when [uriString] has a `content://` authority matching [DOCS_AUTHORITY] (with optional `<userId>@` prefix). */
     internal fun isDriveDocumentUri(uriString: String?): Boolean {
         if (uriString.isNullOrBlank()) return false
         val parsed = runCatching { Uri.parse(uriString) }.getOrNull() ?: return false
-        val authority = parsed.authority?.substringAfterLast('@') ?: return false
-        return authority.equals(DOCS_AUTHORITY, ignoreCase = true)
+        if (!parsed.scheme.equals("content", ignoreCase = true)) return false
+        val authority = parsed.authority ?: return false
+        return DRIVE_AUTHORITY_REGEX.matches(authority)
     }
 
     fun extractEmail(text: String?): String? {

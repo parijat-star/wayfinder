@@ -271,6 +271,10 @@ class BoundedInputStream(
 
     override fun read(): Int = super.read().also { if (it >= 0) add(1) }
     override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { add(it.toLong()) }
-    override fun skip(n: Long): Long = super.skip(n).also { add(it) }
+    override fun skip(n: Long): Long {
+        if (n <= 0L) return 0L
+        val step = minOf(n, 64L * 1024L)
+        return super.skip(step).also { add(it) }
+    }
     override fun markSupported() = false
 }

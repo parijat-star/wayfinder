@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -1133,7 +1134,8 @@ private fun SmbDialog(
     val go = { if (canConfirm) onConfirm(address, user, pass, domain, rememberPw, allowLegacy, guest) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn),
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
         title = { Text(title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1144,16 +1146,21 @@ private fun SmbDialog(
                 )
                 if (askDomain) {
                     Row(
-                        Modifier.fillMaxWidth().clickable {
-                            allowLegacy = !allowLegacy
-                            if (!allowLegacy) guest = false
-                        }.padding(vertical = 2.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .toggleable(
+                                value = allowLegacy,
+                                role = androidx.compose.ui.semantics.Role.Switch,
+                                onValueChange = {
+                                    allowLegacy = it
+                                    if (!it) guest = false
+                                },
+                            )
+                            .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        androidx.compose.material3.Switch(allowLegacy, {
-                            allowLegacy = it
-                            if (!it) guest = false
-                        })
+                        androidx.compose.material3.Switch(allowLegacy, onCheckedChange = null)
                         Text(
                             stringResource(R.string.connect_allow_legacy_smb_label),
                             Modifier.padding(start = 8.dp),
@@ -1167,10 +1174,18 @@ private fun SmbDialog(
                             color = MaterialTheme.colorScheme.error,
                         )
                         Row(
-                            Modifier.fillMaxWidth().clickable { guest = !guest }.padding(vertical = 2.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = guest,
+                                    role = androidx.compose.ui.semantics.Role.Switch,
+                                    onValueChange = { guest = it },
+                                )
+                                .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            androidx.compose.material3.Switch(guest, { guest = it })
+                            androidx.compose.material3.Switch(guest, onCheckedChange = null)
                             Text(
                                 stringResource(R.string.connect_guest_label),
                                 Modifier.padding(start = 8.dp),
@@ -1204,11 +1219,23 @@ private fun SmbDialog(
                 )
                 if (askDomain) OutlinedTextField(
                     domain, { domain = it }, Modifier.fillMaxWidth(), enabled = !guest, singleLine = true, label = { Text(stringResource(R.string.dialog_domain_optional_label)) },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { go() }),
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { go() }),
                 )
-                Row(Modifier.fillMaxWidth().clickable(enabled = !guest) { rememberPw = !rememberPw }, verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(rememberPw, { rememberPw = it }, enabled = !guest)
-                    Text(stringResource(R.string.dialog_remember_password), style = MaterialTheme.typography.bodyMedium)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .toggleable(
+                            value = rememberPw,
+                            enabled = !guest,
+                            role = androidx.compose.ui.semantics.Role.Checkbox,
+                            onValueChange = { rememberPw = it },
+                        )
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(rememberPw, onCheckedChange = null, enabled = !guest)
+                    Text(stringResource(R.string.dialog_remember_password), Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodyMedium)
                 }
             }
         },

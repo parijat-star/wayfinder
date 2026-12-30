@@ -494,7 +494,7 @@ class ZipFileSystem : FileSystem {
             try {
                 stream = if (isGz(f)) {
                     BoundedInputStream(
-                        input = GZIPInputStream(raw),
+                        input = org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream(raw, true),
                         limit = STREAM_EXTRACT_LIMITS.maxTotalBytes,
                         what = f.name,
                         archiveSize = f.length(),

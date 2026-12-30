@@ -269,10 +269,19 @@ class RootFileSystem internal constructor(private val idleMs: Long = 10 * 60_000
     }
 
     private fun closeWhenIdle(c: RootConnection) {
-        timer(daemon = true, initialDelay = idleMs, period = idleMs) {
-            synchronized(c) { if (c.openStreams == 0 && System.nanoTime() - c.lastUse >= idleMs * 1_000_000) c.close() }
-            if (c.closed) cancel()
-        }
+        val t = java.util.Timer("wayfinder-root-idle", true)
+        t.scheduleAtFixedRate(
+            object : java.util.TimerTask() {
+                override fun run() {
+                    synchronized(c) {
+                        if (c.openStreams == 0 && System.nanoTime() - c.lastUse >= idleMs * 1_000_000) c.close()
+                    }
+                    if (c.closed) t.cancel()
+                }
+            },
+            idleMs,
+            idleMs,
+        )
     }
 
     /** Lets calls start the helper again after [disconnect]. */

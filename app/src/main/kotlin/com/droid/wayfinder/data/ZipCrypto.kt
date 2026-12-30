@@ -111,10 +111,10 @@ sealed interface ZipEntryEncryption {
  * to avoid `AES/ECB/NoPadding` without changing the WinZip AE-1/AE-2 wire format.
  */
 internal class WinZipAesCtrCipher(key: ByteArray) {
-    private val keySpec = SecretKeySpec(key, "AES")
-    private val cipher: Cipher = Cipher.getInstance("AES/CTR/NoPadding")
+    private val engine = org.bouncycastle.crypto.engines.AESEngine.newInstance().apply {
+        init(true, org.bouncycastle.crypto.params.KeyParameter(key))
+    }
     private val counter = ByteArray(BLOCK_SIZE).apply { this[0] = 1 }
-    private val zeroBlock = ByteArray(BLOCK_SIZE)
     private val keystream = ByteArray(BATCH_BYTES)
     private var ksPos = BATCH_BYTES
 
@@ -138,8 +138,7 @@ internal class WinZipAesCtrCipher(key: ByteArray) {
     private fun refill() {
         var pos = 0
         while (pos < BATCH_BYTES) {
-            cipher.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(counter))
-            cipher.doFinal(zeroBlock, 0, BLOCK_SIZE, keystream, pos)
+            engine.processBlock(counter, 0, keystream, pos)
             incrementCounterLe()
             pos += BLOCK_SIZE
         }

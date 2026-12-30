@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -188,18 +189,22 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                     )
                     if (protocol == Protocol.SMB) {
                         Row(
-                            Modifier.fillMaxWidth().clickable {
-                                allowLegacy = !allowLegacy
-                                if (!allowLegacy) guest = false
-                                result = null
-                            }.padding(vertical = 2.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = allowLegacy,
+                                    role = androidx.compose.ui.semantics.Role.Switch,
+                                    onValueChange = {
+                                        allowLegacy = it
+                                        if (!it) guest = false
+                                        result = null
+                                    },
+                                )
+                                .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Switch(allowLegacy, {
-                                allowLegacy = it
-                                if (!it) guest = false
-                                result = null
-                            })
+                            Switch(allowLegacy, onCheckedChange = null)
                             Text(
                                 stringResource(R.string.connect_allow_legacy_smb_label),
                                 Modifier.padding(start = 8.dp),
@@ -216,10 +221,18 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                                 )
                             }
                             Row(
-                                Modifier.fillMaxWidth().clickable { guest = !guest; result = null }.padding(vertical = 2.dp),
+                                Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .toggleable(
+                                        value = guest,
+                                        role = androidx.compose.ui.semantics.Role.Switch,
+                                        onValueChange = { guest = it; result = null },
+                                    )
+                                    .padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Switch(guest, { guest = it; result = null })
+                                Switch(guest, onCheckedChange = null)
                                 Text(
                                     stringResource(R.string.connect_guest_label),
                                     Modifier.padding(start = 8.dp),
@@ -229,10 +242,18 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                         }
                     } else {
                         Row(
-                            Modifier.fillMaxWidth().clickable { guest = !guest; result = null }.padding(vertical = 2.dp),
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = guest,
+                                    role = androidx.compose.ui.semantics.Role.Switch,
+                                    onValueChange = { guest = it; result = null },
+                                )
+                                .padding(vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Switch(guest, { guest = it; result = null })
+                            Switch(guest, onCheckedChange = null)
                             Text(
                                 stringResource(R.string.connect_anonymous_label),
                                 Modifier.padding(start = 8.dp),
@@ -295,11 +316,20 @@ fun ConnectDialog(vm: BrowserViewModel, initial: ConnectConfig?, saved: List<Sav
                         alias, { alias = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.connect_sidebar_name_optional_label)) },
                     )
                     Row(
-                        Modifier.fillMaxWidth().clickable(enabled = !guest) { rememberPw = !rememberPw }.padding(vertical = 2.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .toggleable(
+                                value = rememberPw,
+                                enabled = !guest,
+                                role = androidx.compose.ui.semantics.Role.Checkbox,
+                                onValueChange = { rememberPw = it },
+                            )
+                            .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Checkbox(rememberPw, { rememberPw = it }, enabled = !guest)
-                        Text(stringResource(R.string.connect_remember_credentials), style = MaterialTheme.typography.bodyMedium)
+                        Checkbox(rememberPw, onCheckedChange = null, enabled = !guest)
+                        Text(stringResource(R.string.connect_remember_credentials), Modifier.padding(start = 8.dp), style = MaterialTheme.typography.bodyMedium)
                     }
                     FlowRow(
                         Modifier.fillMaxWidth(),

@@ -1408,7 +1408,10 @@ private fun PickerBanner(vm: BrowserViewModel, s: AppState) {
                             onValueChange = vm::setCreateFileName,
                             singleLine = true,
                             label = { Text(stringResource(R.string.picker_file_name_label)) },
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .onFocusChanged { vm.setTextFocus(it.isFocused) },
                         )
                     }
                 }
@@ -1501,7 +1504,7 @@ internal fun buildSystemPhoneFilesWindowIntent(ctx: Context): Intent? {
     return intent
 }
 
-private val ALLOWED_STAGED_FILE_PROVIDER_SUBDIRS = setOf("zip-open", "remote-open", "picker")
+private val ALLOWED_STAGED_FILE_PROVIDER_SUBDIRS = setOf("zip-open", "remote-open", "root-open", "picker")
 
 /**
  * Resolves [path] to a canonical file and rejects symbolic links (leaf or ancestor), traversal

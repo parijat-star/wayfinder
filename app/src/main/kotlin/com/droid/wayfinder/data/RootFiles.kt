@@ -162,6 +162,7 @@ internal class RootFiles(private val sys: RootSys, own: List<String> = emptyList
 
     override fun list(path: String): List<FileEntry> = at(path, follow = true) { spot ->
         val dir = spot.found()
+        if (!dir.isDir) throw RootException(RootError.Special, spot.name)
         sys.names(dir).mapNotNull { name ->
             val child = FsPath.child(path, name)
             try {
@@ -181,12 +182,12 @@ internal class RootFiles(private val sys: RootSys, own: List<String> = emptyList
     override fun mkdir(path: String) {
         val missing = generateSequence(path) { FsPath.parent(it) }.takeWhile { stat(it) == null }.toList().asReversed()
         for (p in missing) at(p) { spot ->
-            val dir = spot.dir!!
+            val dir = spot.dir ?: throw RootException(RootError.Exists, spot.name)
             sys.mkdir(dir.child(spot.name))
             sys.pin(dir.child(spot.name))?.use { made ->
                 // Still the folder just made, and not something its owner put there instead.
                 if (!made.isDir || made.uid !in setOf(ROOT, dir.uid) || made.dev != dir.dev) throw RootException(RootError.Link, spot.name)
-                sys.setOwner(made, dir.uid, dir.gid, dir.mode and PERMISSIONS, labelFrom = dir)
+                sys.setOwner(made, dir.uid, dir.gid, dir.mode and DIR_PERMISSIONS, labelFrom = dir)
             }
         }
         if (stat(path)?.isDir != true) throw RootException(RootError.Exists, FsPath.name(path))
@@ -271,16 +272,25 @@ internal class RootFiles(private val sys: RootSys, own: List<String> = emptyList
         }
     }
 
-    private fun handOver(node: Pin, oldOwner: Int, to: Pin) {
-        if (node.isLink || node.uid != oldOwner) return
-        sys.setOwner(node, to.uid, to.gid, node.mode and PERMISSIONS, labelFrom = to)
-        if (node.isDir) for (child in sys.names(node)) sys.pin(node.child(child))?.use { handOver(it, oldOwner, to) }
+    private fun handOver(node: Pin, oldOwner: Int, to: Pin, depth: Int = 0) {
+        if (node.isLink || node.uid != oldOwner || depth >= FsPath.MAX_DEPTH) return
+        refuseOwn(node)
+        val mask = if (node.isDir) DIR_PERMISSIONS else FILE_PERMISSIONS
+        sys.setOwner(node, to.uid, to.gid, node.mode and mask, labelFrom = to)
+        if (node.isDir) {
+            for (child in sys.names(node)) {
+                sys.pin(node.child(child))?.use {
+                    if (it.dev == node.dev) handOver(it, oldOwner, to, depth + 1)
+                }
+            }
+        }
     }
 
     private companion object {
         const val ROOT = 0
         const val MAX_LINKS = 40
-        val PERMISSIONS = "7777".toInt(8)
+        val FILE_PERMISSIONS = "0777".toInt(8)
+        val DIR_PERMISSIONS = "3777".toInt(8)
         val READ_WRITE = "666".toInt(8)
         val SET_GROUP = "2000".toInt(8)
         val APP_FOLDERS = Regex("(/sdcard|/storage/self/primary|/storage/emulated/\\d+)/Android/(data|obb)(/.*)?", RegexOption.IGNORE_CASE)
@@ -306,9 +316,14 @@ internal object AndroidRootSys : RootSys {
         try { ParcelFileDescriptor.dup(fd) } finally { Os.close(fd) }
     }
 
-    private fun pinned(fd: ParcelFileDescriptor): Pin = attempt("") {
-        val st = Os.fstat(fd.fileDescriptor)
-        Pin("/proc/self/fd/${fd.fd}", st.st_mode, st.st_uid, st.st_gid, st.st_dev, st.st_ino, st.st_size, st.st_mtime * 1000, fd)
+    private fun pinned(fd: ParcelFileDescriptor): Pin = try {
+        attempt("") {
+            val st = Os.fstat(fd.fileDescriptor)
+            Pin("/proc/self/fd/${fd.fd}", st.st_mode, st.st_uid, st.st_gid, st.st_dev, st.st_ino, st.st_size, st.st_mtime * 1000, fd)
+        }
+    } catch (t: Throwable) {
+        runCatching { fd.close() }
+        throw t
     }
 
     override fun names(dir: Pin): List<String> =
@@ -346,7 +361,7 @@ internal object AndroidRootSys : RootSys {
         try {
             call()
         } catch (e: ErrnoException) {
-            if (e.errno !in listOf(OsConstants.EPERM, OsConstants.EOPNOTSUPP, OsConstants.ENOSYS)) throw e.asRoot("")
+            if (e.errno !in listOf(OsConstants.EPERM, OsConstants.EOPNOTSUPP, OsConstants.ENOSYS, OsConstants.ENODATA)) throw e.asRoot("")
         }
     }
 

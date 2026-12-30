@@ -87,7 +87,10 @@ fun ConnectDropboxDialog(
 
     AlertDialog(
         onDismissRequest = vm::dismissDropboxDialog,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn,
+        ),
         modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
         title = {
             Row(

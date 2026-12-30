@@ -596,6 +596,13 @@ class DriveRestFileSystem(
                         createdPathToId[updatedDesc] = descId
                     }
                 }
+                for ((childKey, parentVal) in idToParent.entries.toList()) {
+                    if (parentVal == oldKey) {
+                        idToParent[childKey] = newKey
+                    } else if (parentVal.startsWith("$oldKey/")) {
+                        idToParent[childKey] = "$newKey/${parentVal.removePrefix("$oldKey/")}"
+                    }
+                }
             }
         }
         if (mappedId != null) {

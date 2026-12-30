@@ -329,7 +329,6 @@ private fun rememberMedia3PreviewController(uri: Uri, isVideo: Boolean): Media3P
             controller.syncFromPlayer()
         }
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { pauseOnBackground() }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { pauseOnBackground() }
 
     DisposableEffect(controller, uri) {
@@ -1040,7 +1039,6 @@ internal fun AnimatedImagePreview(
                 }
             }
 
-            LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { stopAnimation() }
             LifecycleEventEffect(Lifecycle.Event.ON_STOP) { stopAnimation() }
 
             DisposableEffect(drawable) {

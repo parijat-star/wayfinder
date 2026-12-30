@@ -208,7 +208,7 @@ class FileOperations(
             check()
             val srcFs = repo.fs(src)
             val initialSrcStat = srcFs.stat(src)
-            if (initialSrcStat != null && skipsLink(srcFs, initialSrcStat, 0)) continue
+            if (initialSrcStat != null) skipsLink(srcFs, initialSrcStat, 0)
             if (isSymlinkSource(src, initialSrcStat)) {
                 throw IOException("Symbolic links cannot be copied")
             }
@@ -1046,7 +1046,7 @@ class FileOperations(
             repo.fs(archivePath).openInput(archivePath).buffered(64 * 1024).use { raw ->
                 val inStream: java.io.InputStream = if (isGz) {
                     BoundedInputStream(
-                        input = java.util.zip.GZIPInputStream(raw),
+                        input = org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream(raw, true),
                         limit = limits.maxTotalBytes,
                         what = FsPath.name(archivePath),
                         archiveSize = total,

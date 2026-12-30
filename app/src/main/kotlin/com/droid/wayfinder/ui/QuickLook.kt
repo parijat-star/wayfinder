@@ -619,9 +619,14 @@ private class PlatformPdfPageSource(
         renderer.openPage(index).use { p ->
             val bounds = computeBoundedPdfPageSize(p.width, p.height, maxWidth, maxHeight) ?: return@use null
             val bmp = Bitmap.createBitmap(bounds.width, bounds.height, Bitmap.Config.ARGB_8888)
-            bmp.eraseColor(android.graphics.Color.WHITE)
-            p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-            bmp.asImageBitmap()
+            try {
+                bmp.eraseColor(android.graphics.Color.WHITE)
+                p.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                bmp.asImageBitmap()
+            } catch (t: Throwable) {
+                bmp.recycle()
+                throw t
+            }
         }
 
     override fun close() {

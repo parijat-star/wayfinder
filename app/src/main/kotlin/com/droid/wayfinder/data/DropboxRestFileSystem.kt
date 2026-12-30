@@ -737,8 +737,7 @@ class DropboxRestFileSystem(
         }.getOrNull() ?: rawBody.take(160).ifBlank { "HTTP $code" }
         val base = IOException("Couldn't $action: $summary")
         if (code == 401) {
-            val label = store.getAccount(accountId)?.displayLabel ?: "Dropbox"
-            return RemoteAuthException("${RemoteUri.DROPBOX_SCHEME}://$accountId", base, "Sign in required for $label")
+            return RemoteAuthException("${RemoteUri.DROPBOX_SCHEME}://$accountId", base)
         }
         return base
     }
