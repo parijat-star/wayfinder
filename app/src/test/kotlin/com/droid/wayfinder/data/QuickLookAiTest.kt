@@ -630,4 +630,38 @@ class QuickLookAiTest {
       QuickLookPromptSanitizer.sanitizeModelOutput(unterminatedOsc),
     )
   }
+
+  @Test
+  fun proguardRulesPreserveReflectiveConstructorsForMlKitWorkManagerAndRoomUnderR8FullMode() {
+    val candidates =
+      listOf(java.io.File("proguard-rules.pro"), java.io.File("app/proguard-rules.pro"))
+    val proguardFile =
+      candidates.firstOrNull { it.isFile }
+        ?: error("Could not locate app/proguard-rules.pro from ${java.io.File(".").absolutePath}")
+    val rules = proguardFile.readText()
+    assertTrue(
+      "R8 full mode must keep <init>() on RoomDatabase subclasses (WorkDatabase_Impl)",
+      Regex(
+          """-keep\s+class\s+\*\s+extends\s+androidx\.room\.RoomDatabase\s*\{[^}]*<init>\(\);""",
+          RegexOption.DOT_MATCHES_ALL,
+        )
+        .containsMatchIn(rules),
+    )
+    assertTrue(
+      "R8 full mode must keep <init>() on WorkManager InputMerger subclasses",
+      Regex(
+          """-keep\s+class\s+\*\s+extends\s+androidx\.work\.InputMerger\s*\{[^}]*<init>\(\);""",
+          RegexOption.DOT_MATCHES_ALL,
+        )
+        .containsMatchIn(rules),
+    )
+    assertTrue(
+      "R8 full mode must keep <init>() on ML Kit Firebase ComponentRegistrar subclasses",
+      Regex(
+          """-keep\s+class\s+\*\s+implements\s+com\.google\.firebase\.components\.ComponentRegistrar\s*\{[^}]*<init>\(\);""",
+          RegexOption.DOT_MATCHES_ALL,
+        )
+        .containsMatchIn(rules),
+    )
+  }
 }
