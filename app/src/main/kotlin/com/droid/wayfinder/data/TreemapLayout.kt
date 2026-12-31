@@ -304,6 +304,7 @@ object TreemapLayout {
     initialRidgeHeight: Double = 0.38,
     ridgeScaleFactor: Double = 0.82,
     rootFilesLegendLabel: String = "/",
+    includeLegend: Boolean = true,
   ): TreemapScene {
     if (
       !width.isFinite() || !height.isFinite() || width <= 0f || height <= 0f || rootNode.size <= 0L
@@ -311,8 +312,8 @@ object TreemapLayout {
       return TreemapScene(
         rootPath = rootNode.path,
         rootBytes = rootNode.size.coerceAtLeast(0L),
-        width = width.coerceAtLeast(0f),
-        height = height.coerceAtLeast(0f),
+        width = if (width.isFinite()) width.coerceAtLeast(0f) else 0f,
+        height = if (height.isFinite()) height.coerceAtLeast(0f) else 0f,
         colorMode = colorMode,
         directoryFrames = emptyList(),
         leafTiles = emptyList(),
@@ -369,19 +370,6 @@ object TreemapLayout {
 
     val directoryFrames = ArrayList<TreemapTile>(64)
     val leafTiles = ArrayList<TreemapTile>(512)
-    val kindTotals = HashMap<FileKind, Long>()
-
-    fun accumulateKindBytes(node: DiskNode) {
-      if (!node.isDir) {
-        kindTotals[node.kind] =
-          StorageAnalyzer.saturatingAdd(kindTotals[node.kind] ?: 0L, node.size)
-      } else {
-        for (c in node.children) accumulateKindBytes(c)
-      }
-    }
-    if (colorMode == TreemapColorMode.ByFileType) {
-      accumulateKindBytes(rootNode)
-    }
 
     val minAreaPx = (minTilePx.coerceAtLeast(1f)) * (minTilePx.coerceAtLeast(1f))
 
@@ -682,12 +670,16 @@ object TreemapLayout {
     )
 
     val legend =
-      computeLegend(
-        rootNode = rootNode,
-        colorMode = colorMode,
-        darkTheme = darkTheme,
-        rootFilesLegendLabel = rootFilesLegendLabel,
-      )
+      if (includeLegend) {
+        computeLegend(
+          rootNode = rootNode,
+          colorMode = colorMode,
+          darkTheme = darkTheme,
+          rootFilesLegendLabel = rootFilesLegendLabel,
+        )
+      } else {
+        emptyList()
+      }
 
     return TreemapScene(
       rootPath = rootNode.path,

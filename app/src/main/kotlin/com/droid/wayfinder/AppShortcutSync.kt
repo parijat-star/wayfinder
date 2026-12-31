@@ -26,7 +26,6 @@ import com.droid.wayfinder.data.ShortcutIconKind
 import com.droid.wayfinder.data.StandardFolderLabels
 import com.droid.wayfinder.data.TrashManager
 import java.io.File
-import java.util.Collections
 
 /**
  * Android framework bridge for Wayfinder's dynamic app shortcuts (`ShortcutManagerCompat`). Mirrors
@@ -43,9 +42,9 @@ object AppShortcutSync {
   /**
    * Tracks pinned shortcut IDs disabled in this process so re-enabling works reliably even on test
    * shadows (`ShadowShortcutManager`) that do not flip `ShortcutInfo.isEnabled` on
-   * `disableShortcuts`.
+   * `disableShortcuts`. Guarded by [shortcutManagerLock].
    */
-  private val disabledShortcutIds: MutableSet<String> = Collections.synchronizedSet(HashSet())
+  private val disabledShortcutIds: MutableSet<String> = HashSet()
 
   internal fun clearCachedStateForTests() =
     synchronized(shortcutManagerLock) {

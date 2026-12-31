@@ -577,6 +577,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           }
         bytes to items.size
       },
+      activeViewArchiveDirsProvider = { activeViewArchiveDirNamesForCleanup() },
       onSyncCleanTabState = { loading, entries, sel, focused ->
         _state.update { s ->
           fun patch(t: TabState): TabState =
@@ -2235,6 +2236,13 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     stale.remove(id)
     if (path == FsPath.CLEAN_ROOT) {
       val sNow = _state.value
+      val availableLocalRoots =
+        sNow.roots
+          .filter {
+            FsPath.isLocalFile(it.path) &&
+              !GooglebookEcosystem.isLinuxLocation(it.path, it.label, sNow.linuxRootPath)
+          }
+          .mapTo(HashSet()) { FsPath.normalize(it.path) }
       val defaultRoot =
         sNow.primaryRootPath
           ?: sNow.roots
@@ -2245,7 +2253,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             ?.path
           ?: sNow.roots.firstOrNull { FsPath.isLocalFile(it.path) }?.path
           ?: primary
-      cleanController.ensureLoaded(defaultRoot)
+      cleanController.ensureLoaded(defaultRoot, availableLocalRoots)
       return
     }
     if (path == FsPath.RECENTS_ROOT) {
@@ -3269,7 +3277,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   // ---------------------------------------------------------------- tabs
 
   fun newTab(path: String? = null, activate: Boolean = true) {
-    val t = newTabState(path ?: roots().first().path)
+    val safePath = if (picker != null && path == FsPath.CLEAN_ROOT) null else path
+    val t = newTabState(safePath ?: roots().first().path)
     if (activate) cancelAddressAutocomplete()
     _state.update { s ->
       val idx = (s.tabs.indexOfFirst { it.id == s.activeId } + 1).coerceIn(0, s.tabs.size)
@@ -3286,7 +3295,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   }
 
   fun newTabAfter(anchorTabId: Long, path: String? = null, activate: Boolean = true) {
-    val t = newTabState(path ?: roots().first().path)
+    val safePath = if (picker != null && path == FsPath.CLEAN_ROOT) null else path
+    val t = newTabState(safePath ?: roots().first().path)
     if (activate) cancelAddressAutocomplete()
     _state.update { s ->
       val anchorIdx = s.tabs.indexOfFirst { it.id == anchorTabId }
@@ -7668,36 +7678,84 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
   }
 
-  fun confirmDelete(paths: List<String>) {
+  fun confirmDelete(
+    paths: List<String>,
+    cleanExpected: Map<String, CleanExpectedTarget> = emptyMap(),
+    cleanFromReview: Boolean = false,
+  ) {
     dismissDialog()
+    if (cleanFromReview) {
+      cleanController.refreshClock()
+      if (cleanController.state.value.recommendationsStale) {
+        toast(str(com.droid.wayfinder.R.string.clean_stale_recommendations_title))
+        return
+      }
+    }
     val originals = paths.mapNotNull { trash.originalOf(it) }
+    val allowedCleanVolumes =
+      if (cleanExpected.isNotEmpty()) allowedCleanLocalVolumes() else emptyList()
     launchOp(
       title = str(com.droid.wayfinder.R.string.op_deleting),
       work = { report ->
         val knownRoots = allKnownRootPaths()
-        paths.forEach { p ->
-          if (trash.isInTrash(p)) {
-            trash.deletePermanently(p)
-          } else {
-            if (isUnsafeLocalDeleteOrTrashTarget(p, knownRoots)) {
-              throw java.io.IOException(
-                str(com.droid.wayfinder.R.string.toast_cannot_open_location),
-              )
+        if (cleanExpected.isNotEmpty()) {
+          val deleted = ArrayList<String>(paths.size)
+          var skipped = 0
+          for (p in paths) {
+            val norm = FsPath.normalize(p)
+            if (isUnsafeLocalDeleteOrTrashTarget(norm, knownRoots) || trash.isInTrash(norm)) {
+              skipped++
+              continue
             }
-            ops.deletePermanently(listOf(p), report)
+            if (!verifyCleanTargetOnDisk(norm, cleanExpected[norm], allowedCleanVolumes)) {
+              skipped++
+              continue
+            }
+            try {
+              ops.deletePermanently(listOf(norm), report)
+              deleted += norm
+            } catch (_: Exception) {
+              skipped++
+            }
           }
+          if (deleted.isNotEmpty()) {
+            pruneStagedClipboardFilesForDeletedPaths(deleted)
+          }
+          deleted to skipped
+        } else {
+          paths.forEach { p ->
+            if (trash.isInTrash(p)) {
+              trash.deletePermanently(p)
+            } else {
+              if (isUnsafeLocalDeleteOrTrashTarget(p, knownRoots)) {
+                throw java.io.IOException(
+                  str(com.droid.wayfinder.R.string.toast_cannot_open_location),
+                )
+              }
+              ops.deletePermanently(listOf(p), report)
+            }
+          }
+          pruneStagedClipboardFilesForDeletedPaths(paths + originals)
+          paths to 0
         }
-        pruneStagedClipboardFilesForDeletedPaths(paths + originals)
       },
       involvedPaths = paths,
-    ) {
-      if (undoStack.removeAll { it is Undo.Created && paths.containsAll(it.paths) }) syncUndo()
-      pruneDeletedPins(paths + originals)
-      _state.update { s ->
-        s.copy(directoryIndex = paths.fold(s.directoryIndex) { idx, p -> idx.removedWithin(p) })
+    ) { (deletedPaths, skippedCount) ->
+      if (deletedPaths.isNotEmpty()) {
+        if (undoStack.removeAll { it is Undo.Created && deletedPaths.containsAll(it.paths) })
+          syncUndo()
+        pruneDeletedPins(deletedPaths + originals)
+        _state.update { s ->
+          s.copy(
+            directoryIndex = deletedPaths.fold(s.directoryIndex) { idx, p -> idx.removedWithin(p) },
+          )
+        }
+        scanLocalMediaPaths(deletedPaths)
+        cleanController.onFilesystemMutated((deletedPaths + originals).toSet())
       }
-      scanLocalMediaPaths(paths)
-      cleanController.onFilesystemMutated((paths + originals).toSet())
+      if (skippedCount > 0 && deletedPaths.isEmpty()) {
+        toast(str(com.droid.wayfinder.R.string.clean_stale_recommendations_title))
+      }
     }
   }
 
@@ -7752,6 +7810,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       },
       involvedPaths = listOf(FsPath.TRASH_ROOT),
     ) {
+      cleanController.onTrashMetadataChanged()
       toast(str(com.droid.wayfinder.R.string.toast_trash_emptied))
     }
   }
@@ -12116,19 +12175,77 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     return false
   }
 
+  private fun activeViewArchiveDirNamesForCleanup(): Set<String> {
+    val active = LinkedHashSet<String>()
+    active.addAll(com.droid.wayfinder.MainActivity.activeViewArchiveDirNames())
+    val viewArchiveRoot = FsPath.normalize(File(app.cacheDir, "view-archive").path)
+    val prefix = "$viewArchiveRoot/"
+    val s = _state.value
+    val openPaths = buildList {
+      s.tabs.forEach { add(it.path) }
+      s.secondary?.let { add(it.path) }
+      s.quickLook?.let { add(it) }
+    }
+    for (p in openPaths) {
+      val outer = FsPath.zipSplit(p)?.first ?: p
+      val normOuter = FsPath.normalize(outer)
+      if (normOuter.startsWith(prefix)) {
+        val reqDir = normOuter.removePrefix(prefix).substringBefore('/')
+        if (reqDir.isNotEmpty()) active += reqDir
+      }
+    }
+    return active
+  }
+
+  private fun allowedCleanLocalVolumes(): List<String> =
+    _state.value.roots
+      .filter {
+        FsPath.isLocalFile(it.path) &&
+          !GooglebookEcosystem.isLinuxLocation(it.path, it.label, _state.value.linuxRootPath)
+      }
+      .map { FsPath.normalize(it.path) }
+      .ifEmpty { listOf(FsPath.normalize(primary)) }
+
+  private fun verifyCleanTargetOnDisk(
+    path: String,
+    expected: CleanExpectedTarget?,
+    allowedVolumes: List<String>,
+  ): Boolean {
+    val norm = FsPath.normalize(path)
+    val containingVol =
+      allowedVolumes.firstOrNull { vol -> norm != vol && FsPath.isWithin(vol, norm) }
+        ?: return false
+    if (com.droid.wayfinder.data.StorageAnalyzer.hasSymlinkAncestorWithin(norm, containingVol))
+      return false
+    val attrs =
+      try {
+        java.nio.file.Files.readAttributes(
+          java.nio.file.Paths.get(norm),
+          java.nio.file.attribute.BasicFileAttributes::class.java,
+          java.nio.file.LinkOption.NOFOLLOW_LINKS,
+        )
+      } catch (_: Exception) {
+        return false
+      }
+    if (attrs.isSymbolicLink || attrs.isOther) return false
+    if (expected != null) {
+      if (attrs.isDirectory != expected.isDir) return false
+      if (!expected.isDir) {
+        if (!attrs.isRegularFile) return false
+        if (attrs.size() != expected.size) return false
+        val diskMod = attrs.lastModifiedTime().toMillis().coerceAtLeast(0L)
+        if (expected.modified > 0L && diskMod != expected.modified) return false
+      }
+    }
+    return true
+  }
+
   private fun sanitizeCleanActionPaths(
     paths: List<String>,
     allowTrashItems: Boolean = false,
   ): List<String> {
     if (picker != null || paths.isEmpty()) return emptyList()
-    val allowedVolumes =
-      _state.value.roots
-        .filter {
-          FsPath.isLocalFile(it.path) &&
-            !GooglebookEcosystem.isLinuxLocation(it.path, it.label, _state.value.linuxRootPath)
-        }
-        .map { FsPath.normalize(it.path) }
-        .ifEmpty { listOf(FsPath.normalize(primary)) }
+    val allowedVolumes = allowedCleanLocalVolumes()
     return paths
       .asSequence()
       .filter { it.isNotBlank() && !it.contains('\u0000') }
@@ -12143,29 +12260,141 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       .toList()
   }
 
-  fun cleanMovePathsToTrash(paths: List<String>) {
-    val valid = sanitizeCleanActionPaths(paths, allowTrashItems = false)
-    if (valid.isNotEmpty()) {
-      moveToTrash(valid)
+  private fun moveCleanPathsToTrashResilient(
+    validPaths: List<String>,
+    expectedByPath: Map<String, CleanExpectedTarget>,
+  ) {
+    val allowedVolumes = allowedCleanLocalVolumes()
+    launchOp(
+      str(com.droid.wayfinder.R.string.op_moving_to_trash),
+      { _ ->
+        val knownRoots = allKnownRootPaths()
+        val trashed = ArrayList<com.droid.wayfinder.data.Trashed>(validPaths.size)
+        var skipped = 0
+        for (p in validPaths) {
+          if (isUnsafeLocalDeleteOrTrashTarget(p, knownRoots) || trash.isInTrash(p)) {
+            skipped++
+            continue
+          }
+          if (!verifyCleanTargetOnDisk(p, expectedByPath[p], allowedVolumes)) {
+            skipped++
+            continue
+          }
+          try {
+            trashed.addAll(trash.moveToTrash(listOf(p)))
+          } catch (_: Exception) {
+            skipped++
+          }
+        }
+        if (trashed.isNotEmpty()) {
+          pruneStagedClipboardFilesForDeletedPaths(trashed.map { it.original })
+        }
+        trashed to skipped
+      },
+    ) { (res, skippedCount) ->
+      if (res.isNotEmpty()) {
+        record(Undo.TrashOp(res))
+        val trashedPaths = res.map { it.original }
+        _state.update { s ->
+          s.copy(
+            directoryIndex = trashedPaths.fold(s.directoryIndex) { idx, p -> idx.removedWithin(p) },
+          )
+        }
+        scanLocalMediaPaths(trashedPaths)
+        cleanController.onFilesystemMutated(trashedPaths.toSet())
+        toast(
+          if (res.size == 1)
+            str(
+              com.droid.wayfinder.R.string.toast_moved_single_to_trash,
+              FsPath.name(res[0].original),
+            )
+          else icuStr(com.droid.wayfinder.R.string.toast_moved_many_to_trash_plural, res.size),
+          undo = true,
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+          com.droid.wayfinder.widget.CollectionWidgetProvider.refreshAll(app)
+          com.droid.wayfinder.widget.ShortcutWidgetProvider.refreshAll(app)
+        }
+      } else if (skippedCount > 0) {
+        toast(str(com.droid.wayfinder.R.string.clean_stale_recommendations_title))
+      }
     }
   }
 
-  fun cleanRequestPermanentDelete(paths: List<String>) {
-    val valid = sanitizeCleanActionPaths(paths, allowTrashItems = false)
-    if (valid.isNotEmpty()) {
-      showDialog(Dialog.Delete(valid))
+  fun cleanMovePathsToTrash(paths: List<String>, fromReview: Boolean = false) {
+    if (picker != null) return
+    cleanController.refreshClock()
+    val cState = cleanController.state.value
+    if (fromReview && cState.recommendationsStale) {
+      toast(str(com.droid.wayfinder.R.string.clean_stale_recommendations_title))
+      return
     }
+    val valid = sanitizeCleanActionPaths(paths, allowTrashItems = false)
+    if (valid.isEmpty()) return
+    val expectedByPath = HashMap<String, CleanExpectedTarget>(valid.size)
+    for (p in valid) {
+      cleanController.expectedTargetFor(p)?.let { expectedByPath[p] = it }
+    }
+    moveCleanPathsToTrashResilient(valid, expectedByPath)
+  }
+
+  fun cleanRequestPermanentDelete(paths: List<String>, fromReview: Boolean = false) {
+    if (picker != null) return
+    cleanController.refreshClock()
+    val cState = cleanController.state.value
+    if (fromReview && cState.recommendationsStale) {
+      toast(str(com.droid.wayfinder.R.string.clean_stale_recommendations_title))
+      return
+    }
+    val valid = sanitizeCleanActionPaths(paths, allowTrashItems = false)
+    if (valid.isEmpty()) return
+    val expectedByPath = HashMap<String, CleanExpectedTarget>(valid.size)
+    for (p in valid) {
+      cleanController.expectedTargetFor(p)?.let { expectedByPath[p] = it }
+    }
+    val activeCard = cState.activeReviewCard
+    val allSelectedGroups =
+      if (activeCard?.id == com.droid.wayfinder.data.CleanCategoryId.DuplicateFiles) {
+        com.droid.wayfinder.data.CleanRecommendations.countGroupsWithAllCopiesSelected(
+          activeCard.duplicateGroups,
+          valid.toSet(),
+        )
+      } else {
+        0
+      }
+    val warningNote =
+      if (allSelectedGroups > 0) {
+        icuStr(
+          com.droid.wayfinder.R.string.clean_dup_all_selected_warning_plural,
+          allSelectedGroups,
+        )
+      } else {
+        null
+      }
+    showDialog(
+      Dialog.Delete(
+        paths = valid,
+        cleanExpected = expectedByPath,
+        cleanFromReview = fromReview,
+        warningNote = warningNote,
+      ),
+    )
   }
 
   fun executeCleanReviewAction(
     pathsToTrash: List<String>,
     clearAppCache: Boolean,
-    emptyTrash: Boolean,
+    emptyTrash: Boolean = false,
   ) {
     if (picker != null) return
+    cleanController.refreshClock()
+    if (cleanController.state.value.recommendationsStale) {
+      toast(str(com.droid.wayfinder.R.string.clean_stale_recommendations_title))
+      return
+    }
     if (clearAppCache) {
       cleanController.clearAppStagedCacheNow { freed ->
-        if (pathsToTrash.isEmpty() && !emptyTrash && freed > 0L) {
+        if (pathsToTrash.isEmpty() && freed > 0L) {
           toast(
             str(
               com.droid.wayfinder.R.string.clean_toast_cleaned_size,
@@ -12175,11 +12404,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
       }
     }
-    if (emptyTrash) {
-      emptyTrash()
-    }
     if (pathsToTrash.isNotEmpty()) {
-      cleanMovePathsToTrash(pathsToTrash)
+      cleanMovePathsToTrash(pathsToTrash, fromReview = true)
     }
   }
 
@@ -12189,12 +12415,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
   fun previewPathInQuickLook(path: String) {
     val t = tab
+    val snap = cleanController.state.value.snapshot
     val existingEntry =
       t.entries.firstOrNull { it.path == path }
-        ?: cleanController.state.value.snapshot
-          ?.files
-          ?.firstOrNull { it.path == path }
-          ?.toFileEntry()
+        ?: snap?.files?.firstOrNull { it.path == path }?.toFileEntry()
+        ?: snap?.rootNode?.findNode(path)?.takeUnless { it.isCoalescedFiles }?.toFileEntry()
     if (existingEntry != null && t.entries.none { it.path == path }) {
       updateTab(t.id) { cur ->
         cur.copy(entries = listOf(existingEntry) + cur.entries, focused = path)

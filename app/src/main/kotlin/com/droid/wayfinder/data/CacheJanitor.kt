@@ -27,6 +27,7 @@ object CacheJanitor {
       "thumbs",
       "apk-inspect",
       "zip-stage",
+      "clean-cache",
     )
   private val ENCRYPTED_SUBDIRS = listOf("zip-open/enc", "picker/enc")
   private val SESSION_SCOPED_SUBDIRS = listOf("zip-open/enc", "zip-stage")

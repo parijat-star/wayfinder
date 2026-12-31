@@ -121,19 +121,36 @@ data class DiskNode(
     )
 
   /**
-   * Finds the directory node at [targetPath] within this tree, or `null` if absent or a regular
-   * file.
+   * Finds the directory node at [targetPath] within this tree iteratively, or `null` if absent or a
+   * regular file.
    */
-  fun findDirNode(targetPath: String): DiskNode? {
-    if (!isDir) return null
+  fun findDirNode(targetPath: String): DiskNode? = findNode(targetPath)?.takeIf { it.isDir }
+
+  /**
+   * Finds any directory or non-coalesced regular file node at [targetPath] iteratively within this
+   * tree, so Quick Look and Clean TOCTOU checks can resolve nested non-candidate files even after
+   * snapshot compaction.
+   */
+  fun findNode(targetPath: String): DiskNode? {
     val normTarget = FsPath.normalize(targetPath)
-    val normSelf = FsPath.normalize(path)
-    if (normSelf == normTarget) return this
-    if (!FsPath.isWithin(normSelf, normTarget)) return null
-    for (child in children) {
-      if (child.isDir && FsPath.isWithin(child.path, normTarget)) {
-        return child.findDirNode(normTarget)
+    var cur: DiskNode? = this
+    var depth = 0
+    while (cur != null && depth <= FsPath.MAX_DEPTH + 4) {
+      val normSelf = FsPath.normalize(cur.path)
+      if (!cur.isCoalescedFiles && normSelf == normTarget) return cur
+      if (!cur.isDir || !FsPath.isWithin(normSelf, normTarget)) return null
+      var next: DiskNode? = null
+      for (child in cur.children) {
+        if (child.isCoalescedFiles) continue
+        val normChild = FsPath.normalize(child.path)
+        if (normChild == normTarget) return child
+        if (child.isDir && FsPath.isWithin(normChild, normTarget)) {
+          next = child
+          break
+        }
       }
+      cur = next
+      depth++
     }
     return null
   }
@@ -198,24 +215,27 @@ data class StorageSnapshot(
       )
     }
     val normalizedRemoved = removedPaths.map { FsPath.normalize(it) }.filter { it.isNotBlank() }
+    val normRoot = FsPath.normalize(rootPath)
     fun isRemovedPath(p: String): Boolean = normalizedRemoved.any { rem -> FsPath.isWithin(rem, p) }
     fun isRemovedFile(f: ScannedFile): Boolean = normalizedRemoved.any { rem ->
       f.matchesWithin(rem)
     }
 
-    fun pruneNode(node: DiskNode): DiskNode? {
-      if (
-        !node.isCoalescedFiles &&
-          isRemovedPath(node.path) &&
-          FsPath.normalize(node.path) != FsPath.normalize(rootPath)
-      ) {
+    val removedIndividualPaths = HashSet<String>()
+    val removedFiles = files.filter { isRemovedFile(it) }
+
+    fun pruneNode(node: DiskNode, depth: Int): DiskNode? {
+      if (depth > FsPath.MAX_DEPTH + 4) return node
+      val normNode = FsPath.normalize(node.path)
+      if (!node.isCoalescedFiles && isRemovedPath(normNode) && normNode != normRoot) {
+        if (!node.isDir) removedIndividualPaths += normNode
         return null
       }
       if (!node.isDir) return node
       var changed = false
       val keptChildren = ArrayList<DiskNode>(node.children.size)
       for (child in node.children) {
-        val pruned = pruneNode(child)
+        val pruned = pruneNode(child, depth + 1)
         if (pruned !== child) changed = true
         if (pruned != null && (!pruned.isDir || pruned.children.isNotEmpty() || pruned.size > 0L)) {
           keptChildren += pruned
@@ -239,8 +259,67 @@ data class StorageSnapshot(
       )
     }
 
-    val updatedRoot =
-      pruneNode(rootNode) ?: rootNode.copy(size = 0L, fileCount = 0, children = emptyList())
+    var updatedRoot =
+      pruneNode(rootNode, 0) ?: rootNode.copy(size = 0L, fileCount = 0, children = emptyList())
+
+    // Also subtract removed files that had been compacted into a directory's coalesced tail bucket.
+    data class CoalescedDelta(var bytes: Long = 0L, var count: Int = 0)
+    val coalescedAdjustments = HashMap<Pair<String, FileKind>, CoalescedDelta>()
+    for (f in removedFiles) {
+      val fPath = FsPath.normalize(f.path)
+      if (fPath in removedIndividualPaths) continue
+      val pDir = FsPath.normalize(f.parentPath)
+      if (isRemovedPath(pDir) && pDir != normRoot) continue
+      val d = coalescedAdjustments.getOrPut(pDir to f.kind) { CoalescedDelta() }
+      d.bytes = StorageAnalyzer.saturatingAdd(d.bytes, f.size)
+      d.count = (d.count.toLong() + 1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+    if (coalescedAdjustments.isNotEmpty()) {
+      val targetDirs = coalescedAdjustments.keys.mapTo(HashSet()) { it.first }
+      fun adjustCoalesced(node: DiskNode, depth: Int): DiskNode {
+        if (!node.isDir || depth > FsPath.MAX_DEPTH + 4) return node
+        val normNode = FsPath.normalize(node.path)
+        val relevantSubtree = targetDirs.any { d -> FsPath.isWithin(normNode, d) }
+        if (!relevantSubtree) return node
+        var changed = false
+        val nextChildren = ArrayList<DiskNode>(node.children.size)
+        for (child in node.children) {
+          if (child.isCoalescedFiles && normNode in targetDirs) {
+            val delta = coalescedAdjustments[normNode to child.kind]
+            if (delta != null && (delta.bytes > 0L || delta.count > 0)) {
+              changed = true
+              val remBytes = (child.size - delta.bytes).coerceAtLeast(0L)
+              val remCount = (child.fileCount - delta.count).coerceAtLeast(0)
+              if (remCount > 0 && remBytes > 0L) {
+                nextChildren += child.copy(size = remBytes, fileCount = remCount)
+              }
+              continue
+            }
+          }
+          val adj = if (child.isDir) adjustCoalesced(child, depth + 1) else child
+          if (adj !== child) changed = true
+          if (!adj.isDir || adj.children.isNotEmpty() || adj.size > 0L) {
+            nextChildren += adj
+          } else {
+            changed = true
+          }
+        }
+        if (!changed) return node
+        nextChildren.sortWith(StorageAnalyzer.NODE_SIZE_COMPARATOR)
+        var totalBytes = 0L
+        var totalFiles = 0
+        for (c in nextChildren) {
+          totalBytes = StorageAnalyzer.saturatingAdd(totalBytes, c.size)
+          totalFiles =
+            (totalFiles.toLong() + c.fileCount.toLong())
+              .coerceAtMost(Int.MAX_VALUE.toLong())
+              .toInt()
+        }
+        return node.copy(size = totalBytes, fileCount = totalFiles, children = nextChildren)
+      }
+      updatedRoot = adjustCoalesced(updatedRoot, 0)
+    }
+
     val updatedFiles = files.filterNot { isRemovedFile(it) }
     return copy(
       rootNode = updatedRoot,
@@ -269,7 +348,7 @@ object StorageAnalyzer {
   private val SAFE_IMMEDIATE_CACHE_SUBDIRS = listOf("thumbs", "apk-inspect")
   private val SAFE_STAGED_OPEN_SUBDIRS = listOf("remote-open", "view-archive")
   private val SAFE_PARTIAL_CACHE_SUBDIRS = listOf("zip-open", "picker")
-  private val CLOUD_TEMP_PREFIXES = listOf("wf-gdrive", "wf-onedrive", "wf-dropbox")
+  private val CLOUD_TEMP_PREFIXES = listOf("wf-gdrive", "wf-onedrive", "wf-dropbox", "wf-dav")
   private const val CLOUD_TEMP_SUFFIX = ".part"
   private const val ACTIVE_CLOUD_TEMP_GRACE_MS = 60_000L
 
@@ -294,7 +373,44 @@ object StorageAnalyzer {
   private fun isForbiddenOrPrivate(path: String, privateDirs: List<String>): Boolean {
     if (path == "/" || path.isEmpty()) return true
     if (RecentFiles.FORBIDDEN_SYSTEM_PREFIXES.any { FsPath.isWithin(it, path) }) return true
+    if (DirectoryIndex.hasRestrictedAndroidAppSegment(path)) return true
     if (privateDirs.any { FsPath.isWithin(it, path) }) return true
+    return false
+  }
+
+  /**
+   * Returns `true` if [path] or any ancestor component strictly beneath [rootPath] is a symbolic
+   * link, or if [path]'s canonical target escapes [canonicalRoot] (defense-in-depth against
+   * ancestor-swap TOCTOU).
+   */
+  internal fun hasSymlinkAncestorWithin(
+    path: String,
+    rootPath: String,
+    canonicalRoot: String? = null,
+  ): Boolean {
+    if (path.isEmpty() || path.contains('\u0000')) return true
+    val normPath = FsPath.normalize(path)
+    val normRoot = FsPath.normalize(rootPath)
+    if (normRoot.isNotBlank() && !FsPath.isWithin(normRoot, normPath)) return true
+    var cur: String? = normPath
+    var steps = 0
+    while (cur != null && steps++ <= FsPath.MAX_DEPTH + 4) {
+      if (FileInfo.isSymlink(cur)) return true
+      if (normRoot.isNotBlank() && cur == normRoot) break
+      val next = FsPath.parent(cur)
+      if (next == null || next == cur) break
+      cur = next
+    }
+    val expectedCanonRoot =
+      canonicalRoot
+        ?: normRoot
+          .takeIf { it.isNotBlank() }
+          ?.let { runCatching { FsPath.normalize(File(it).canonicalPath) }.getOrNull() }
+    if (expectedCanonRoot != null) {
+      val canonPath =
+        runCatching { FsPath.normalize(File(normPath).canonicalPath) }.getOrNull() ?: return true
+      if (!FsPath.isWithin(expectedCanonRoot, canonPath)) return true
+    }
     return false
   }
 
@@ -489,6 +605,8 @@ object StorageAnalyzer {
     }
 
     val visitedCanonicalDirs = HashSet<String>().apply { add(canonicalRoot) }
+    val visitedDirFileKeys = HashSet<Any>().apply { rootAttrs.fileKey()?.let { add(it) } }
+    val visitedFileKeys = HashSet<Any>()
     val allFiles = ArrayList<ScannedFile>(1024)
     var dirsScanned = 0
     var filesScanned = 0
@@ -519,7 +637,6 @@ object StorageAnalyzer {
         lower.endsWith(".part") ||
         lower.endsWith(".log") ||
         lower.startsWith(".thumbdata") ||
-        lower.startsWith(".trashed-") ||
         lower == "thumbs.db" ||
         lower == ".ds_store"
     }
@@ -534,36 +651,44 @@ object StorageAnalyzer {
 
     fun populateFrameFromDisk(dirFile: File, frame: DirBuildFrame) {
       if (!isActive() || dirsScanned >= maxDirs) return
-      dirsScanned++
-      val childPaths: List<Path> =
-        try {
-          Files.newDirectoryStream(dirFile.toPath()).use { stream ->
-            val list = ArrayList<Path>()
-            for (p in stream) list.add(p)
-            list
+      // Re-verify directory is still a non-symlink confined inside canonicalRoot before opening its
+      // stream (TOCTOU).
+      if (frame.depth > 0) {
+        val curDirAttrs =
+          runCatching {
+            Files.readAttributes(
+              dirFile.toPath(),
+              BasicFileAttributes::class.java,
+              LinkOption.NOFOLLOW_LINKS,
+            )
           }
-        } catch (_: Exception) {
-          dirFile.listFiles()?.map { it.toPath() } ?: return
-        }
+            .getOrNull() ?: return
+        if (!curDirAttrs.isDirectory || curDirAttrs.isSymbolicLink) return
+        val curCanon = runCatching { FsPath.normalize(dirFile.canonicalPath) }.getOrNull() ?: return
+        if (
+          !FsPath.isWithin(canonicalRoot, curCanon) || isForbiddenOrPrivate(curCanon, normPrivate)
+        )
+          return
+      }
+      dirsScanned++
 
       val isAndroidDirAtRoot = frame.depth == 1 && frame.name.equals("Android", ignoreCase = true)
-
       val framePathPrefix = if (frame.path == "/") "/" else "${frame.path}/"
-      for (childPath in childPaths) {
-        if (!isActive()) break
-        val childName = childPath.fileName?.toString() ?: continue
-        if (!FsPath.isSafeName(childName)) continue
+
+      fun processChildPath(childPath: Path) {
+        val childName = childPath.fileName?.toString() ?: return
+        if (!FsPath.isSafeName(childName)) return
         val childHidden = childName.startsWith('.')
-        if (!includeHidden && childHidden) continue
+        if (!includeHidden && childHidden) return
         if (
           isAndroidDirAtRoot &&
             (childName.equals("data", ignoreCase = true) ||
               childName.equals("obb", ignoreCase = true))
         ) {
-          continue
+          return
         }
 
-        if (framePathPrefix.length + childName.length > MAX_PATH_CHARS) continue
+        if (framePathPrefix.length + childName.length > MAX_PATH_CHARS) return
 
         val attrs =
           try {
@@ -573,24 +698,26 @@ object StorageAnalyzer {
               LinkOption.NOFOLLOW_LINKS,
             )
           } catch (_: Exception) {
-            continue
+            return
           }
-        if (attrs.isSymbolicLink) continue
+        if (attrs.isSymbolicLink) return
 
         val modMs = attrs.lastModifiedTime().toMillis().coerceAtLeast(0L)
         val childHasHiddenAncestor = frame.hasHiddenAncestor || childHidden
 
         if (attrs.isDirectory) {
-          if (frame.depth + 1 > FsPath.MAX_DEPTH || dirsScanned >= maxDirs) continue
+          if (frame.depth + 1 > FsPath.MAX_DEPTH || dirsScanned >= maxDirs) return
           val fullPath = framePathPrefix + childName
-          if (isForbiddenOrPrivate(fullPath, normPrivate) || skipPath(fullPath)) continue
-          if (DirectoryIndex.hasRestrictedAndroidAppSegment(fullPath)) continue
+          if (isForbiddenOrPrivate(fullPath, normPrivate) || skipPath(fullPath)) return
+          if (DirectoryIndex.hasRestrictedAndroidAppSegment(fullPath)) return
           val childFile = childPath.toFile()
           val canonDir =
-            runCatching { FsPath.normalize(childFile.canonicalPath) }.getOrNull() ?: continue
-          if (isForbiddenOrPrivate(canonDir, normPrivate)) continue
-          if (!FsPath.isWithin(canonicalRoot, canonDir)) continue
-          if (!visitedCanonicalDirs.add(canonDir)) continue
+            runCatching { FsPath.normalize(childFile.canonicalPath) }.getOrNull() ?: return
+          if (isForbiddenOrPrivate(canonDir, normPrivate)) return
+          if (!FsPath.isWithin(canonicalRoot, canonDir)) return
+          val dirKey = attrs.fileKey()
+          if (dirKey != null && !visitedDirFileKeys.add(dirKey)) return
+          if (!visitedCanonicalDirs.add(canonDir)) return
           val subGroup = if (frame.depth == 0) fullPath else frame.topGroupDir
           frame.pendingSubdirs.addLast(
             PendingSubdir(
@@ -605,7 +732,11 @@ object StorageAnalyzer {
             ),
           )
         } else if (attrs.isRegularFile) {
-          if (filesScanned >= maxFiles) continue
+          if (filesScanned >= maxFiles) return
+          // Deduplicate hardlinks by (st_dev, st_ino) so linked files are neither double-counted
+          // nor flagged as duplicates.
+          val fileKey = attrs.fileKey()
+          if (fileKey != null && !visitedFileKeys.add(fileKey)) return
           val size = attrs.size().coerceAtLeast(0L)
           val kind = FileKind.fromName(childName)
           filesScanned++
@@ -656,6 +787,20 @@ object StorageAnalyzer {
           if ((filesScanned and 0x7F) == 0) {
             maybeEmitProgress(frame.name)
           }
+        }
+      }
+
+      try {
+        Files.newDirectoryStream(dirFile.toPath()).use { stream ->
+          for (childPath in stream) {
+            if (!isActive()) break
+            processChildPath(childPath)
+          }
+        }
+      } catch (_: Exception) {
+        dirFile.listFiles()?.forEach { child ->
+          if (!isActive()) return@forEach
+          processChildPath(child.toPath())
         }
       }
     }
@@ -755,13 +900,24 @@ object StorageAnalyzer {
     cacheDir: File,
     nowMs: Long = System.currentTimeMillis(),
     preserveRecentPickerAndCloudPart: Boolean = true,
+    activeViewArchiveDirs: Set<String> = emptySet(),
   ): Long {
     if (!cacheDir.isDirectory || FileInfo.isSymlink(cacheDir.path)) return 0L
     var total = 0L
-    for (sub in SAFE_IMMEDIATE_CACHE_SUBDIRS + SAFE_STAGED_OPEN_SUBDIRS) {
+    for (sub in SAFE_IMMEDIATE_CACHE_SUBDIRS) {
       val dir = File(cacheDir, sub)
       if (!FileInfo.isSymlink(dir.path)) {
         total = saturatingAdd(total, measureTreeNoFollow(dir))
+      }
+    }
+    for (sub in SAFE_STAGED_OPEN_SUBDIRS) {
+      val base = File(cacheDir, sub)
+      if (!base.isDirectory || FileInfo.isSymlink(base.path)) continue
+      base.listFiles()?.forEach { child ->
+        if (FileInfo.isSymlink(child.path)) return@forEach
+        if (sub == "remote-open" && child.name == "clipboard") return@forEach
+        if (sub == "view-archive" && child.name in activeViewArchiveDirs) return@forEach
+        total = saturatingAdd(total, measureTreeNoFollow(child))
       }
     }
     for (sub in SAFE_PARTIAL_CACHE_SUBDIRS) {
@@ -799,22 +955,37 @@ object StorageAnalyzer {
 
   /**
    * Deletes safely clearable staged cache files from [cacheDir] while preserving active encrypted
-   * session subtrees (`zip-open/enc`, `picker/enc`, `zip-stage`), recent file-picker handoffs, and
+   * session subtrees (`zip-open/enc`, `picker/enc`, `zip-stage`), staged clipboard payloads
+   * (`remote-open/clipboard`), currently open `view-archive` dirs, recent file-picker handoffs, and
    * in-flight cloud upload `.part` buffers, returning the bytes reclaimed.
    */
   fun clearSafeAppCache(
     cacheDir: File,
     nowMs: Long = System.currentTimeMillis(),
     preserveRecentPickerAndCloudPart: Boolean = true,
+    activeViewArchiveDirs: Set<String> = emptySet(),
   ): Long {
     if (!cacheDir.isDirectory || FileInfo.isSymlink(cacheDir.path)) return 0L
     var reclaimed = 0L
-    for (sub in SAFE_IMMEDIATE_CACHE_SUBDIRS + SAFE_STAGED_OPEN_SUBDIRS) {
+    for (sub in SAFE_IMMEDIATE_CACHE_SUBDIRS) {
       val dir = File(cacheDir, sub)
       if (FileInfo.isSymlink(dir.path)) continue
       val bytes = measureTreeNoFollow(dir)
       if (bytes > 0L && FileInfo.deleteTree(dir)) {
         reclaimed = saturatingAdd(reclaimed, bytes)
+      }
+    }
+    for (sub in SAFE_STAGED_OPEN_SUBDIRS) {
+      val base = File(cacheDir, sub)
+      if (!base.isDirectory || FileInfo.isSymlink(base.path)) continue
+      base.listFiles()?.forEach { child ->
+        if (FileInfo.isSymlink(child.path)) return@forEach
+        if (sub == "remote-open" && child.name == "clipboard") return@forEach
+        if (sub == "view-archive" && child.name in activeViewArchiveDirs) return@forEach
+        val bytes = measureTreeNoFollow(child)
+        if (bytes > 0L && FileInfo.deleteTree(child)) {
+          reclaimed = saturatingAdd(reclaimed, bytes)
+        }
       }
     }
     for (sub in SAFE_PARTIAL_CACHE_SUBDIRS) {

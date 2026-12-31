@@ -448,4 +448,87 @@ class CleanRecommendationsTest {
     assertEquals(0L, repWithBoth.cardById(CleanCategoryId.JunkFiles)!!.includesTrashBytes)
     assertEquals(540_010_000L, repWithBoth.totalUniqueReclaimableBytes)
   }
+
+  @Test
+  fun junkRulesExcludeMediaStoreTrashNomediaUserTempFoldersFreshTmpAndHardlinks() {
+    val root = tmp.newFolder("storage_junk_safety")
+    val dcimDir = File(root, "DCIM").apply { mkdirs() }
+    val thumbsDir = File(root, "DCIM/.thumbnails").apply { mkdirs() }
+    val userTempDir = File(root, "Documents/Temp").apply { mkdirs() }
+    val dotCacheDir = File(root, "App/.cache").apply { mkdirs() }
+
+    val mediaStoreTrashed =
+      File(dcimDir, ".trashed-1790000000-IMG_001.jpg").apply {
+        writeBytes(ByteArray(8_192))
+        setLastModified(nowMs - 5 * dayMs)
+      }
+    val nomedia =
+      File(thumbsDir, ".nomedia").apply {
+        writeBytes(ByteArray(16))
+        setLastModified(nowMs - 5 * dayMs)
+      }
+    val taxesInTemp =
+      File(userTempDir, "taxes.pdf").apply {
+        writeBytes(ByteArray(4_096) { (it + 1).toByte() })
+        setLastModified(nowMs - 10 * dayMs)
+      }
+    val freshTmp =
+      File(root, "Documents/save.tmp").apply {
+        writeBytes(ByteArray(4_096) { (it + 2).toByte() })
+        setLastModified(nowMs - 60_000L) // 1 minute old -> active atomic save!
+      }
+    val freshDotCache =
+      File(dotCacheDir, "live.dat").apply {
+        writeBytes(ByteArray(4_096) { (it + 3).toByte() })
+        setLastModified(nowMs - 60_000L)
+      }
+    val staleDotCache =
+      File(dotCacheDir, "old.dat").apply {
+        writeBytes(ByteArray(4_096) { (it + 4).toByte() })
+        setLastModified(nowMs - 3 * dayMs)
+      }
+
+    // Also test hardlink deduplication (when supported by filesystem)
+    val picturesDir = File(root, "Pictures").apply { mkdirs() }
+    val hardA =
+      File(picturesDir, "hard_a.bin").apply {
+        writeBytes(ByteArray(16_384) { (it * 7).toByte() })
+        setLastModified(nowMs - 2 * dayMs)
+      }
+    val hardB = File(picturesDir, "hard_b.bin")
+    val hardLinked = runCatching {
+      java.nio.file.Files.createLink(hardB.toPath(), hardA.toPath())
+      true
+    }
+      .getOrDefault(false)
+
+    val snap = StorageAnalyzer.scan(rootPath = root.path, nowMs = nowMs)
+    val rep = CleanRecommendations.analyze(snapshot = snap, nowMs = nowMs)
+    val junkPaths =
+      rep.cardById(CleanCategoryId.JunkFiles)?.files?.map { it.path }?.toSet().orEmpty()
+
+    assertFalse(
+      ".trashed-* MediaStore Trash must NEVER be flagged as junk",
+      mediaStoreTrashed.path in junkPaths,
+    )
+    assertFalse(".nomedia in .thumbnails must NEVER be flagged as junk", nomedia.path in junkPaths)
+    assertFalse(
+      "User Documents/Temp/taxes.pdf must NEVER be flagged as junk",
+      taxesInTemp.path in junkPaths,
+    )
+    assertFalse("Fresh (<24h) .tmp file must NOT be flagged as junk", freshTmp.path in junkPaths)
+    assertFalse(
+      "Fresh (<24h) .cache file must NOT be flagged as junk",
+      freshDotCache.path in junkPaths,
+    )
+    assertTrue(
+      "Stale (>24h) .cache file should be flagged as junk",
+      staleDotCache.path in junkPaths,
+    )
+
+    if (hardLinked) {
+      val dupCard = rep.cardById(CleanCategoryId.DuplicateFiles)
+      assertNull("Hardlinks to the same inode must NOT be reported as duplicates", dupCard)
+    }
+  }
 }

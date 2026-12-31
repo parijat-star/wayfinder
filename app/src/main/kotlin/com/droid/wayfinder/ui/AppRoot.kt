@@ -1125,11 +1125,23 @@ fun AppRoot(vm: BrowserViewModel) {
               return true
             }
             k == Key.A && !shift -> {
-              vm.selectAll()
+              if (tab.path == FsPath.CLEAN_ROOT) {
+                if (vm.cleanController.state.value.activeReviewCard != null) {
+                  vm.cleanController.selectAllReviewPaths()
+                }
+              } else {
+                vm.selectAll()
+              }
               return true
             }
             k == Key.A -> {
-              vm.clearSelection()
+              if (tab.path == FsPath.CLEAN_ROOT) {
+                if (vm.cleanController.state.value.activeReviewCard != null) {
+                  vm.cleanController.clearReviewSelection()
+                }
+              } else {
+                vm.clearSelection()
+              }
               return true
             }
             k == Key.C && shift -> {
@@ -1264,7 +1276,7 @@ fun AppRoot(vm: BrowserViewModel) {
         if (focusCoord.nonListZoneFocused) {
           when (k) {
             Key.F2 -> {
-              vm.requestRename()
+              if (tab.path != FsPath.CLEAN_ROOT) vm.requestRename()
               return true
             }
             Key.F3 -> {
@@ -1296,7 +1308,7 @@ fun AppRoot(vm: BrowserViewModel) {
 
         val cols = if (tab.viewMode == ViewMode.Grid) st.gridColumns else 1
         when (k) {
-          Key.F2 -> vm.requestRename()
+          Key.F2 -> if (tab.path != FsPath.CLEAN_ROOT) vm.requestRename()
           Key.F3 -> vm.toggleDualPane()
           Key.F5 -> if (st.dualPane) vm.transferToOtherPane(move = false) else vm.refresh()
           Key.F6 ->

@@ -33,8 +33,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.ArrowUpward
-import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.CloseFullscreen
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteForever
@@ -91,6 +91,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -99,12 +100,15 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.graphics.withClip
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.DiskNode
@@ -288,7 +292,7 @@ internal fun CleanTreemapCard(
             }
             if (!isLast) {
               Icon(
-                Icons.Outlined.ChevronRight,
+                Icons.AutoMirrored.Outlined.KeyboardArrowRight,
                 null,
                 Modifier.size(16.dp),
                 tint = cs.onSurfaceVariant,
@@ -323,7 +327,12 @@ internal fun CleanTreemapCard(
             mutableStateOf<TreemapTile?>(null)
           }
         var selectedSceneTile by
-          remember(zoomNode.path, cleanState.selectedTreemapPath, cleanState.snapshotGeneration) {
+          remember(
+            zoomNode.path,
+            cleanState.selectedTreemapPath,
+            cleanState.selectedTreemapKey,
+            cleanState.snapshotGeneration,
+          ) {
             mutableStateOf<TreemapTile?>(null)
           }
         val rootFilesLabel = stringResource(R.string.clean_root_files_label)
@@ -460,6 +469,7 @@ private fun TreemapInteractiveSurface(
   val cs = MaterialTheme.colorScheme
   val isDark = LocalIsDarkTheme.current
   val density = LocalDensity.current
+  val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
   val vc = LocalViewConfiguration.current
   val rootFilesLabel = stringResource(R.string.clean_root_files_label)
   val smallerFilesLabelProvider =
@@ -467,6 +477,20 @@ private fun TreemapInteractiveSurface(
       icuStringResource(R.string.clean_smaller_files_plural, count)
     }
   val mapA11yDesc = stringResource(R.string.clean_tab_storage_map)
+
+  fun matchesSelectedTile(
+    tile: TreemapTile,
+    selPath: String?,
+    selKey: TreemapSelectionKey?,
+  ): Boolean =
+    when {
+      selKey != null ->
+        tile.path == selKey.path &&
+          tile.isCoalescedGroup == selKey.isCoalescedGroup &&
+          tile.kind == selKey.kind
+      selPath != null -> tile.path == selPath
+      else -> false
+    }
 
   BoxWithConstraints(Modifier.fillMaxSize().trackContentAuxFocus("clean_treemap_surface")) {
     val wPx = with(density) { maxWidth.toPx() }
@@ -489,16 +513,24 @@ private fun TreemapInteractiveSurface(
           darkTheme = isDark,
           minTilePx = with(density) { 5.dp.toPx() },
           rootFilesLegendLabel = rootFilesLabel,
+          includeLegend = false,
         )
       }
 
-    LaunchedEffect(surfaceScene, cleanState.selectedTreemapPath) {
-      if (hoveredTile != null && surfaceScene.leafTiles.none { it.path == hoveredTile.path }) {
+    LaunchedEffect(surfaceScene, cleanState.selectedTreemapPath, cleanState.selectedTreemapKey) {
+      if (
+        hoveredTile != null &&
+          surfaceScene.leafTiles.none {
+            it.path == hoveredTile.path &&
+              it.isCoalescedGroup == hoveredTile.isCoalescedGroup &&
+              it.kind == hoveredTile.kind
+          }
+      ) {
         onHoverTile(null)
       }
       val sel =
-        cleanState.selectedTreemapPath?.let { sp ->
-          surfaceScene.leafTiles.firstOrNull { it.path == sp }
+        surfaceScene.leafTiles.firstOrNull {
+          matchesSelectedTile(it, cleanState.selectedTreemapPath, cleanState.selectedTreemapKey)
         }
       onSelectedTileResolved(sel)
     }
@@ -550,27 +582,100 @@ private fun TreemapInteractiveSurface(
 
     val currentScene by rememberUpdatedState(surfaceScene)
     val currentSelectedPath by rememberUpdatedState(cleanState.selectedTreemapPath)
+    val currentSelectedKey by rememberUpdatedState(cleanState.selectedTreemapKey)
     val coordsHolder = remember { arrayOfNulls<LayoutCoordinates>(1) }
 
     val labelPaint =
-      remember(density) {
+      remember(density, isRtl) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
           color = android.graphics.Color.WHITE
-          textSize = with(density) { 11.dp.toPx() }
+          textSize = with(density) { 11.sp.toPx() }
+          textAlign = if (isRtl) Paint.Align.RIGHT else Paint.Align.LEFT
           typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
           setShadowLayer(3f, 0f, 1f, 0xCC000000.toInt())
         }
       }
     val subPaint =
-      remember(density) {
+      remember(density, isRtl) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
           color = 0xE6FFFFFF.toInt()
-          textSize = with(density) { 10.dp.toPx() }
+          textSize = with(density) { 10.sp.toPx() }
+          textAlign = if (isRtl) Paint.Align.RIGHT else Paint.Align.LEFT
           setShadowLayer(3f, 0f, 1f, 0xCC000000.toInt())
         }
       }
 
     val locale = activeLocale()
+
+    val minLabelW = with(density) { 60.dp.toPx() }
+    val minLabelH = with(density) { 24.dp.toPx() }
+    val minTwoLineH = with(density) { 40.dp.toPx() }
+    val padPx = with(density) { 6.dp.toPx() }
+
+    class CachedTileLabel(val tile: TreemapTile, val title: String, val sizeLabel: String?)
+    val cachedTileLabels =
+      remember(
+        surfaceScene,
+        locale,
+        labelPaint,
+        subPaint,
+        coalescedLabels.size,
+        minLabelW,
+        minLabelH,
+        minTwoLineH,
+        padPx,
+      ) {
+        val out = ArrayList<CachedTileLabel>()
+        for (tile in surfaceScene.leafTiles) {
+          if (tile.rect.width >= minLabelW && tile.rect.height >= minLabelH) {
+            val rawTitle =
+              if (tile.isCoalescedGroup) {
+                coalescedLabels[tile.coalescedCount] ?: tile.name
+              } else {
+                tile.name
+              }
+            val availW = (tile.rect.width - padPx * 2f).coerceAtLeast(8f)
+            val clippedTitle = ellipsizeForPaint(rawTitle, labelPaint, availW)
+            if (clippedTitle.isNotEmpty()) {
+              val sizeStr =
+                if (tile.rect.height >= minTwoLineH) {
+                  ellipsizeForPaint(
+                      com.droid.wayfinder.data.formatSize(tile.bytes, locale),
+                      subPaint,
+                      availW,
+                    )
+                    .takeIf { it.isNotEmpty() }
+                } else {
+                  null
+                }
+              out += CachedTileLabel(tile, clippedTitle, sizeStr)
+            }
+          }
+        }
+        out
+      }
+
+    val selectedForA11y =
+      surfaceScene.leafTiles.firstOrNull {
+        matchesSelectedTile(it, cleanState.selectedTreemapPath, cleanState.selectedTreemapKey)
+      }
+    val selectedA11yState =
+      remember(selectedForA11y, zoomNode.size, locale, coalescedLabels.size) {
+        selectedForA11y?.let { t ->
+          val title =
+            if (t.isCoalescedGroup) coalescedLabels[t.coalescedCount] ?: t.name else t.name
+          val sizeStr = com.droid.wayfinder.data.formatSize(t.bytes, locale)
+          val pct =
+            if (zoomNode.size > 0L) {
+              NumberFormat.getPercentInstance(locale)
+                .apply { maximumFractionDigits = 1 }
+                .format(t.bytes.toDouble() / zoomNode.size.toDouble())
+            } else {
+              ""
+            }
+          if (pct.isNotEmpty()) "$title, $sizeStr ($pct)" else "$title, $sizeStr"
+        } ?: ""
+      }
 
     fun tileFileEntry(tile: TreemapTile): com.droid.wayfinder.data.FileEntry =
       com.droid.wayfinder.data.FileEntry(
@@ -608,7 +713,9 @@ private fun TreemapInteractiveSurface(
             if (e.type != KeyEventType.KeyDown) return@onKeyEvent false
             val tiles = currentScene.leafTiles
             if (tiles.isEmpty()) return@onKeyEvent false
-            val curIdx = currentSelectedPath?.let { p -> tiles.indexOfFirst { it.path == p } } ?: -1
+            val curIdx = tiles.indexOfFirst {
+              matchesSelectedTile(it, currentSelectedPath, currentSelectedKey)
+            }
             when {
               !e.isCtrlPressed &&
                 !e.isAltPressed &&
@@ -629,14 +736,12 @@ private fun TreemapInteractiveSurface(
               !e.isCtrlPressed &&
                 !e.isAltPressed &&
                 (e.key == Key.Enter || e.key == Key.NumPadEnter) -> {
-                val activeTile =
-                  tiles.getOrNull(if (curIdx >= 0) curIdx else 0) ?: return@onKeyEvent false
+                val activeTile = tiles.getOrNull(curIdx) ?: return@onKeyEvent false
                 drillOrOpen(activeTile)
                 true
               }
               !e.isCtrlPressed && !e.isAltPressed && e.key == Key.Spacebar -> {
-                val activeTile =
-                  tiles.getOrNull(if (curIdx >= 0) curIdx else 0) ?: return@onKeyEvent false
+                val activeTile = tiles.getOrNull(curIdx) ?: return@onKeyEvent false
                 if (!activeTile.isDir && !activeTile.isCoalescedGroup) {
                   controller.selectTreemapTile(activeTile)
                   vm.previewPathInQuickLook(activeTile.path)
@@ -646,8 +751,7 @@ private fun TreemapInteractiveSurface(
                 }
               }
               !e.isCtrlPressed && !e.isAltPressed && e.key == Key.Delete -> {
-                val activeTile =
-                  tiles.getOrNull(if (curIdx >= 0) curIdx else 0) ?: return@onKeyEvent false
+                val activeTile = tiles.getOrNull(curIdx) ?: return@onKeyEvent false
                 if (!activeTile.isCoalescedGroup) {
                   if (e.isShiftPressed) {
                     vm.cleanRequestPermanentDelete(listOf(activeTile.path))
@@ -664,8 +768,7 @@ private fun TreemapInteractiveSurface(
                 controller.zoomOut()
               }
               e.key == Key.Menu || (e.isShiftPressed && e.key == Key.F10) -> {
-                val activeTile =
-                  tiles.getOrNull(if (curIdx >= 0) curIdx else 0) ?: return@onKeyEvent false
+                val activeTile = tiles.getOrNull(curIdx) ?: return@onKeyEvent false
                 val coords = coordsHolder[0]
                 val localCenter =
                   Offset(
@@ -682,6 +785,9 @@ private fun TreemapInteractiveSurface(
           .semantics {
             role = Role.Button
             contentDescription = mapA11yDesc
+            if (selectedA11yState.isNotEmpty()) {
+              stateDescription = selectedA11yState
+            }
             onClick(label = mapA11yDesc) {
               currentScene.leafTiles.firstOrNull()?.let { controller.selectTreemapTile(it) }
               true
@@ -789,45 +895,25 @@ private fun TreemapInteractiveSurface(
         }
       }
 
-      // Crisp inline file/folder callouts on sizable rectangles
-      val minLabelW = 60.dp.toPx()
-      val minLabelH = 24.dp.toPx()
-      val minTwoLineH = 40.dp.toPx()
-      val padPx = 6.dp.toPx()
+      // Crisp inline file/folder callouts pre-ellipsized per surfaceScene (RTL-aware)
       val native = drawContext.canvas.nativeCanvas
+      val lineGapPx = 2.dp.toPx()
 
-      for (tile in surfaceScene.leafTiles) {
-        if (tile.rect.width >= minLabelW && tile.rect.height >= minLabelH) {
-          val rawTitle =
-            if (tile.isCoalescedGroup) {
-              coalescedLabels[tile.coalescedCount] ?: tile.name
-            } else {
-              tile.name
-            }
-          val availW = (tile.rect.width - padPx * 2f).coerceAtLeast(8f)
-          val clippedTitle = ellipsizeForPaint(rawTitle, labelPaint, availW)
-          if (clippedTitle.isNotEmpty()) {
-            native.withClip(
-              tile.rect.left + 2f,
-              tile.rect.top + 2f,
-              tile.rect.right - 2f,
-              tile.rect.bottom - 2f,
-            ) {
-              val titleY = tile.rect.top + padPx - labelPaint.ascent()
-              drawText(clippedTitle, tile.rect.left + padPx, titleY, labelPaint)
-              if (tile.rect.height >= minTwoLineH) {
-                val sizeStr =
-                  ellipsizeForPaint(
-                    com.droid.wayfinder.data.formatSize(tile.bytes, locale),
-                    subPaint,
-                    availW,
-                  )
-                if (sizeStr.isNotEmpty()) {
-                  val subY = titleY + 2.dp.toPx() - subPaint.ascent()
-                  drawText(sizeStr, tile.rect.left + padPx, subY, subPaint)
-                }
-              }
-            }
+      for (item in cachedTileLabels) {
+        val tile = item.tile
+        native.withClip(
+          tile.rect.left + 2f,
+          tile.rect.top + 2f,
+          tile.rect.right - 2f,
+          tile.rect.bottom - 2f,
+        ) {
+          val textX = if (isRtl) tile.rect.right - padPx else tile.rect.left + padPx
+          val titleY = tile.rect.top + padPx - labelPaint.ascent()
+          drawText(item.title, textX, titleY, labelPaint)
+          val sizeStr = item.sizeLabel
+          if (sizeStr != null) {
+            val subY = titleY + lineGapPx - subPaint.ascent()
+            drawText(sizeStr, textX, subY, subPaint)
           }
         }
       }
@@ -835,8 +921,17 @@ private fun TreemapInteractiveSurface(
       // Hover & active selection borders
       hoveredTile?.let { hov ->
         val matched =
-          surfaceScene.leafTiles.firstOrNull { it.path == hov.path && it.rect == hov.rect }
-            ?: surfaceScene.leafTiles.firstOrNull { it.path == hov.path }
+          surfaceScene.leafTiles.firstOrNull {
+            it.path == hov.path &&
+              it.isCoalescedGroup == hov.isCoalescedGroup &&
+              it.kind == hov.kind &&
+              it.rect == hov.rect
+          }
+            ?: surfaceScene.leafTiles.firstOrNull {
+              it.path == hov.path &&
+                it.isCoalescedGroup == hov.isCoalescedGroup &&
+                it.kind == hov.kind
+            }
         if (matched != null) {
           drawRect(
             color = Color.White.copy(alpha = 0.85f),
@@ -851,31 +946,32 @@ private fun TreemapInteractiveSurface(
         }
       }
 
-      cleanState.selectedTreemapPath?.let { selPath ->
-        val sel = surfaceScene.leafTiles.firstOrNull { it.path == selPath }
-        if (sel != null) {
-          val outerStroke = 2.5.dp.toPx()
-          drawRect(
-            color = cs.primary,
-            topLeft = Offset(sel.rect.left + outerStroke * 0.5f, sel.rect.top + outerStroke * 0.5f),
-            size =
-              Size(
-                (sel.rect.width - outerStroke).coerceAtLeast(1f),
-                (sel.rect.height - outerStroke).coerceAtLeast(1f),
-              ),
-            style = Stroke(width = outerStroke),
-          )
-          drawRect(
-            color = Color.White,
-            topLeft = Offset(sel.rect.left + outerStroke + 1f, sel.rect.top + outerStroke + 1f),
-            size =
-              Size(
-                (sel.rect.width - (outerStroke + 1f) * 2f).coerceAtLeast(1f),
-                (sel.rect.height - (outerStroke + 1f) * 2f).coerceAtLeast(1f),
-              ),
-            style = Stroke(width = 1.dp.toPx()),
-          )
+      val sel =
+        surfaceScene.leafTiles.firstOrNull {
+          matchesSelectedTile(it, cleanState.selectedTreemapPath, cleanState.selectedTreemapKey)
         }
+      if (sel != null) {
+        val outerStroke = 2.5.dp.toPx()
+        drawRect(
+          color = cs.primary,
+          topLeft = Offset(sel.rect.left + outerStroke * 0.5f, sel.rect.top + outerStroke * 0.5f),
+          size =
+            Size(
+              (sel.rect.width - outerStroke).coerceAtLeast(1f),
+              (sel.rect.height - outerStroke).coerceAtLeast(1f),
+            ),
+          style = Stroke(width = outerStroke),
+        )
+        drawRect(
+          color = Color.White,
+          topLeft = Offset(sel.rect.left + outerStroke + 1f, sel.rect.top + outerStroke + 1f),
+          size =
+            Size(
+              (sel.rect.width - (outerStroke + 1f) * 2f).coerceAtLeast(1f),
+              (sel.rect.height - (outerStroke + 1f) * 2f).coerceAtLeast(1f),
+            ),
+          style = Stroke(width = 1.dp.toPx()),
+        )
       }
     }
   }

@@ -4,6 +4,7 @@
 package com.droid.wayfinder.ui
 
 import android.app.Application
+import android.content.Context
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.CleanCandidateIndex
 import com.droid.wayfinder.data.CleanCategoryId
@@ -15,6 +16,7 @@ import com.droid.wayfinder.data.CleanScanProgress
 import com.droid.wayfinder.data.CleanSnapshotCache
 import com.droid.wayfinder.data.DiskNode
 import com.droid.wayfinder.data.FileEntry
+import com.droid.wayfinder.data.FileKind
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.FsSpace
 import com.droid.wayfinder.data.StorageAnalyzer
@@ -45,6 +47,16 @@ enum class CleanCompactSection {
 }
 
 /**
+ * Unique key for treemap tile selection so multiple coalesced type tiles in one folder never
+ * collide.
+ */
+data class TreemapSelectionKey(
+  val path: String,
+  val isCoalescedGroup: Boolean,
+  val kind: FileKind,
+)
+
+/**
  * Isolated UI state for the `clean://` Storage Analyzer & Smart Cleanup section.
  *
  * Kept separate from [AppState] so rapid scan progress updates, treemap hover inspection, and merge
@@ -69,6 +81,8 @@ data class CleanUiState(
   val reviewIncludeAppCache: Boolean = true,
   val reviewIncludeTrash: Boolean = false,
   val selectedTreemapPath: String? = null,
+  val selectedTreemapKey: TreemapSelectionKey? = null,
+  val forceRecommendationsStale: Boolean = false,
   val snapshotGeneration: Long = 0L,
   val nowMs: Long = System.currentTimeMillis(),
 ) {
@@ -110,17 +124,24 @@ data class CleanUiState(
     return out
   }
 
-  /** Milliseconds elapsed since [snapshot] finished scanning (`0` when no snapshot is loaded). */
+  /**
+   * Milliseconds elapsed since [snapshot] finished scanning (`0` when no snapshot is loaded; fails
+   * closed on clock skew).
+   */
   val scanAgeMs: Long
-    get() = snapshot?.let { (nowMs - it.scannedAtMs).coerceAtLeast(0L) } ?: 0L
+    get() = snapshot?.let { CleanSnapshotCache.safeAgeMs(it.scannedAtMs, nowMs) } ?: 0L
 
   /**
    * True when the loaded [snapshot] is at least [CleanSnapshotCache.RECOMMENDATIONS_STALE_AFTER_MS]
-   * old: the visual storage treemap remains browsable, while file cleanup recommendations are
-   * hidden until the user rescans so they never view or delete stale files.
+   * old (or invalidated after an untracked Undo/Restore mutation): the visual storage treemap
+   * remains browsable, while file cleanup recommendations are hidden until the user rescans so they
+   * never view or delete stale files.
    */
   val recommendationsStale: Boolean
-    get() = snapshot != null && scanAgeMs >= CleanSnapshotCache.RECOMMENDATIONS_STALE_AFTER_MS
+    get() =
+      snapshot != null &&
+        (forceRecommendationsStale ||
+          scanAgeMs >= CleanSnapshotCache.RECOMMENDATIONS_STALE_AFTER_MS)
 
   val activeReviewCard: CleanRecommendationCardModel?
     get() =
@@ -167,6 +188,7 @@ internal class CleanController(
   private val isTrashPath: (String) -> Boolean,
   private val trashSummaryProvider: () -> Pair<Long, Int>,
   private val spaceProvider: (String) -> FsSpace? = { com.droid.wayfinder.data.FileInfo.space(it) },
+  private val activeViewArchiveDirsProvider: () -> Set<String> = { emptySet() },
   private val onSyncCleanTabState:
     (
       loading: Boolean,
@@ -198,21 +220,28 @@ internal class CleanController(
    * - If no fresh cache exists, leaves [CleanUiState.snapshot] `null` so the UI prompts the user to
    *   scan.
    */
-  fun ensureLoaded(defaultRootPath: String) {
-    val targetRoot = FsPath.normalize(defaultRootPath)
-    if (targetRoot.isBlank()) return
+  fun ensureLoaded(
+    defaultRootPath: String,
+    availableRoots: Set<String> = emptySet(),
+  ) {
+    val normDefault = if (defaultRootPath.isNotBlank()) FsPath.normalize(defaultRootPath) else ""
     val cur = _state.value
-    if (cur.scanning && cur.rootVolumePath == targetRoot && scanJob?.isActive == true) {
+    val curRoot = if (cur.rootVolumePath.isNotBlank()) FsPath.normalize(cur.rootVolumePath) else ""
+    val keepCurrentVolume =
+      curRoot.isNotBlank() && (availableRoots.isEmpty() || curRoot in availableRoots)
+    val targetRoot = if (keepCurrentVolume) curRoot else normDefault
+    if (targetRoot.isBlank()) return
+    if (cur.scanning && curRoot == targetRoot && scanJob?.isActive == true) {
       onSyncCleanTabState(true, emptyList(), emptySet(), null)
       return
     }
-    if (cur.checkingCache && cur.rootVolumePath == targetRoot && cacheLoadJob?.isActive == true) {
+    if (cur.checkingCache && curRoot == targetRoot && cacheLoadJob?.isActive == true) {
       return
     }
     val now = clockMs()
     val snap = cur.snapshot
-    if (!cur.scanning && snap != null && cur.rootVolumePath == targetRoot) {
-      val age = (now - snap.scannedAtMs).coerceAtLeast(0L)
+    if (!cur.scanning && snap != null && curRoot == targetRoot) {
+      val age = CleanSnapshotCache.safeAgeMs(snap.scannedAtMs, now)
       if (cacheExpiryMs > 0L && age < cacheExpiryMs) {
         refreshClock()
         syncCurrentEntriesToTab(loading = false)
@@ -228,7 +257,10 @@ internal class CleanController(
       val (tb, tc) =
         runCatching { trashSummaryProvider() }.getOrDefault(snap.trashBytes to snap.trashItemCount)
       val cb = runCatching {
-        StorageAnalyzer.measureClearableAppCache(app.cacheDir)
+        StorageAnalyzer.measureClearableAppCache(
+          cacheDir = app.cacheDir,
+          activeViewArchiveDirs = activeViewArchiveDirsProvider(),
+        )
       }
         .getOrDefault(snap.appCacheBytes)
       if (
@@ -255,7 +287,7 @@ internal class CleanController(
       }
       return
     }
-    val age = (now - snap.scannedAtMs).coerceAtLeast(0L)
+    val age = CleanSnapshotCache.safeAgeMs(snap.scannedAtMs, now)
     if (cacheExpiryMs <= 0L || age >= cacheExpiryMs) {
       val root = snap.rootPath
       val hidden = cur.includeHidden
@@ -265,7 +297,8 @@ internal class CleanController(
       restoreFromCacheOrPrompt(root, includeHidden = hidden)
       return
     }
-    val becameStale = age >= CleanSnapshotCache.RECOMMENDATIONS_STALE_AFTER_MS
+    val becameStale =
+      cur.forceRecommendationsStale || age >= CleanSnapshotCache.RECOMMENDATIONS_STALE_AFTER_MS
     val closedReview = becameStale && cur.activeReviewCategory != null
     _state.update { s ->
       s.copy(
@@ -303,14 +336,12 @@ internal class CleanController(
   }
 
   fun selectVolume(volumePath: String) {
+    if (volumePath.isBlank()) return
     val norm = FsPath.normalize(volumePath)
-    if (
-      norm.isBlank() ||
-        (norm == _state.value.rootVolumePath &&
-          (_state.value.snapshot != null || !_state.value.scanning))
-    ) {
-      if (norm == _state.value.rootVolumePath) return
-    }
+    val curRoot =
+      if (_state.value.rootVolumePath.isNotBlank()) FsPath.normalize(_state.value.rootVolumePath)
+      else ""
+    if (norm.isBlank() || norm == curRoot) return
     restoreFromCacheOrPrompt(norm, includeHidden = _state.value.includeHidden)
   }
 
@@ -368,6 +399,7 @@ internal class CleanController(
       it.copy(
         zoomPath = node.path,
         selectedTreemapPath = null,
+        selectedTreemapKey = null,
       )
     }
     syncCurrentEntriesToTab(loading = false)
@@ -386,6 +418,7 @@ internal class CleanController(
       it.copy(
         zoomPath = nextZoom,
         selectedTreemapPath = null,
+        selectedTreemapKey = null,
       )
     }
     syncCurrentEntriesToTab(loading = false)
@@ -394,8 +427,35 @@ internal class CleanController(
 
   fun selectTreemapTile(tile: TreemapTile?) {
     val path = tile?.path
-    _state.update { it.copy(selectedTreemapPath = path) }
+    val key = tile?.let { TreemapSelectionKey(it.path, it.isCoalescedGroup, it.kind) }
+    _state.update { it.copy(selectedTreemapPath = path, selectedTreemapKey = key) }
     syncCurrentEntriesToTab(loading = false)
+  }
+
+  /**
+   * Resolves snapshot metadata for [path] so Clean Trash/Delete can perform TOCTOU re-verification
+   * on disk.
+   */
+  fun expectedTargetFor(path: String): CleanExpectedTarget? {
+    val norm = FsPath.normalize(path)
+    val snap = _state.value.snapshot ?: return null
+    snap.files
+      .firstOrNull { FsPath.normalize(it.path) == norm }
+      ?.let { f ->
+        return CleanExpectedTarget(path = norm, isDir = false, size = f.size, modified = f.modified)
+      }
+    snap.rootNode
+      .findNode(norm)
+      ?.takeUnless { it.isCoalescedFiles }
+      ?.let { node ->
+        return CleanExpectedTarget(
+          path = norm,
+          isDir = node.isDir,
+          size = node.size,
+          modified = node.modified,
+        )
+      }
+    return null
   }
 
   fun updateFilterOptions(transform: (CleanFilterOptions) -> CleanFilterOptions) {
@@ -496,9 +556,9 @@ internal class CleanController(
     }
   }
 
-  fun openCategoryReview(category: CleanCategoryId) {
+  fun openCategoryReview(category: CleanCategoryId, launchContext: Context = app) {
     if (category == CleanCategoryId.UnusedApps) {
-      if (!CleanRecommendations.launchManageUnusedApps(app)) {
+      if (!CleanRecommendations.launchManageUnusedApps(launchContext)) {
         onToast(app.getString(R.string.clean_toast_unused_apps_unavailable))
       }
       return
@@ -585,10 +645,19 @@ internal class CleanController(
   /** Clears Wayfinder's non-sensitive staged/thumbnail caches and updates the snapshot in place. */
   fun clearAppStagedCacheNow(onFinished: (reclaimedBytes: Long) -> Unit = {}) {
     scope.launch {
+      val activeViewDirs = activeViewArchiveDirsProvider()
       val (reclaimed, remaining) =
         withContext(ioDispatcher) {
-          val freed = StorageAnalyzer.clearSafeAppCache(app.cacheDir)
-          val rem = StorageAnalyzer.measureClearableAppCache(app.cacheDir)
+          val freed =
+            StorageAnalyzer.clearSafeAppCache(
+              cacheDir = app.cacheDir,
+              activeViewArchiveDirs = activeViewDirs,
+            )
+          val rem =
+            StorageAnalyzer.measureClearableAppCache(
+              cacheDir = app.cacheDir,
+              activeViewArchiveDirs = activeViewDirs,
+            )
           freed to rem
         }
       applyInMemoryPruning(removedPaths = emptySet(), updatedAppCacheBytes = remaining)
@@ -609,22 +678,36 @@ internal class CleanController(
    *
    * When [removedPaths] is non-empty, updates the snapshot, candidate index, recommendations, and
    * persisted disk cache immediately in memory; when [removedPaths] is empty (for example after
-   * Undo restores items from Trash), schedules a background refresh if a snapshot is currently
-   * loaded.
+   * Undo restores items from Trash), marks recommendations stale and invalidates the disk cache
+   * instead of auto-scanning disk, preserving the strict manual-scan contract even away from Clean.
    */
   fun onFilesystemMutated(removedPaths: Set<String> = emptySet()) {
     val cur = _state.value
-    if (cur.snapshot == null) return
+    val snap = cur.snapshot ?: return
     if (removedPaths.isNotEmpty()) {
       applyInMemoryPruning(removedPaths = removedPaths)
-    } else if (cur.rootVolumePath.isNotBlank() && !cur.scanning) {
-      startScan(cur.rootVolumePath, includeHidden = cur.includeHidden, silent = true)
+    } else {
+      val rootToInvalidate = snap.rootPath
+      _state.update { s ->
+        s.copy(
+          forceRecommendationsStale = true,
+          activeReviewCategory = null,
+          reviewSelectedPaths = emptySet(),
+          nowMs = clockMs(),
+        )
+      }
+      syncCurrentEntriesToTab(loading = false)
+      scope.launch(ioDispatcher) {
+        runCatching { CleanSnapshotCache.invalidate(cacheBaseDirProvider(), rootToInvalidate) }
+      }
+      applyInMemoryPruning(removedPaths = emptySet(), persistCache = false)
     }
   }
 
   private fun applyInMemoryPruning(
     removedPaths: Set<String>,
     updatedAppCacheBytes: Long? = null,
+    persistCache: Boolean = true,
   ) {
     val normRemoved = removedPaths.map { FsPath.normalize(it) }.filter { it.isNotBlank() }
     fun isRemoved(p: String): Boolean = normRemoved.any { rem -> FsPath.isWithin(rem, p) }
@@ -636,12 +719,17 @@ internal class CleanController(
         val prevSnap = cur.snapshot ?: return@withLock
         val prevIdx = candidateIndex
         val prevGroups = cur.report?.duplicateGroups.orEmpty()
+        val activeViewDirs = activeViewArchiveDirsProvider()
         val (nextSnap, nextIdx, nextReport) =
           withContext(ioDispatcher) {
             val ctx = coroutineContext
             val (trashBytes, trashCount) = trashSummaryProvider()
             val cacheBytes =
-              updatedAppCacheBytes ?: StorageAnalyzer.measureClearableAppCache(app.cacheDir)
+              updatedAppCacheBytes
+                ?: StorageAnalyzer.measureClearableAppCache(
+                  cacheDir = app.cacheDir,
+                  activeViewArchiveDirs = activeViewDirs,
+                )
             val freshSpace =
               runCatching { spaceProvider(prevSnap.rootPath) }.getOrNull() ?: prevSnap.volumeSpace
             val prunedSnap =
@@ -685,12 +773,14 @@ internal class CleanController(
                 nowMs = prunedSnap.scannedAtMs,
               )
             val compactedPruned = CleanRecommendations.compactSnapshot(prunedSnap, prunedIdx)
-            cacheIoMutex.withLock {
-              CleanSnapshotCache.save(
-                cacheBaseDirProvider(),
-                compactedPruned,
-                prunedIdx.duplicateGroups,
-              )
+            if (persistCache && !cur.forceRecommendationsStale) {
+              cacheIoMutex.withLock {
+                CleanSnapshotCache.save(
+                  cacheBaseDirProvider(),
+                  compactedPruned,
+                  prunedIdx.duplicateGroups,
+                )
+              }
             }
             Triple(compactedPruned, prunedIdx, report)
           }
@@ -702,12 +792,14 @@ internal class CleanController(
           val nextZoom =
             if (nextSnap.rootNode.findDirNode(s.zoomPath) != null) s.zoomPath else nextSnap.rootPath
           val stale =
-            (now - nextSnap.scannedAtMs).coerceAtLeast(0L) >=
-              CleanSnapshotCache.RECOMMENDATIONS_STALE_AFTER_MS
+            s.forceRecommendationsStale ||
+              CleanSnapshotCache.safeAgeMs(nextSnap.scannedAtMs, now) >=
+                CleanSnapshotCache.RECOMMENDATIONS_STALE_AFTER_MS
           val activeCat =
             s.activeReviewCategory?.takeIf { cat ->
               !stale && nextReport.cardForReview(cat) != null
             }
+          val nextSelectedPath = s.selectedTreemapPath?.takeUnless { isRemoved(it) }
           s.copy(
             snapshot = nextSnap,
             report = nextReport,
@@ -722,7 +814,8 @@ internal class CleanController(
               },
             reviewIncludeAppCache = s.reviewIncludeAppCache && nextSnap.appCacheBytes > 0L,
             reviewIncludeTrash = s.reviewIncludeTrash && nextSnap.trashItemCount > 0,
-            selectedTreemapPath = s.selectedTreemapPath?.takeUnless { isRemoved(it) },
+            selectedTreemapPath = nextSelectedPath,
+            selectedTreemapKey = if (nextSelectedPath != null) s.selectedTreemapKey else null,
             snapshotGeneration = s.snapshotGeneration + 1L,
             nowMs = now,
           )
@@ -744,11 +837,10 @@ internal class CleanController(
     filterJob?.cancel()
     candidateIndex = null
 
-    val hasCacheDir = File(cacheBaseDirProvider(), "clean-cache").isDirectory
     _state.update { s ->
       s.copy(
         scanning = false,
-        checkingCache = hasCacheDir,
+        checkingCache = true,
         progress = null,
         snapshot = null,
         report = null,
@@ -758,11 +850,14 @@ internal class CleanController(
         activeReviewCategory = null,
         reviewSelectedPaths = emptySet(),
         selectedTreemapPath = null,
+        selectedTreemapKey = null,
+        forceRecommendationsStale = false,
         nowMs = clockMs(),
       )
     }
     onSyncCleanTabState(false, emptyList(), emptySet(), null)
 
+    val activeViewDirs = activeViewArchiveDirsProvider()
     cacheLoadJob = scope.launch {
       val loadedPair =
         try {
@@ -785,11 +880,19 @@ internal class CleanController(
               val (freshTrashBytes, freshTrashCount) =
                 runCatching { trashSummaryProvider() }
                   .getOrDefault(cached.snapshot.trashBytes to cached.snapshot.trashItemCount)
+              val freshAppCacheBytes = runCatching {
+                StorageAnalyzer.measureClearableAppCache(
+                  cacheDir = app.cacheDir,
+                  activeViewArchiveDirs = activeViewDirs,
+                )
+              }
+                .getOrDefault(cached.snapshot.appCacheBytes)
               val snap =
                 cached.snapshot.copy(
                   volumeSpace = freshSpace,
                   trashBytes = freshTrashBytes.coerceAtLeast(0L),
                   trashItemCount = freshTrashCount.coerceAtLeast(0),
+                  appCacheBytes = freshAppCacheBytes.coerceAtLeast(0L),
                 )
               val opts = _state.value.filterOptions
               val idx =
@@ -889,6 +992,7 @@ internal class CleanController(
       try {
         val options = _state.value.filterOptions
         val scanTimestampMs = clockMs()
+        val activeViewDirs = activeViewArchiveDirsProvider()
         val (snapshot, idx, report) =
           withContext(ioDispatcher) {
             val ctx = coroutineContext
@@ -900,7 +1004,12 @@ internal class CleanController(
                 skipPath = isTrashPath,
                 spaceProvider = spaceProvider,
                 trashSummaryProvider = trashSummaryProvider,
-                appCacheBytesProvider = { StorageAnalyzer.measureClearableAppCache(app.cacheDir) },
+                appCacheBytesProvider = {
+                  StorageAnalyzer.measureClearableAppCache(
+                    cacheDir = app.cacheDir,
+                    activeViewArchiveDirs = activeViewDirs,
+                  )
+                },
                 nowMs = scanTimestampMs,
                 onProgress = { prog ->
                   _state.update { it.copy(progress = prog) }
@@ -942,7 +1051,7 @@ internal class CleanController(
           val validZoom =
             if (snapshot.rootNode.findDirNode(s.zoomPath) != null) s.zoomPath else snapshot.rootPath
           val stale =
-            (doneNowMs - snapshot.scannedAtMs).coerceAtLeast(0L) >=
+            CleanSnapshotCache.safeAgeMs(snapshot.scannedAtMs, doneNowMs) >=
               CleanSnapshotCache.RECOMMENDATIONS_STALE_AFTER_MS
           val validCat =
             s.activeReviewCategory?.takeIf { cat -> !stale && report.cardForReview(cat) != null }
@@ -955,6 +1064,7 @@ internal class CleanController(
             uninitializedVolumeSpace = snapshot.volumeSpace,
             zoomPath = validZoom,
             activeReviewCategory = validCat,
+            forceRecommendationsStale = false,
             snapshotGeneration = s.snapshotGeneration + 1L,
             nowMs = doneNowMs,
           )
@@ -1054,7 +1164,7 @@ internal class CleanController(
     if (selectedPath != null && baseEntries.none { it.path == selectedPath }) {
       val matchedFile =
         snap.files.firstOrNull { it.path == selectedPath }?.toFileEntry()
-          ?: snap.rootNode.findDirNode(selectedPath)?.toFileEntry()
+          ?: snap.rootNode.findNode(selectedPath)?.toFileEntry()
       if (matchedFile != null) {
         baseEntries.add(0, matchedFile)
       }

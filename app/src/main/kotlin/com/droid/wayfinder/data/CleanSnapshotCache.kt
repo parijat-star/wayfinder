@@ -8,10 +8,15 @@ import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.security.DigestInputStream
+import java.security.DigestOutputStream
 import java.security.MessageDigest
+import java.util.UUID
 
 /**
  * Persisted disk-cache entry holding a previously completed [StorageSnapshot] and its verified
@@ -22,9 +27,12 @@ data class CachedCleanScan(
   val snapshot: StorageSnapshot,
   val duplicateGroups: List<DuplicateGroup>,
 ) {
-  /** Elapsed milliseconds between when this scan completed and [nowMs]. */
+  /**
+   * Elapsed milliseconds between when this scan completed and [nowMs] (fails closed on clock skew /
+   * invalid timestamp).
+   */
   fun ageMs(nowMs: Long = System.currentTimeMillis()): Long =
-    (nowMs - snapshot.scannedAtMs).coerceAtLeast(0L)
+    CleanSnapshotCache.safeAgeMs(snapshot.scannedAtMs, nowMs)
 
   /**
    * True when the scan is too old to safely display or act on file cleanup recommendations (older
@@ -57,15 +65,27 @@ data class CachedCleanScan(
 object CleanSnapshotCache {
   private const val CACHE_SUBDIR = "clean-cache"
   private const val MAGIC = 0x5746434C // "WFCL"
-  private const val VERSION = 2
-  private const val MAX_POOLED_DIRS = 300_000
+  private const val VERSION = 3
   private const val MAX_TREE_NODES = 300_000
   private const val MAX_CACHED_FILES = 40_000
+  // Must accommodate every node dir path plus distinct parentPath/topGroupDir strings from retained
+  // candidate files.
+  private const val MAX_POOLED_DIRS = MAX_TREE_NODES + MAX_CACHED_FILES * 2 + 16
   private const val MAX_DUP_GROUPS = 10_000
+  private const val MAX_PATH_CHARS = 4096
+  private const val SHA256_FOOTER_BYTES = 32
+  private const val TMP_STALE_MS = 3600_000L
+  private const val MAX_CLOCK_SKEW_MS = 60_000L
 
   private const val NODE_FLAG_DIR = 1
   private const val NODE_FLAG_HIDDEN = 2
   private const val NODE_FLAG_COALESCED = 4
+
+  /**
+   * Process-wide lock preventing concurrent windows from colliding on `clean-cache/` writes or
+   * sweeps.
+   */
+  private val cacheIoLock = Any()
 
   /**
    * Cleanup recommendations are hidden once a scan is >= 30 minutes old to prevent stale file
@@ -75,6 +95,19 @@ object CleanSnapshotCache {
 
   /** The entire cached storage map automatically expires after 24 hours. */
   const val CACHE_EXPIRY_MS: Long = 24L * 3600_000L
+
+  /**
+   * Computes scan age safely without `Long` underflow or silent backward wall-clock skew bypass:
+   * invalid timestamps (`<= 0`) or backward jumps exceeding [MAX_CLOCK_SKEW_MS] fail closed to
+   * [Long.MAX_VALUE].
+   */
+  fun safeAgeMs(scannedAtMs: Long, nowMs: Long): Long {
+    if (scannedAtMs <= 0L || nowMs <= 0L) return Long.MAX_VALUE
+    if (nowMs < scannedAtMs) {
+      return if (scannedAtMs - nowMs > MAX_CLOCK_SKEW_MS) Long.MAX_VALUE else 0L
+    }
+    return nowMs - scannedAtMs
+  }
 
   private fun cacheDirOf(baseCacheDir: File): File = File(baseCacheDir, CACHE_SUBDIR)
 
@@ -89,23 +122,38 @@ object CleanSnapshotCache {
   }
 
   /**
-   * Unlinks legacy v1 cache payloads and leftover `.tmp` files so old huge files never linger on
-   * disk.
+   * Unlinks legacy v1/v2 cache payloads and stale (> 1h) leftover `.tmp` files without disturbing
+   * active sibling writes.
    */
-  private fun sweepLegacyOrTempFiles(dir: File) {
+  private fun sweepLegacyOrTempFiles(dir: File, nowMs: Long = System.currentTimeMillis()) {
     if (!dir.isDirectory || FileInfo.isSymlink(dir.path)) return
     dir.listFiles()?.forEach { f ->
       val n = f.name
-      if ((n.startsWith("scan_v1_") || n.endsWith(".tmp")) && !FileInfo.isSymlink(f.path)) {
+      val isLegacy = n.startsWith("scan_v1_") || n.startsWith("scan_v2_")
+      val isStaleTmp = n.endsWith(".tmp") && (nowMs - f.lastModified() > TMP_STALE_MS)
+      if ((isLegacy || isStaleTmp) && !FileInfo.isSymlink(f.path)) {
         runCatching { f.delete() }
       }
     }
   }
 
+  private fun isValidPooledPath(raw: String, expectedRoot: String): Boolean {
+    if (raw.isEmpty()) return true
+    if (raw.length > MAX_PATH_CHARS || raw.contains('\u0000')) return false
+    val segs = raw.split('/')
+    if (segs.any { it == ".." || it == "." }) return false
+    val norm = FsPath.normalize(raw)
+    if (norm != raw) return false
+    if (!FsPath.isWithin(expectedRoot, norm)) return false
+    if (DirectoryIndex.hasRestrictedAndroidAppSegment(norm)) return false
+    if (segs.any { it.equals(".Wayfinder-Trash", ignoreCase = true) }) return false
+    return true
+  }
+
   /**
-   * Loads a cached scan for `(rootPath, includeHidden)` if present, valid, and younger than
-   * [expiryMs]. Expired, corrupt, or oversized cache files are automatically deleted and `null` is
-   * returned.
+   * Loads a cached scan for `(rootPath, includeHidden)` if present, valid, integrity-verified, and
+   * younger than [expiryMs]. Expired, corrupt, or oversized cache files are automatically deleted
+   * and `null` is returned.
    */
   fun load(
     baseCacheDir: File,
@@ -114,115 +162,152 @@ object CleanSnapshotCache {
     nowMs: Long = System.currentTimeMillis(),
     expiryMs: Long = CACHE_EXPIRY_MS,
     isActive: () -> Boolean = { true },
-  ): CachedCleanScan? {
-    val dir = cacheDirOf(baseCacheDir)
-    if (!dir.isDirectory || FileInfo.isSymlink(dir.path)) return null
-    sweepLegacyOrTempFiles(dir)
+  ): CachedCleanScan? =
+    synchronized(cacheIoLock) {
+      val dir = cacheDirOf(baseCacheDir)
+      if (!dir.isDirectory || FileInfo.isSymlink(dir.path)) return null
+      sweepLegacyOrTempFiles(dir, nowMs)
 
-    val file = cacheFileFor(baseCacheDir, rootPath, includeHidden)
-    if (!file.isFile || FileInfo.isSymlink(file.path)) return null
-    if (!isActive()) return null
+      val file = cacheFileFor(baseCacheDir, rootPath, includeHidden)
+      if (!file.isFile || FileInfo.isSymlink(file.path)) return null
+      if (!isActive()) return null
 
-    var cancelled = false
-    val loaded: CachedCleanScan? =
-      try {
-        Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS).use { rawIn ->
-          DataInputStream(BufferedInputStream(rawIn, 64 * 1024)).use { inp ->
-            readPayload(
-              inp = inp,
-              expectedRoot = FsPath.normalize(rootPath),
-              expectedIncludeHidden = includeHidden,
-              isActive = {
-                val active = isActive()
-                if (!active) cancelled = true
-                active
-              },
-            )
+      var cancelled = false
+      val loaded: CachedCleanScan? =
+        try {
+          Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS).use { rawIn ->
+            val buffered = BufferedInputStream(rawIn, 64 * 1024)
+            val digest = MessageDigest.getInstance("SHA-256")
+            val digIn = DigestInputStream(buffered, digest)
+            val dataIn = DataInputStream(digIn)
+            val parsed =
+              readPayload(
+                inp = dataIn,
+                expectedRoot = FsPath.normalize(rootPath),
+                expectedIncludeHidden = includeHidden,
+                isActive = {
+                  val active = isActive()
+                  if (!active) cancelled = true
+                  active
+                },
+              )
+            if (parsed == null) {
+              null
+            } else {
+              // Verify trailing SHA-256 integrity footer directly from buffered stream (not
+              // digested) and reject trailing bytes.
+              digIn.on(false)
+              val computedHash = digest.digest()
+              val footer = ByteArray(SHA256_FOOTER_BYTES)
+              var readFooter = 0
+              while (readFooter < footer.size) {
+                val n = buffered.read(footer, readFooter, footer.size - readFooter)
+                if (n < 0) return@use null
+                readFooter += n
+              }
+              if (!MessageDigest.isEqual(computedHash, footer)) return@use null
+              if (buffered.read() != -1) return@use null
+              parsed
+            }
           }
+        } catch (_: OutOfMemoryError) {
+          runCatching { file.delete() }
+          return null
+        } catch (_: Exception) {
+          if (!cancelled) runCatching { file.delete() }
+          return null
         }
-      } catch (_: OutOfMemoryError) {
+
+      if (cancelled) return null
+      if (loaded == null) {
         runCatching { file.delete() }
-        return null
-      } catch (_: Exception) {
-        if (!cancelled) runCatching { file.delete() }
         return null
       }
 
-    if (cancelled) return null
-    if (loaded == null) {
-      runCatching { file.delete() }
-      return null
+      val age = safeAgeMs(loaded.snapshot.scannedAtMs, nowMs)
+      if (expiryMs <= 0L || age >= expiryMs) {
+        runCatching { file.delete() }
+        return null
+      }
+      loaded
     }
-
-    val age = (nowMs - loaded.snapshot.scannedAtMs).coerceAtLeast(0L)
-    if (expiryMs <= 0L || age >= expiryMs) {
-      runCatching { file.delete() }
-      return null
-    }
-    return loaded
-  }
 
   /** Atomically persists [snapshot] and [duplicateGroups] into `cacheDir/clean-cache/`. */
   fun save(
     baseCacheDir: File,
     snapshot: StorageSnapshot,
     duplicateGroups: List<DuplicateGroup>,
-  ): Boolean {
-    if (FileInfo.isSymlink(baseCacheDir.path)) return false
-    val dir = cacheDirOf(baseCacheDir)
-    if (FileInfo.isSymlink(dir.path)) return false
-    if (!dir.exists() && !dir.mkdirs()) return false
-    sweepLegacyOrTempFiles(dir)
+  ): Boolean =
+    synchronized(cacheIoLock) {
+      if (FileInfo.isSymlink(baseCacheDir.path)) return false
+      val dir = cacheDirOf(baseCacheDir)
+      if (FileInfo.isSymlink(dir.path)) return false
+      if (!dir.exists() && !dir.mkdirs()) return false
+      sweepLegacyOrTempFiles(dir)
 
-    val target = cacheFileFor(baseCacheDir, snapshot.rootPath, snapshot.includeHidden)
-    val tmp = File(dir, "${target.name}.tmp")
-    return try {
-      if (FileInfo.isSymlink(tmp.path)) tmp.delete()
-      Files.newOutputStream(
-          tmp.toPath(),
-          StandardOpenOption.CREATE,
-          StandardOpenOption.TRUNCATE_EXISTING,
-          StandardOpenOption.WRITE,
-          LinkOption.NOFOLLOW_LINKS,
-        )
-        .use { rawOut ->
-          DataOutputStream(BufferedOutputStream(rawOut, 64 * 1024)).use { out ->
-            writePayload(out, snapshot, duplicateGroups)
-            out.flush()
+      val target = cacheFileFor(baseCacheDir, snapshot.rootPath, snapshot.includeHidden)
+      val tmp = File(dir, "${target.name}.${UUID.randomUUID()}.tmp")
+      try {
+        Files.newOutputStream(
+            tmp.toPath(),
+            StandardOpenOption.CREATE_NEW,
+            StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS,
+          )
+          .use { rawOut ->
+            val buffered = BufferedOutputStream(rawOut, 64 * 1024)
+            val digest = MessageDigest.getInstance("SHA-256")
+            val digOut = DigestOutputStream(buffered, digest)
+            val dataOut = DataOutputStream(digOut)
+            val ok = writePayload(dataOut, snapshot, duplicateGroups)
+            if (!ok) {
+              runCatching { tmp.delete() }
+              return false
+            }
+            dataOut.flush()
+            digOut.on(false)
+            buffered.write(digest.digest())
+            buffered.flush()
           }
+        if (FileInfo.isSymlink(target.path)) target.delete()
+        try {
+          Files.move(
+            tmp.toPath(),
+            target.toPath(),
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING,
+          )
+        } catch (_: AtomicMoveNotSupportedException) {
+          Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
         }
-      if (FileInfo.isSymlink(target.path)) target.delete()
-      if (!tmp.renameTo(target)) {
-        target.delete()
-        tmp.renameTo(target)
-      } else {
         true
+      } catch (_: OutOfMemoryError) {
+        runCatching { tmp.delete() }
+        false
+      } catch (_: Exception) {
+        runCatching { tmp.delete() }
+        false
       }
-    } catch (_: OutOfMemoryError) {
-      runCatching { tmp.delete() }
-      false
-    } catch (_: Exception) {
-      runCatching { tmp.delete() }
-      false
     }
-  }
 
   /**
    * Deletes any cached snapshot files for [rootPath] (or all cached snapshots when [rootPath] is
    * null).
    */
   fun invalidate(baseCacheDir: File, rootPath: String? = null) {
-    val dir = cacheDirOf(baseCacheDir)
-    if (!dir.isDirectory || FileInfo.isSymlink(dir.path)) return
-    sweepLegacyOrTempFiles(dir)
-    if (rootPath == null) {
-      dir.listFiles()?.forEach { f ->
-        if (!FileInfo.isSymlink(f.path)) runCatching { f.delete() }
-      }
-    } else {
-      for (hidden in listOf(true, false)) {
-        val f = cacheFileFor(baseCacheDir, rootPath, hidden)
-        if (!FileInfo.isSymlink(f.path)) runCatching { f.delete() }
+    synchronized(cacheIoLock) {
+      val dir = cacheDirOf(baseCacheDir)
+      if (!dir.isDirectory || FileInfo.isSymlink(dir.path)) return
+      sweepLegacyOrTempFiles(dir)
+      if (rootPath == null) {
+        dir.listFiles()?.forEach { f ->
+          if (!FileInfo.isSymlink(f.path)) runCatching { f.delete() }
+        }
+      } else {
+        for (hidden in listOf(true, false)) {
+          val f = cacheFileFor(baseCacheDir, rootPath, hidden)
+          if (!FileInfo.isSymlink(f.path)) runCatching { f.delete() }
+        }
       }
     }
   }
@@ -248,33 +333,70 @@ object CleanSnapshotCache {
     return out
   }
 
-  private fun compactNodeForSerialization(node: DiskNode): DiskNode {
-    if (!node.isDir) return node
-    val dirChildren = ArrayList<DiskNode>()
-    val fileChildren = ArrayList<DiskNode>()
-    for (c in node.children) {
-      if (c.isDir) dirChildren += compactNodeForSerialization(c) else fileChildren += c
-    }
-    StorageAnalyzer.compactDirectoryFileNodes(
-      node.path,
-      node.name,
-      node.modified,
-      node.isHidden,
-      fileChildren,
+  private fun compactNodeForSerialization(root: DiskNode): DiskNode {
+    if (!root.isDir) return root
+    class Frame(
+      val node: DiskNode,
+      var nextIdx: Int = 0,
+      val dirs: ArrayList<DiskNode> = ArrayList(),
+      val files: ArrayList<DiskNode> = ArrayList(),
     )
-    val combined = ArrayList<DiskNode>(dirChildren.size + fileChildren.size)
-    combined.addAll(dirChildren)
-    combined.addAll(fileChildren)
-    combined.sortWith(StorageAnalyzer.NODE_SIZE_COMPARATOR)
-    return if (combined.size == node.children.size) node.copy(children = combined)
-    else node.copy(children = combined)
+    val stack = ArrayDeque<Frame>()
+    stack.addLast(Frame(root))
+    var lastBuilt: DiskNode = root
+    while (stack.isNotEmpty()) {
+      val top = stack.last()
+      if (top.nextIdx < top.node.children.size) {
+        val c = top.node.children[top.nextIdx++]
+        if (c.isDir) {
+          if (stack.size <= FsPath.MAX_DEPTH + 1) {
+            stack.addLast(Frame(c))
+          }
+        } else {
+          top.files += c
+        }
+      } else {
+        stack.removeLast()
+        val rawFileCount = top.files.size
+        val needsFileCompact = rawFileCount > StorageAnalyzer.MAX_INDIVIDUAL_FILES_PER_DIR
+        if (needsFileCompact) {
+          StorageAnalyzer.compactDirectoryFileNodes(
+            top.node.path,
+            top.node.name,
+            top.node.modified,
+            top.node.isHidden,
+            top.files,
+          )
+        }
+        val rebuilt =
+          if (
+            !needsFileCompact &&
+              top.dirs.size + top.files.size == top.node.children.size &&
+              top.dirs.indices.all { i -> top.dirs[i] === top.node.children.filter { it.isDir }[i] }
+          ) {
+            top.node
+          } else {
+            val combined = ArrayList<DiskNode>(top.dirs.size + top.files.size)
+            combined.addAll(top.dirs)
+            combined.addAll(top.files)
+            combined.sortWith(StorageAnalyzer.NODE_SIZE_COMPARATOR)
+            top.node.copy(children = combined)
+          }
+        if (stack.isEmpty()) {
+          lastBuilt = rebuilt
+        } else {
+          stack.last().dirs += rebuilt
+        }
+      }
+    }
+    return lastBuilt
   }
 
   private fun writePayload(
     out: DataOutputStream,
     snapshot: StorageSnapshot,
     duplicateGroups: List<DuplicateGroup>,
-  ) {
+  ): Boolean {
     out.writeInt(MAGIC)
     out.writeInt(VERSION)
     val normRoot = FsPath.normalize(snapshot.rootPath)
@@ -305,18 +427,21 @@ object CleanSnapshotCache {
     intern("")
     intern(normRoot)
 
-    // Iterative pre-order walk of compactedRoot to count nodes and intern directory paths.
+    // Iterative pre-order walk of compactedRoot (respecting MAX_DEPTH) to count nodes and intern
+    // directory paths.
     val orderedNodes = ArrayList<Pair<DiskNode, String>>(1024) // (node, parentDirPath)
-    val walkStack = ArrayDeque<Pair<DiskNode, String>>()
-    walkStack.addLast(compactedRoot to "")
+    val walkStack = ArrayDeque<Triple<DiskNode, String, Int>>()
+    walkStack.addLast(Triple(compactedRoot, "", 0))
     while (walkStack.isNotEmpty() && orderedNodes.size < MAX_TREE_NODES) {
-      val (cur, parentDirPath) = walkStack.removeLast()
+      val (cur, parentDirPath, depth) = walkStack.removeLast()
       orderedNodes += cur to parentDirPath
       if (cur.isDir) {
         intern(cur.path)
-        val children = cur.children
-        for (i in children.lastIndex downTo 0) {
-          walkStack.addLast(children[i] to cur.path)
+        if (depth < FsPath.MAX_DEPTH) {
+          val children = cur.children
+          for (i in children.lastIndex downTo 0) {
+            walkStack.addLast(Triple(children[i], cur.path, depth + 1))
+          }
         }
       } else {
         intern(parentDirPath)
@@ -327,6 +452,8 @@ object CleanSnapshotCache {
       intern(f.parentPath)
       intern(f.topGroupDir)
     }
+
+    if (stringPool.size > MAX_POOLED_DIRS) return false
 
     out.writeInt(stringPool.size)
     for (s in stringPool) {
@@ -379,7 +506,12 @@ object CleanSnapshotCache {
     val serializableGroups =
       duplicateGroups.take(MAX_DUP_GROUPS).mapNotNull { g ->
         val origIdx = fileIndexByPath[g.original.path] ?: return@mapNotNull null
-        val copyIndices = g.copies.mapNotNull { fileIndexByPath[it.path] }
+        val seen = HashSet<Int>().apply { add(origIdx) }
+        val copyIndices =
+          g.copies.mapNotNull { c ->
+            val idx = fileIndexByPath[c.path] ?: return@mapNotNull null
+            if (seen.add(idx)) idx else null
+          }
         if (copyIndices.isEmpty()) null else Triple(g, origIdx, copyIndices)
       }
     out.writeInt(serializableGroups.size)
@@ -390,6 +522,7 @@ object CleanSnapshotCache {
       out.writeInt(copyIndices.size)
       for (cIdx in copyIndices) out.writeInt(cIdx)
     }
+    return true
   }
 
   private fun readPayload(
@@ -421,7 +554,9 @@ object CleanSnapshotCache {
     val pool =
       Array(poolCount) { idx ->
         if ((idx and 0x3FF) == 0 && !isActive()) return null
-        inp.readUTF()
+        val s = inp.readUTF()
+        if (!isValidPooledPath(s, expectedRoot)) return null
+        s
       }
 
     val nodeCount = inp.readInt()
@@ -440,6 +575,7 @@ object CleanSnapshotCache {
     )
 
     val rawNodes = ArrayList<RawTreeRecord>(nodeCount)
+    var totalDeclaredChildren = 0L
     for (i in 0 until nodeCount) {
       if ((i and 0x1FF) == 0 && !isActive()) return null
       val flags = inp.readUnsignedByte()
@@ -457,17 +593,22 @@ object CleanSnapshotCache {
       val fCount = inp.readInt().coerceAtLeast(0)
       val cCount = inp.readInt()
       if (cCount !in 0 until nodeCount) return null
+      if (!isDir && cCount != 0) return null
+      totalDeclaredChildren += cCount.toLong()
+      if (totalDeclaredChildren > (nodeCount - 1).toLong()) return null
       rawNodes += RawTreeRecord(flags, pathOrParent, name, size, modified, kind, fCount, cCount)
     }
+    if (totalDeclaredChildren != (nodeCount - 1).toLong()) return null
 
-    // Reconstruct immutable DiskNode tree iteratively in reverse post-order using explicit frame
-    // stack.
+    // Reconstruct immutable DiskNode tree iteratively in reverse post-order using explicit bounded
+    // frame stack.
     class BuildSlot(val rec: RawTreeRecord, val children: ArrayList<DiskNode>)
     val buildStack = ArrayDeque<BuildSlot>()
     var rootNode: DiskNode? = null
 
     for (i in 0 until nodeCount) {
       if ((i and 0x1FF) == 0 && !isActive()) return null
+      if (rootNode != null) return null // reject duplicate trailing root records
       val rec = rawNodes[i]
       val isDir = (rec.flags and NODE_FLAG_DIR) != 0
       val isHidden = (rec.flags and NODE_FLAG_HIDDEN) != 0
@@ -480,6 +621,8 @@ object CleanSnapshotCache {
             rec.pathOrParent == "/" || rec.pathOrParent.isEmpty() -> "/${rec.name}"
             else -> "${rec.pathOrParent}/${rec.name}"
           }
+        if (leafPath.length > MAX_PATH_CHARS || !FsPath.isWithin(expectedRoot, leafPath))
+          return null
         var completed =
           DiskNode(
             path = leafPath,
@@ -516,13 +659,16 @@ object CleanSnapshotCache {
         }
         if (buildStack.isEmpty()) {
           rootNode = completed
+          if (i != nodeCount - 1) return null
         }
       } else {
+        if (buildStack.size >= FsPath.MAX_DEPTH + 1) return null
         buildStack.addLast(BuildSlot(rec, ArrayList(rec.childCount)))
       }
     }
     val validRootNode = rootNode ?: return null
     if (buildStack.isNotEmpty()) return null
+    if (FsPath.normalize(validRootNode.path) != expectedRoot) return null
 
     val fileCount = inp.readInt()
     if (fileCount !in 0..MAX_CACHED_FILES) return null
@@ -534,6 +680,7 @@ object CleanSnapshotCache {
       if (parentIdx !in 0 until poolCount || groupIdx !in 0 until poolCount) return null
       val parentPath = pool[parentIdx]
       val topGroupDir = pool[groupIdx]
+      if (parentPath.isEmpty()) return null
       val name = inp.readUTF()
       if (!FsPath.isSafeName(name)) return null
       val size = inp.readLong().coerceAtLeast(0L)
@@ -559,16 +706,21 @@ object CleanSnapshotCache {
     val groupCount = inp.readInt()
     if (groupCount !in 0..MAX_DUP_GROUPS) return null
     val dupGroups = ArrayList<DuplicateGroup>(groupCount)
+    var totalCopyIndices = 0L
     for (gIdx in 0 until groupCount) {
       val sha = inp.readUTF()
+      if (sha.length > 128) return null
       val unitBytes = inp.readLong().coerceAtLeast(0L)
       val origIdx = inp.readInt()
       val copyCount = inp.readInt()
       if (origIdx !in 0 until files.size || copyCount !in 1..files.size) return null
+      totalCopyIndices += copyCount.toLong()
+      if (totalCopyIndices > MAX_CACHED_FILES.toLong()) return null
+      val seenIndices = HashSet<Int>(copyCount * 2).apply { add(origIdx) }
       val copies = ArrayList<ScannedFile>(copyCount)
       for (c in 0 until copyCount) {
         val cIdx = inp.readInt()
-        if (cIdx !in 0 until files.size) return null
+        if (cIdx !in 0 until files.size || !seenIndices.add(cIdx)) return null
         copies += files[cIdx]
       }
       dupGroups +=

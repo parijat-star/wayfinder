@@ -7,11 +7,13 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
@@ -21,6 +23,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.MainActivity
@@ -315,15 +319,27 @@ class CleanSectionUiTest {
       controller.state.value.activeReviewCategory,
     )
 
-    // Undo restores both copies from Trash and refreshes Clean recommendations
+    // Undo restores both copies from Trash and marks recommendations stale without auto-scanning
+    // disk
     harness.vm.undo()
     idle(harness)
-    harness.until(what = "Undo rescan restores duplicate card") {
-      !controller.state.value.scanning &&
-        controller.state.value.report?.cardById(CleanCategoryId.DuplicateFiles) != null
+    harness.until(what = "Undo restores copies and marks recommendations stale") {
+      copyOne.exists() && copyTwo.exists() && controller.state.value.recommendationsStale
     }
+    assertFalse(
+      "Undo must NOT silently trigger an unrequested full disk scan",
+      controller.state.value.scanning,
+    )
     assertTrue("Copy 1 restored on Undo", copyOne.exists())
     assertTrue("Copy 2 restored on Undo", copyTwo.exists())
+
+    // Explicit rescan restores the duplicate card
+    rule.runOnUiThread { controller.rescan(harness.root.path) }
+    harness.until(what = "Explicit rescan restores duplicate card") {
+      !controller.state.value.scanning &&
+        !controller.state.value.recommendationsStale &&
+        controller.state.value.report?.cardById(CleanCategoryId.DuplicateFiles) != null
+    }
   }
 
   @Test
@@ -812,6 +828,117 @@ class CleanSectionUiTest {
     }
     idle(harness)
     assertEquals(0, controller.state.value.snapshot?.trashItemCount)
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun deleteOnAutoFocusedTreemapWithoutSelectionDoesNothingAndToctouSkipsModifiedEntries() {
+    val harness = VmHarness().also { h = it }
+    val now = System.currentTimeMillis()
+    val bigFile =
+      writeSizedFile(
+        File(harness.root, "Movies/big_12mb.bin"),
+        256 * 1024,
+        21,
+        now - 5L * 86_400_000L,
+      )
+    val nestedSmall =
+      writeSizedFile(
+        File(harness.root, "DCIM/Camera/small_photo.jpg"),
+        4096,
+        22,
+        now - 2L * 86_400_000L,
+      )
+    val oldTmpKeep =
+      writeSizedFile(
+        File(harness.root, "Logs/changed_to_dir.tmp"),
+        8192,
+        23,
+        now - 4L * 86_400_000L,
+      )
+    val oldTmpTrash =
+      writeSizedFile(File(harness.root, "Logs/valid_old.tmp"), 8192, 24, now - 4L * 86_400_000L)
+
+    rule.setContent {
+      WayfinderTheme(false) {
+        AppRoot(harness.vm)
+      }
+    }
+    idle(harness)
+
+    harness.navigate(FsPath.CLEAN_ROOT)
+    idle(harness)
+    val controller = harness.vm.cleanController
+    rule.onNodeWithTag(CLEAN_START_SCAN_TAG).assertIsDisplayed().performClick()
+    harness.until(what = "Scan finishes") {
+      !controller.state.value.scanning && controller.state.value.snapshot != null
+    }
+    idle(harness)
+
+    // Blocking #1: Nothing is selected on treemap; pressing Delete must NOT trash tiles[0]
+    // (big_12mb.bin)
+    assertNull(controller.state.value.selectedTreemapPath)
+    rule.onNodeWithTag(TREEMAP_CANVAS_TAG).performKeyInput { pressKey(Key.Delete) }
+    idle(harness)
+    assertTrue(
+      "Pressing Delete with no treemap tile selected must NOT trash tiles[0]",
+      bigFile.exists(),
+    )
+    assertNull("Shift+Delete with no tile selected must not open Delete dialog", harness.s.dialog)
+
+    // Important: Quick Look on a nested non-candidate (< 50 MB) treemap file resolves its FileEntry
+    // cleanly
+    rule.runOnUiThread { harness.vm.previewPathInQuickLook(nestedSmall.path) }
+    idle(harness)
+    assertEquals(nestedSmall.path, harness.s.quickLook)
+    assertTrue(
+      "Nested non-candidate treemap file must be added to tab entries for Quick Look",
+      harness.s.mainTab.entries.any { it.path == nestedSmall.path },
+    )
+    rule.runOnUiThread { harness.vm.closeQuickLook() }
+    idle(harness)
+
+    // Blocking #4: Replace oldTmpKeep with a directory containing user data after scan -> TOCTOU
+    // guard skips it,
+    // while valid_old.tmp in the same batch still moves to Trash and records Undo.
+    assertTrue(oldTmpKeep.delete())
+    assertTrue(oldTmpKeep.mkdirs())
+    val preciousChild = File(oldTmpKeep, "keep_me.txt").apply { writeText("precious") }
+
+    rule.runOnUiThread {
+      harness.vm.cleanMovePathsToTrash(listOf(oldTmpKeep.path, oldTmpTrash.path), fromReview = true)
+    }
+    harness.until(what = "Valid file trashed while type-changed dir skipped") {
+      !oldTmpTrash.exists() && harness.s.canUndo
+    }
+    assertTrue(
+      "Type-changed directory must NOT be trashed",
+      oldTmpKeep.isDirectory && preciousChild.exists(),
+    )
+    assertFalse("Unchanged file in same batch should still trash", oldTmpTrash.exists())
+    assertTrue("Undo must still be recorded for succeeded items", harness.s.canUndo)
+
+    // Blocking #3: ensureLoaded must preserve an explicitly selected secondary volume when still
+    // mounted
+    val secondVol =
+      File(harness.root.parentFile, "clean_sd_vol_${System.nanoTime()}").apply { mkdirs() }
+    try {
+      rule.runOnUiThread { controller.selectVolume(secondVol.path) }
+      harness.until(what = "Secondary volume selected") {
+        FsPath.normalize(controller.state.value.rootVolumePath) ==
+          FsPath.normalize(secondVol.path) && !controller.state.value.checkingCache
+      }
+      val mounted = setOf(FsPath.normalize(harness.root.path), FsPath.normalize(secondVol.path))
+      rule.runOnUiThread { controller.ensureLoaded(harness.root.path, mounted) }
+      idle(harness)
+      assertEquals(
+        "ensureLoaded must preserve currently selected removable volume",
+        FsPath.normalize(secondVol.path),
+        FsPath.normalize(controller.state.value.rootVolumePath),
+      )
+    } finally {
+      secondVol.deleteRecursively()
+    }
   }
 
   private fun assertCleanSemanticsAndTouchTargets(density: Density, surfaceLabel: String) {

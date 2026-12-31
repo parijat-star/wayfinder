@@ -86,6 +86,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -124,6 +125,15 @@ internal fun CleanView(
 ) {
   val controller = vm.cleanController
   val cleanState by controller.state.collectAsStateWithLifecycle()
+  val availableLocalRoots =
+    remember(s.roots, s.linuxRootPath) {
+      s.roots
+        .filter {
+          FsPath.isLocalFile(it.path) &&
+            !GooglebookEcosystem.isLinuxLocation(it.path, it.label, s.linuxRootPath)
+        }
+        .mapTo(HashSet()) { FsPath.normalize(it.path) }
+    }
   val defaultRoot =
     remember(s.roots, s.linuxRootPath) {
       s.primaryRootPath
@@ -137,9 +147,9 @@ internal fun CleanView(
         ?: ""
     }
 
-  LaunchedEffect(defaultRoot) {
+  LaunchedEffect(defaultRoot, availableLocalRoots) {
     if (defaultRoot.isNotBlank()) {
-      controller.ensureLoaded(defaultRoot)
+      controller.ensureLoaded(defaultRoot, availableLocalRoots)
     }
   }
 
@@ -895,6 +905,7 @@ private fun CleanRecommendationsColumn(
         }
       } else {
         Box(Modifier.weight(1f).fillMaxWidth()) {
+          val launchContext = LocalContext.current
           val cards = report?.cards.orEmpty()
           LazyColumn(
             state = listState,
@@ -907,7 +918,7 @@ private fun CleanRecommendationsColumn(
               CleanRecommendationCard(
                 card = card,
                 buttonFocusRequester = if (idx == 0) firstCardFocusRequester else null,
-                onReview = { controller.openCategoryReview(card.id) },
+                onReview = { controller.openCategoryReview(card.id, launchContext) },
                 onOpenTrash = onOpenTrash,
                 onRequestEmptyTrash = onRequestEmptyTrash,
               )
@@ -1360,7 +1371,7 @@ private fun CleanCategoryReviewView(
 
         if (selectedFilePaths.isNotEmpty()) {
           OutlinedButton(
-            onClick = { vm.cleanRequestPermanentDelete(selectedFilePaths) },
+            onClick = { vm.cleanRequestPermanentDelete(selectedFilePaths, fromReview = true) },
             modifier =
               Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                 .focusRing(RoundedCornerShape(24.dp)),
@@ -1384,7 +1395,7 @@ private fun CleanCategoryReviewView(
               pathsToTrash = selectedFilePaths,
               clearAppCache =
                 card.id == CleanCategoryId.JunkFiles && cleanState.reviewIncludeAppCache,
-              emptyTrash = card.id == CleanCategoryId.JunkFiles && cleanState.reviewIncludeTrash,
+              emptyTrash = false,
             )
           },
           enabled = canAct,
@@ -1723,13 +1734,13 @@ private fun buildCleanReviewFileMenu(
       label = vm.str(R.string.palette_move_to_trash),
       icon = Icons.Outlined.Delete,
     ) {
-      vm.cleanMovePathsToTrash(listOf(file.path))
+      vm.cleanMovePathsToTrash(listOf(file.path), fromReview = true)
     },
     MenuEntry.Item(
       label = vm.str(R.string.action_delete_permanently),
       icon = Icons.Outlined.DeleteForever,
     ) {
-      vm.cleanRequestPermanentDelete(listOf(file.path))
+      vm.cleanRequestPermanentDelete(listOf(file.path), fromReview = true)
     },
     MenuEntry.Divider,
     MenuEntry.Item(

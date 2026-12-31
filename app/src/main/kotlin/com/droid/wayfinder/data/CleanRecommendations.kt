@@ -166,11 +166,15 @@ object CleanRecommendations {
   private const val DIR_FLAG_SCREENSHOTS = 8
   private const val DIR_FLAG_DOWNLOADS = 16
 
-  private val JUNK_EXTENSIONS =
+  private val AGED_TEMP_JUNK_EXTENSIONS =
     setOf(
       "tmp",
       "temp",
       "dmp",
+    )
+
+  private val IMMEDIATE_JUNK_EXTENSIONS =
+    setOf(
       "thumbdata3",
       "thumbdata4",
     )
@@ -261,6 +265,7 @@ object CleanRecommendations {
           files = snapshot.files,
           minBytes = duplicateMinBytes,
           maxCandidates = maxDuplicateCandidates,
+          rootPath = normRoot,
           isActive = isActive,
         )
 
@@ -638,7 +643,9 @@ object CleanRecommendations {
       ) {
         flags = flags or DIR_FLAG_THUMBNAILS
       }
-      if (lower == "temp" || lower == "tmp" || lower == ".cache") {
+      // Only flag hidden dot-cache folders (never arbitrary user-named "temp" / "tmp" folders like
+      // Documents/Temp/).
+      if (lower == ".cache") {
         flags = flags or DIR_FLAG_TEMP_CACHE
       }
       if (lower == "logs" || lower == "log") {
@@ -657,11 +664,19 @@ object CleanRecommendations {
     staleIncompleteCutoffMs: Long,
   ): Boolean {
     val lowerName = file.name.lowercase(Locale.ROOT)
+    // Never flag MediaStore Trash files (.trashed-*) or .nomedia markers (e.g.
+    // DCIM/.thumbnails/.nomedia).
+    if (lowerName == ".nomedia" || lowerName.startsWith(".trashed-")) return false
     if (lowerName in JUNK_EXACT_NAMES) return true
-    if (lowerName.startsWith(".trashed-") || lowerName.startsWith(".thumbdata")) return true
+    if (lowerName.startsWith(".thumbdata")) return true
 
     val ext = extensionLower(file.name)
-    if (ext in JUNK_EXTENSIONS) return true
+    if (ext in IMMEDIATE_JUNK_EXTENSIONS) return true
+    if (
+      ext in AGED_TEMP_JUNK_EXTENSIONS && isOlderThanCutoff(file.modified, staleIncompleteCutoffMs)
+    ) {
+      return true
+    }
     if (
       ext in INCOMPLETE_DOWNLOAD_EXTENSIONS &&
         isOlderThanCutoff(file.modified, staleIncompleteCutoffMs)
@@ -669,7 +684,13 @@ object CleanRecommendations {
       return true
     }
     if ((dirFlags and DIR_FLAG_THUMBNAILS) != 0) return true
-    if ((dirFlags and DIR_FLAG_TEMP_CACHE) != 0 && file.size > 0L) return true
+    if (
+      (dirFlags and DIR_FLAG_TEMP_CACHE) != 0 &&
+        file.size > 0L &&
+        isOlderThanCutoff(file.modified, staleIncompleteCutoffMs)
+    ) {
+      return true
+    }
     if (ext == "log" && (dirFlags and DIR_FLAG_LOGS) != 0) return true
     return false
   }
@@ -718,10 +739,18 @@ object CleanRecommendations {
     files: List<ScannedFile>,
     minBytes: Long = 4_096L,
     maxCandidates: Int = 5_000,
+    rootPath: String = "",
     isActive: () -> Boolean = { true },
   ): List<DuplicateGroup> {
     if (files.size < 2 || maxCandidates <= 0 || !isActive()) return emptyList()
     val effectiveMin = minBytes.coerceAtLeast(1L)
+    val normRoot = rootPath.takeIf { it.isNotBlank() }?.let { FsPath.normalize(it) } ?: ""
+    val canonicalRoot =
+      normRoot
+        .takeIf { it.isNotBlank() }
+        ?.let {
+          runCatching { FsPath.normalize(java.io.File(it).canonicalPath) }.getOrNull()
+        }
 
     // Stage 1: Exact byte size bucketing
     val bySize = HashMap<Long, MutableList<ScannedFile>>()
@@ -741,12 +770,17 @@ object CleanRecommendations {
     for ((unitSize, sameSizeFiles) in sizeMatched) {
       if (!isActive() || inspectedCandidates >= maxCandidates) break
 
-      // Stage 2: Fast 8 KB head+tail partial fingerprint
+      // Stage 2: Fast 8 KB head+tail partial fingerprint (deduplicating hardlinks by inode/fileKey)
+      val seenFileKeysInBucket = HashSet<Any>()
       val byEdgeHash = HashMap<String, MutableList<ScannedFile>>()
       for (candidate in sameSizeFiles) {
         if (!isActive() || inspectedCandidates >= maxCandidates) break
         inspectedCandidates++
-        val edgeHash = computeEdgeDigestNoFollow(candidate.path, unitSize) ?: continue
+        val fileKey = readRegularFileKeyNoFollow(candidate.path, unitSize, normRoot, canonicalRoot)
+        if (fileKey == INVALID_FILE_KEY) continue
+        if (fileKey != null && !seenFileKeysInBucket.add(fileKey)) continue
+        val edgeHash =
+          computeEdgeDigestNoFollow(candidate.path, unitSize, normRoot, canonicalRoot) ?: continue
         byEdgeHash.getOrPut(edgeHash) { ArrayList(2) }.add(candidate)
       }
 
@@ -760,7 +794,13 @@ object CleanRecommendations {
           if (!isActive()) break
           val sha =
             preverifiedFullSha
-              ?: computeFullSha256NoFollow(candidate.path, unitSize, isActive)
+              ?: computeFullSha256NoFollow(
+                candidate.path,
+                unitSize,
+                normRoot,
+                canonicalRoot,
+                isActive,
+              )
               ?: continue
           byFullSha.getOrPut(sha) { ArrayList(2) }.add(candidate)
         }
@@ -819,8 +859,21 @@ object CleanRecommendations {
     return COPY_SUFFIX_REGEX.containsMatchIn(stem)
   }
 
-  private fun verifyRegularFileSizeNoFollow(path: String, expectedSize: Long): Boolean {
-    if (path.isEmpty() || path.contains('\u0000')) return false
+  private val INVALID_FILE_KEY = Any()
+
+  private fun readRegularFileKeyNoFollow(
+    path: String,
+    expectedSize: Long,
+    normRoot: String,
+    canonicalRoot: String?,
+  ): Any? {
+    if (path.isEmpty() || path.contains('\u0000')) return INVALID_FILE_KEY
+    if (
+      normRoot.isNotBlank() &&
+        StorageAnalyzer.hasSymlinkAncestorWithin(path, normRoot, canonicalRoot)
+    ) {
+      return INVALID_FILE_KEY
+    }
     return try {
       val attrs =
         Files.readAttributes(
@@ -828,18 +881,37 @@ object CleanRecommendations {
           BasicFileAttributes::class.java,
           LinkOption.NOFOLLOW_LINKS,
         )
-      attrs.isRegularFile &&
-        !attrs.isSymbolicLink &&
-        !attrs.isDirectory &&
-        !attrs.isOther &&
-        attrs.size() == expectedSize
+      if (
+        attrs.isRegularFile &&
+          !attrs.isSymbolicLink &&
+          !attrs.isDirectory &&
+          !attrs.isOther &&
+          attrs.size() == expectedSize
+      ) {
+        attrs.fileKey()
+      } else {
+        INVALID_FILE_KEY
+      }
     } catch (_: Exception) {
-      false
+      INVALID_FILE_KEY
     }
   }
 
-  private fun computeEdgeDigestNoFollow(path: String, expectedSize: Long): String? {
-    if (!verifyRegularFileSizeNoFollow(path, expectedSize)) return null
+  private fun verifyRegularFileSizeNoFollow(
+    path: String,
+    expectedSize: Long,
+    normRoot: String,
+    canonicalRoot: String?,
+  ): Boolean =
+    readRegularFileKeyNoFollow(path, expectedSize, normRoot, canonicalRoot) !== INVALID_FILE_KEY
+
+  private fun computeEdgeDigestNoFollow(
+    path: String,
+    expectedSize: Long,
+    normRoot: String,
+    canonicalRoot: String?,
+  ): String? {
+    if (!verifyRegularFileSizeNoFollow(path, expectedSize, normRoot, canonicalRoot)) return null
     return try {
       val nioPath = Paths.get(path)
       val md = MessageDigest.getInstance("SHA-256")
@@ -875,7 +947,7 @@ object CleanRecommendations {
           md.update(tail)
         }
       }
-      if (!verifyRegularFileSizeNoFollow(path, expectedSize)) return null
+      if (!verifyRegularFileSizeNoFollow(path, expectedSize, normRoot, canonicalRoot)) return null
       val hex = md.digest().joinToString("") { "%02x".format(it) }
       if (expectedSize <= PARTIAL_HASH_EDGE_BYTES * 2L) "full:$hex" else "edge:$hex"
     } catch (_: Exception) {
@@ -886,9 +958,11 @@ object CleanRecommendations {
   private fun computeFullSha256NoFollow(
     path: String,
     expectedSize: Long,
+    normRoot: String,
+    canonicalRoot: String?,
     isActive: () -> Boolean,
   ): String? {
-    if (!verifyRegularFileSizeNoFollow(path, expectedSize)) return null
+    if (!verifyRegularFileSizeNoFollow(path, expectedSize, normRoot, canonicalRoot)) return null
     return try {
       val nioPath = Paths.get(path)
       val md = MessageDigest.getInstance("SHA-256")
@@ -908,7 +982,10 @@ object CleanRecommendations {
           if (totalRead > expectedSize) return null
         }
       }
-      if (totalRead != expectedSize || !verifyRegularFileSizeNoFollow(path, expectedSize))
+      if (
+        totalRead != expectedSize ||
+          !verifyRegularFileSizeNoFollow(path, expectedSize, normRoot, canonicalRoot)
+      )
         return null
       md.digest().joinToString("") { "%02x".format(it) }
     } catch (_: Exception) {
@@ -951,43 +1028,38 @@ object CleanRecommendations {
    * down to universal App / Storage Settings fallbacks.
    */
   @SuppressLint("InlinedApi")
-  fun unusedAppsCandidateIntents(): List<Intent> =
+  fun unusedAppsCandidateIntents(addNewTaskFlag: Boolean = true): List<Intent> =
     listOf(
-      // 1. Direct Unused Apps action (succeeds if OS/OEM exposes an unprivileged trampoline).
-      Intent(Intent.ACTION_MANAGE_UNUSED_APPS).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      },
-      // 2. Explicit AOSP Settings -> Apps dashboard (`AppDashboardFragment` / `res/xml/apps.xml`)
-      //    scrolled to & pulsing/highlighting the `hibernated_apps` ("Unused apps") preference row.
-      Intent(android.provider.Settings.ACTION_APPLICATION_SETTINGS).apply {
-        component = ComponentName(AOSP_SETTINGS_PACKAGE, AOSP_APP_DASHBOARD_ACTIVITY)
-        withUnusedAppsHighlightExtras()
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      },
-      // 3. Package-agnostic Settings -> Apps dashboard with the same `hibernated_apps` highlight
-      // extras (OEM ROMs).
-      Intent(android.provider.Settings.ACTION_APPLICATION_SETTINGS).apply {
-        withUnusedAppsHighlightExtras()
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      },
-      // 4. Legacy / fallback application & storage screens.
-      Intent(android.provider.Settings.ACTION_MANAGE_ALL_APPLICATIONS_SETTINGS).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      },
-      Intent(android.provider.Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      },
-      Intent(android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      },
-    )
+        // 1. Direct Unused Apps action (succeeds if OS/OEM exposes an unprivileged trampoline).
+        Intent(Intent.ACTION_MANAGE_UNUSED_APPS),
+        // 2. Explicit AOSP Settings -> Apps dashboard (`AppDashboardFragment` / `res/xml/apps.xml`)
+        //    scrolled to & pulsing/highlighting the `hibernated_apps` ("Unused apps") preference
+        // row.
+        Intent(android.provider.Settings.ACTION_APPLICATION_SETTINGS).apply {
+          component = ComponentName(AOSP_SETTINGS_PACKAGE, AOSP_APP_DASHBOARD_ACTIVITY)
+          withUnusedAppsHighlightExtras()
+        },
+        // 3. Package-agnostic Settings -> Apps dashboard with the same `hibernated_apps` highlight
+        // extras (OEM ROMs).
+        Intent(android.provider.Settings.ACTION_APPLICATION_SETTINGS).apply {
+          withUnusedAppsHighlightExtras()
+        },
+        // 4. Legacy / fallback application & storage screens.
+        Intent(android.provider.Settings.ACTION_MANAGE_ALL_APPLICATIONS_SETTINGS),
+        Intent(android.provider.Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS),
+        Intent(android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS),
+      )
+      .onEach { intent ->
+        if (addNewTaskFlag) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
 
   /**
    * Opens the best available system Unused Apps / Applications Settings page, returning `true` on
    * launch.
    */
   fun launchManageUnusedApps(context: Context): Boolean {
-    for (intent in unusedAppsCandidateIntents()) {
+    val needsNewTask = context !is android.app.Activity
+    for (intent in unusedAppsCandidateIntents(addNewTaskFlag = needsNewTask)) {
       val started = runCatching {
         context.startActivity(intent)
         true

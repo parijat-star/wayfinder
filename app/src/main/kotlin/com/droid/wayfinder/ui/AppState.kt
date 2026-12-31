@@ -60,13 +60,30 @@ data class OpStatus(
   val finished: Boolean = false,
 )
 
+/**
+ * Snapshot expectations verified on disk immediately before executing Clean Trash/Delete actions
+ * (TOCTOU guard).
+ */
+data class CleanExpectedTarget(
+  val path: String,
+  val isDir: Boolean,
+  val size: Long,
+  val modified: Long,
+)
+
 sealed interface Dialog {
   data class Rename(val path: String, val name: String) : Dialog
 
   data class NewItem(val folder: Boolean) : Dialog
 
   /** [root]: deleted with root access, so the dialog lists the paths. */
-  data class Delete(val paths: List<String>, val root: Boolean = false) : Dialog
+  data class Delete(
+    val paths: List<String>,
+    val root: Boolean = false,
+    val cleanExpected: Map<String, CleanExpectedTarget> = emptyMap(),
+    val cleanFromReview: Boolean = false,
+    val warningNote: String? = null,
+  ) : Dialog
 
   /** Items dropped into or out of a folder that needs root access. */
   data class RootTransfer(val sources: List<String>, val dest: String, val move: Boolean) : Dialog

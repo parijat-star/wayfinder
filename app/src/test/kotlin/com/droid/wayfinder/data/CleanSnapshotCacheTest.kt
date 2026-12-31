@@ -229,4 +229,61 @@ class CleanSnapshotCacheTest {
     assertEquals(60_000L, legend.single { it.kind == FileKind.Code }.bytes)
     assertEquals(20_000L, legend.single { it.kind == FileKind.Video }.bytes)
   }
+
+  @Test
+  fun enforcesChecksumIntegrityClockSkewFailClosedTrailingBytesFreshTmpAndCoalescedWithoutPaths() {
+    val storageRoot = tmp.newFolder("storage_hardening")
+    val cacheDir = tmp.newFolder("cache_hardening")
+    val noisyDir = File(storageRoot, "Logs").apply { mkdirs() }
+    // Create 140 files so some land in coalesced tail (> 128 individual files per dir)
+    val created = ArrayList<File>()
+    for (i in 1..140) {
+      val f =
+        File(noisyDir, "f_%03d.txt".format(i)).apply {
+          writeBytes(ByteArray(100 + i))
+          setLastModified(baseTimeMs - 5 * 86_400_000L)
+        }
+      created += f
+    }
+
+    val snap = StorageAnalyzer.scan(rootPath = storageRoot.path, nowMs = baseTimeMs)
+    assertTrue(CleanSnapshotCache.save(cacheDir, snap, emptyList()))
+
+    // 1. Fresh sibling .tmp file must NOT be swept while saving/loading
+    val cleanCacheDir = File(cacheDir, "clean-cache")
+    val activeTmp =
+      File(cleanCacheDir, "scan_v3_sibling.bin.active-uuid.tmp").apply {
+        writeBytes(byteArrayOf(1, 2, 3))
+        setLastModified(baseTimeMs)
+      }
+    assertNotNull(
+      CleanSnapshotCache.load(
+        cacheDir,
+        storageRoot.path,
+        includeHidden = true,
+        nowMs = baseTimeMs + 5_000L,
+      ),
+    )
+    assertTrue("Active sibling .tmp file must not be swept", activeTmp.exists())
+
+    // 2. Wall-clock backward skew (> 60s) fails closed (treats scan as expired/stale)
+    assertEquals(Long.MAX_VALUE, CleanSnapshotCache.safeAgeMs(baseTimeMs, baseTimeMs - 120_000L))
+    assertEquals(Long.MAX_VALUE, CleanSnapshotCache.safeAgeMs(0L, baseTimeMs))
+    assertEquals(Long.MAX_VALUE, CleanSnapshotCache.safeAgeMs(Long.MIN_VALUE, baseTimeMs))
+
+    // 3. Trailing byte appended after valid SHA-256 footer must be rejected & deleted
+    val binFile = cleanCacheDir.listFiles()!!.single { it.name.endsWith(".bin") }
+    binFile.appendBytes(byteArrayOf(0x42))
+    assertNull(
+      "Cache with trailing bytes must be rejected",
+      CleanSnapshotCache.load(cacheDir, storageRoot.path, includeHidden = true, nowMs = baseTimeMs),
+    )
+    assertFalse("Tampered cache file must be unlinked", binFile.exists())
+
+    // 4. StorageSnapshot.withoutPaths adjusts coalesced tail size & count accurately
+    val smallest = created.first() // 101 bytes -> guaranteed to be in coalesced tail of 140 files
+    val pruned = snap.withoutPaths(setOf(smallest.path))
+    assertEquals(snap.scannedBytes - smallest.length(), pruned.scannedBytes)
+    assertEquals(snap.rootNode.fileCount - 1, pruned.rootNode.fileCount)
+  }
 }
