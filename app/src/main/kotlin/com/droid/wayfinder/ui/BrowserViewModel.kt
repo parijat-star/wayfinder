@@ -460,7 +460,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
   val quickLookAi: QuickLookAiController =
     settings.aiFeaturesEnabled.let { initialAiEnabled ->
-      QuickLookAiController.syncProcessEnabled(initialAiEnabled)
+      SharedUi.setAiFeaturesEnabled(initialAiEnabled)
       QuickLookAiController(
         scope = viewModelScope,
         client =
@@ -475,12 +475,19 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         activeLocaleProvider = { app.activeLocale() },
         existingNamesInParentDir = ::resolveSiblingNamesForRename,
         openRenameDialog = { path, suggested ->
-          if (!trash.isInTrash(path) && !FsPath.isReadOnly(path)) {
+          if (
+            picker == null && !needsRoot(path) && !trash.isInTrash(path) && !FsPath.isReadOnly(path)
+          ) {
             showDialog(Dialog.Rename(path, suggested))
           }
         },
+        unreadableTargetMessage = { str(com.droid.wayfinder.R.string.toast_cannot_open_location) },
+        serviceUnavailableMessage = {
+          str(com.droid.wayfinder.R.string.toast_batch_ai_unavailable)
+        },
       )
     }
+  private val activeAiOpIds = LinkedHashSet<Long>()
   private val previewMetaCache =
     LinkedHashMap<String, com.droid.wayfinder.data.PreviewMetadata?>(
       PREVIEW_META_CACHE_MAX,
@@ -6862,9 +6869,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     work: suspend (report: (Progress) -> Unit) -> T,
     onPasswordRequired: ((ZipPasswordRequiredException) -> Unit)? = null,
     involvedPaths: Collection<String> = emptyList(),
+    onCancelled: (() -> Unit)? = null,
+    trackAsAiOp: Boolean = false,
     after: (T) -> Unit = {},
   ) {
     val id = ++opSeq
+    if (trackAsAiOp) activeAiOpIds += id
     _state.update { it.copy(ops = it.ops + OpStatus(id, Progress(title))) }
     opJobs[id] = viewModelScope.launch {
       try {
@@ -6884,7 +6894,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           }
         after(result)
       } catch (e: CancellationException) {
-        toast(str(com.droid.wayfinder.R.string.toast_cancelled))
+        if (onCancelled != null) onCancelled()
+        else toast(str(com.droid.wayfinder.R.string.toast_cancelled))
       } catch (e: ZipPasswordRequiredException) {
         if (e.wrongPassword) repo.zip.clearPassword(e.archivePath, e.targetInnerPath)
         if (onPasswordRequired != null) onPasswordRequired(e)
@@ -6908,6 +6919,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           toast(e.message ?: str(com.droid.wayfinder.R.string.toast_op_failed, title))
         }
       } finally {
+        activeAiOpIds.remove(id)
         opJobs.remove(id)
         _state.update { s -> s.copy(ops = s.ops.filter { it.id != id }) }
         refreshAll()
@@ -7573,6 +7585,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       },
       involvedPaths = paths,
     ) { res ->
+      quickLookAi.invalidateCachePaths(paths)
       record(Undo.TrashOp(res))
       paths.forEach(::pruneBooklightVisitedWithin)
       res.forEach { pruneBooklightVisitedWithin(it.original) }
@@ -7620,6 +7633,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       },
       involvedPaths = paths,
     ) {
+      quickLookAi.invalidateCachePaths(paths + originals)
       if (undoStack.removeAll { it is Undo.Created && paths.containsAll(it.paths) }) syncUndo()
       pruneDeletedPins(paths + originals)
       _state.update { s ->
@@ -7679,6 +7693,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       },
       involvedPaths = listOf(FsPath.TRASH_ROOT),
     ) {
+      quickLookAi.clearCache()
       toast(str(com.droid.wayfinder.R.string.toast_trash_emptied))
     }
   }
@@ -7693,19 +7708,30 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   }
 
   internal fun canAiRename(entry: FileEntry): Boolean =
-    !entry.isDir &&
+    picker == null &&
+      !entry.isDir &&
       !entry.isServer &&
       !entry.isShare &&
       !FsPath.isReadOnly(entry.path) &&
-      !trash.isInTrash(entry.path)
+      !trash.isInTrash(entry.path) &&
+      !needsRoot(entry.path)
+
+  fun clearQuickLookAiCache() {
+    quickLookAi.clearCache()
+  }
 
   fun setAiFeaturesEnabled(enabled: Boolean) {
     settings.aiFeaturesEnabled = enabled
+    SharedUi.setAiFeaturesEnabled(enabled)
+    if (!enabled) {
+      activeAiOpIds.toList().forEach { cancelOp(it) }
+    }
     quickLookAi.setAiFeaturesEnabled(enabled)
   }
 
   fun runContextMenuAiAction(entry: FileEntry, action: QuickLookAiAction) {
-    if (!quickLookAi.state.value.aiFeaturesEnabled) return
+    if (picker != null || needsRoot(entry.path) || !quickLookAi.state.value.aiFeaturesEnabled)
+      return
     val t = tab
     if (t.selection != setOf(entry.path) || t.focused != entry.path) {
       updateTab(t.id) {
@@ -7727,7 +7753,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       launchOp(
         title = str(com.droid.wayfinder.R.string.quicklook_ai_suggesting_rename),
         work = { _ -> quickLookAi.computeSuggestedRenameForEntry(entry) },
+        trackAsAiOp = true,
       ) { outcome ->
+        if (!quickLookAi.state.value.aiFeaturesEnabled) return@launchOp
         when (outcome) {
           is SuggestedRenameOutcome.Ready -> {
             if (canAiRename(entry)) {
@@ -7913,8 +7941,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
    * with AI.
    */
   fun requestBatchAiRename() {
+    if (picker != null) return
     val t = tab
-    if (FsPath.isReadOnly(t.path) || trash.isInTrash(t.path)) return
+    if (
+      FsPath.isReadOnly(t.path) ||
+        trash.isInTrash(t.path) ||
+        isLexicalUnsafeLocalMutationTarget(t.path)
+    )
+      return
     val items = t.selectedEntries(hidden)
     if (
       !com.droid.wayfinder.data.QuickLookAiSupport.isStrictImageBatch(
@@ -7936,16 +7970,50 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
    * applying each rename incrementally and recording all completed renames as one undoable step.
    */
   fun confirmBatchAiRename() {
+    if (picker != null) return
     val pending = quickLookAi.consumePendingBatchAiRename() ?: return
-    if (FsPath.isReadOnly(pending.dir) || trash.isInTrash(pending.dir)) return
+    if (
+      FsPath.isReadOnly(pending.dir) ||
+        trash.isInTrash(pending.dir) ||
+        isLexicalUnsafeLocalMutationTarget(pending.dir)
+    )
+      return
     val opTitle = str(com.droid.wayfinder.R.string.op_batch_renaming_ai)
     val downloadingLabel = str(com.droid.wayfinder.R.string.quicklook_ai_downloading)
     val fallbackTabNames = tab.entries.map { it.name }
     val activeTabId = tab.id
+    val partialRenamed =
+      java.util.Collections.synchronizedList(ArrayList<Pair<String, String>>(pending.items.size))
 
     launchOp(
       title = opTitle,
+      trackAsAiOp = true,
+      onCancelled = {
+        val done = synchronized(partialRenamed) { partialRenamed.toList() }
+        if (done.isNotEmpty()) {
+          record(Undo.Renames(done))
+          scanLocalMediaPaths(done.flatMap { listOf(it.first, it.second) })
+          val targets = done.map { it.second }.toSet()
+          updateTab(activeTabId) { it.copy(selection = targets) }
+          toast(
+            str(
+              com.droid.wayfinder.R.string.toast_batch_ai_cancelled_partial,
+              done.size,
+              pending.items.size,
+            ),
+            undo = true,
+          )
+        } else {
+          toast(str(com.droid.wayfinder.R.string.toast_cancelled))
+        }
+      },
       work = { report ->
+        val knownRoots = allKnownRootPaths()
+        if (
+          FsPath.isLocalFile(pending.dir) && isUnsafeLocalMutationTarget(pending.dir, knownRoots)
+        ) {
+          throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_open_location))
+        }
         val refreshedItems =
           pending.items.map { item ->
             if (FsPath.isLocalFile(item.path) && isSafeLocalRegularFile(item)) {
@@ -7977,12 +8045,24 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             if (FsPath.nameError(targetName) != null || !FsPath.isSafeName(targetName)) {
               return@executeBatchAiRename null
             }
-            if (FsPath.isLocalFile(entry.path) && !isSafeLocalRegularFile(entry)) {
-              return@executeBatchAiRename null
+            val parent = FsPath.parent(entry.path) ?: return@executeBatchAiRename null
+            val dst = FsPath.child(parent, targetName)
+            if (trash.isInTrash(dst)) return@executeBatchAiRename null
+            if (FsPath.isLocalFile(entry.path)) {
+              if (!isSafeLocalRegularFile(entry)) return@executeBatchAiRename null
+              if (
+                isUnsafeLocalMutationTarget(entry.path, knownRoots) ||
+                  isUnsafeLocalMutationTarget(parent, knownRoots) ||
+                  isUnsafeLocalMutationTarget(dst, knownRoots) ||
+                  FileInfo.isSymlink(dst)
+              ) {
+                return@executeBatchAiRename null
+              }
             }
             repo.fs(entry.path).rename(entry.path, targetName)
           },
           onItemRenamed = { from, to ->
+            partialRenamed.add(from to to)
             remapMarks(listOf(from to to))
             val newLeaf = FsPath.name(to)
             fun TabState.patchSingle(): TabState =

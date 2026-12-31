@@ -8,7 +8,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.LocaleList
 import android.util.Log
+import android.util.Patterns
+import android.view.textclassifier.TextClassificationManager
+import android.view.textclassifier.TextClassifier
+import android.view.textclassifier.TextLinks
 import androidx.exifinterface.media.ExifInterface
 import com.google.android.gms.common.moduleinstall.InstallStatusListener
 import com.google.android.gms.common.moduleinstall.ModuleInstall
@@ -28,11 +33,6 @@ import com.google.mlkit.genai.summarization.Summarization
 import com.google.mlkit.genai.summarization.SummarizationRequest
 import com.google.mlkit.genai.summarization.Summarizer
 import com.google.mlkit.genai.summarization.SummarizerOptions
-import com.google.mlkit.nl.entityextraction.Entity
-import com.google.mlkit.nl.entityextraction.EntityAnnotation
-import com.google.mlkit.nl.entityextraction.EntityExtraction
-import com.google.mlkit.nl.entityextraction.EntityExtractor
-import com.google.mlkit.nl.entityextraction.EntityExtractorOptions
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
@@ -48,10 +48,12 @@ import java.nio.file.LinkOption
 import java.nio.file.StandardOpenOption
 import java.util.Locale
 import java.util.concurrent.ExecutionException
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -61,6 +63,17 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+private inline fun <T> catchNonFatal(block: () -> T): T? =
+  try {
+    block()
+  } catch (e: CancellationException) {
+    throw e
+  } catch (e: Error) {
+    throw e
+  } catch (_: Throwable) {
+    null
+  }
 
 /**
  * Abstraction over Google ML Kit on-device vision, language, and AICore GenAI engines so UI and
@@ -146,7 +159,7 @@ object QuickLookBitmapLoader {
   internal fun decodeFromVerifiedBytes(
     bytes: ByteArray,
     maxDimensionPx: Int = DEFAULT_MAX_DIMENSION_PX,
-  ): Bitmap? = runCatching {
+  ): Bitmap? = catchNonFatal {
     if (bytes.isEmpty() || bytes.size > MAX_IMAGE_FILE_BYTES) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -162,64 +175,113 @@ object QuickLookBitmapLoader {
       raw.recycle()
       return null
     }
-    val orientation = runCatching {
-      ByteArrayInputStream(bytes).use {
-        ExifInterface(it)
-          .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
-      }
-    }
-      .getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    val orientation =
+      catchNonFatal {
+        ByteArrayInputStream(bytes).use {
+          ExifInterface(it)
+            .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }
+      } ?: ExifInterface.ORIENTATION_NORMAL
     transformBitmap(raw, orientation, maxDimensionPx)
   }
-    .getOrNull()
 
   private suspend fun readBoundedRegularFileNoFollow(file: File, maxBytes: Int): ByteArray? {
     val path = file.toPath()
     val attrs =
-      runCatching {
+      catchNonFatal {
         Files.readAttributes(
           path,
           java.nio.file.attribute.BasicFileAttributes::class.java,
           LinkOption.NOFOLLOW_LINKS,
         )
-      }
-        .getOrNull() ?: return null
-    if (!attrs.isRegularFile || attrs.isSymbolicLink || attrs.size() !in 1L..maxBytes.toLong()) {
+      } ?: return null
+    val declaredSize = attrs.size()
+    if (!attrs.isRegularFile || attrs.isSymbolicLink || declaredSize !in 1L..maxBytes.toLong()) {
       return null
     }
-    return runCatching {
+    val expected = declaredSize.toInt()
+    return catchNonFatal {
       Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS, StandardOpenOption.READ).use { inp ->
-        readBoundedStream(inp, maxBytes)
+        readBoundedStreamWithCancel(inp, maxBytes, expectedSizeHint = expected)
       }
     }
-      .getOrNull()
   }
 
   private suspend fun readBoundedContentUri(context: Context, uri: Uri, maxBytes: Int): ByteArray? {
     if (uri.scheme?.lowercase(Locale.ROOT) != "content") return null
-    return runCatching {
+    return catchNonFatal {
       context.contentResolver.openInputStream(uri)?.use { inp ->
-        readBoundedStream(inp, maxBytes)
+        readBoundedStreamWithCancel(inp, maxBytes, expectedSizeHint = -1)
       }
     }
-      .getOrNull()
   }
 
-  private suspend fun readBoundedStream(input: InputStream, maxBytes: Int): ByteArray? {
-    val out = ByteArrayOutputStream(minOf(64 * 1024, maxBytes))
-    val buf = ByteArray(64 * 1024)
-    var total = 0
-    while (true) {
-      currentCoroutineContext().ensureActive()
-      val n = input.read(buf)
-      if (n < 0) break
-      if (n > maxBytes - total) {
-        return null
+  private suspend fun readBoundedStreamWithCancel(
+    input: InputStream,
+    maxBytes: Int,
+    expectedSizeHint: Int,
+  ): ByteArray? {
+    // Close the underlying stream immediately if the timeout or parent coroutine cancels so a
+    // stalled read() unblocks.
+    val cancelHandle =
+      currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+        if (cause != null) {
+          runCatching { input.close() }
+        }
       }
-      out.write(buf, 0, n)
-      total += n
+    try {
+      if (expectedSizeHint in 1..maxBytes) {
+        val exact = ByteArray(expectedSizeHint)
+        var offset = 0
+        while (offset < exact.size) {
+          currentCoroutineContext().ensureActive()
+          val n = input.read(exact, offset, exact.size - offset)
+          if (n < 0) break
+          offset += n
+        }
+        if (offset == 0) return null
+        // Check if the file grew past declared size while reading; fall back to bounded tail read
+        // if so.
+        if (offset == exact.size) {
+          currentCoroutineContext().ensureActive()
+          val extra = input.read()
+          if (extra < 0) return exact
+          if (exact.size >= maxBytes) return null
+          val out = ByteArrayOutputStream(minOf(maxBytes, exact.size + 64 * 1024))
+          out.write(exact, 0, offset)
+          out.write(extra)
+          val buf = ByteArray(64 * 1024)
+          var total = offset + 1
+          while (true) {
+            currentCoroutineContext().ensureActive()
+            val n = input.read(buf)
+            if (n < 0) break
+            if (n > maxBytes - total) return null
+            out.write(buf, 0, n)
+            total += n
+          }
+          return out.toByteArray()
+        }
+        return exact.copyOf(offset)
+      }
+
+      val out = ByteArrayOutputStream(minOf(64 * 1024, maxBytes))
+      val buf = ByteArray(64 * 1024)
+      var total = 0
+      while (true) {
+        currentCoroutineContext().ensureActive()
+        val n = input.read(buf)
+        if (n < 0) break
+        if (n > maxBytes - total) {
+          return null
+        }
+        out.write(buf, 0, n)
+        total += n
+      }
+      return if (total > 0) out.toByteArray() else null
+    } finally {
+      cancelHandle?.dispose()
     }
-    return if (total > 0) out.toByteArray() else null
   }
 
   private fun computeInSampleSize(width: Int, height: Int, maxDim: Int): Int {
@@ -285,14 +347,20 @@ object QuickLookBitmapLoader {
 }
 
 /**
- * Production [QuickLookAiClient] backed exclusively by Google ML Kit and Google Play Services:
+ * Production [QuickLookAiClient] backed exclusively by Google ML Kit, Android's built-in
+ * [TextClassifier], and Android AICore:
  * - Unbundled Text Recognition v2 (`com.google.android.gms:play-services-mlkit-text-recognition`)
- * - Entity Extraction (`com.google.mlkit:entity-extraction`)
+ * - Platform `TextClassificationManager` / `TextClassifier` + `Patterns` for local entity
+ *   extraction (zero bundled native `.so` libraries, zero WorkManager/Room overhead, zero separate
+ *   model downloads)
  * - GenAI Image Description via AICore (`com.google.mlkit:genai-image-description`)
  * - GenAI Summarization via AICore (`com.google.mlkit:genai-summarization`)
  */
 class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
   companion object {
+    private const val MAX_ENTITY_SCAN_CHARS = 32_768
+    private const val MAX_PATTERN_MATCHES_PER_KIND = 32
+
     internal fun buildImageDescriberOptions(context: Context): ImageDescriberOptions =
       // AutoValue in com.google.mlkit:genai-image-description:1.0.0-beta2 requires non-null
       // context;
@@ -300,14 +368,109 @@ class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
       // required properties: context").
       @Suppress("DEPRECATION")
       ImageDescriberOptions.builder(context.applicationContext ?: context).build()
+
+    internal fun extractEntitiesOnDevice(
+      context: Context,
+      fullText: String,
+      locale: Locale,
+    ): List<ExtractedEntityShortcut> {
+      if (fullText.isBlank()) return emptyList()
+      val bounded =
+        if (fullText.length > MAX_ENTITY_SCAN_CHARS) {
+          fullText.substring(0, MAX_ENTITY_SCAN_CHARS)
+        } else {
+          fullText
+        }
+      val rawEntities = ArrayList<RawDetectedEntity>(16)
+
+      // 1. Platform TextClassifier (API 28+, always on-device with zero bundled .so libs or
+      // downloads).
+      catchNonFatal {
+        val tcm = context.getSystemService(TextClassificationManager::class.java)
+        val classifier = tcm?.textClassifier
+        if (classifier != null && classifier !== TextClassifier.NO_OP) {
+          val config =
+            TextClassifier.EntityConfig.Builder()
+              .setIncludedTypes(
+                listOf(
+                  TextClassifier.TYPE_URL,
+                  TextClassifier.TYPE_EMAIL,
+                  TextClassifier.TYPE_PHONE,
+                  TextClassifier.TYPE_ADDRESS,
+                  TextClassifier.TYPE_DATE,
+                  TextClassifier.TYPE_DATE_TIME,
+                  TextClassifier.TYPE_FLIGHT_NUMBER,
+                ),
+              )
+              .includeTypesFromTextClassifier(false)
+              .build()
+          val request =
+            TextLinks.Request.Builder(bounded)
+              .setDefaultLocales(LocaleList(locale))
+              .setEntityConfig(config)
+              .build()
+          val textLinks = classifier.generateLinks(request)
+          for (link in textLinks.links) {
+            val start = link.start.coerceIn(0, bounded.length)
+            val end = link.end.coerceIn(start, bounded.length)
+            if (end <= start) continue
+            val spanText = bounded.substring(start, end)
+            for (i in 0 until link.entityCount) {
+              when (link.getEntity(i)) {
+                TextClassifier.TYPE_EMAIL ->
+                  rawEntities += RawDetectedEntity(ExtractedEntityKind.Email, spanText)
+                TextClassifier.TYPE_ADDRESS ->
+                  rawEntities += RawDetectedEntity(ExtractedEntityKind.Address, spanText)
+                TextClassifier.TYPE_PHONE ->
+                  rawEntities += RawDetectedEntity(ExtractedEntityKind.Phone, spanText)
+                TextClassifier.TYPE_URL ->
+                  rawEntities += RawDetectedEntity(ExtractedEntityKind.Url, spanText)
+                TextClassifier.TYPE_DATE,
+                TextClassifier.TYPE_DATE_TIME ->
+                  rawEntities += RawDetectedEntity(ExtractedEntityKind.DateTime, spanText)
+                TextClassifier.TYPE_FLIGHT_NUMBER ->
+                  rawEntities += RawDetectedEntity(ExtractedEntityKind.FlightNumber, spanText)
+              }
+            }
+          }
+        }
+      }
+
+      // 2. Deterministic local fallback for URLs, emails, and phone numbers when TextClassifier is
+      // NO_OP or sparse.
+      appendPatternMatches(bounded, Patterns.EMAIL_ADDRESS, ExtractedEntityKind.Email, rawEntities)
+      appendPatternMatches(bounded, Patterns.WEB_URL, ExtractedEntityKind.Url, rawEntities)
+      appendPatternMatches(bounded, Patterns.PHONE, ExtractedEntityKind.Phone, rawEntities)
+
+      return QuickLookEntityMapper.mapEntities(rawEntities)
+    }
+
+    private fun appendPatternMatches(
+      text: String,
+      pattern: java.util.regex.Pattern,
+      kind: ExtractedEntityKind,
+      out: MutableList<RawDetectedEntity>,
+    ) {
+      val matcher = pattern.matcher(text)
+      var count = 0
+      while (count < MAX_PATTERN_MATCHES_PER_KIND && matcher.find()) {
+        val matched = matcher.group().takeIf { it.isNotBlank() } ?: continue
+        // Skip bare email domains already matched as email addresses.
+        if (
+          kind == ExtractedEntityKind.Url && matcher.start() > 0 && text[matcher.start() - 1] == '@'
+        ) {
+          continue
+        }
+        out += RawDetectedEntity(kind, matched)
+        count++
+      }
+    }
   }
 
   private val appContext = context.applicationContext
   private val lock = Any()
 
   private var textRecognizer: TextRecognizer? = null
-  private var entityExtractor: EntityExtractor? = null
-  private var entityExtractorLang: String? = null
   private var imageDescriber: ImageDescriber? = null
   private var summarizer: Summarizer? = null
   private var closed = false
@@ -319,24 +482,6 @@ class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
         ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also {
           textRecognizer = it
         }
-    }
-
-  private fun getOrCreateEntityExtractor(locale: Locale = Locale.getDefault()): EntityExtractor =
-    synchronized(lock) {
-      check(!closed) { "QuickLookAiClient is closed" }
-      val modelId =
-        EntityExtractorOptions.fromLanguageTag(locale.toLanguageTag())
-          ?: EntityExtractorOptions.fromLanguageTag(locale.language)
-          ?: EntityExtractorOptions.ENGLISH
-      val existing = entityExtractor
-      if (existing != null && entityExtractorLang == modelId) {
-        return@synchronized existing
-      }
-      existing?.let { runCatching { it.close() } }
-      EntityExtraction.getClient(EntityExtractorOptions.Builder(modelId).build()).also {
-        entityExtractor = it
-        entityExtractorLang = modelId
-      }
     }
 
   private fun getOrCreateImageDescriber(): ImageDescriber =
@@ -397,27 +542,23 @@ class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
 
   private suspend fun checkOcrAndEntitiesAvailability(): AiFeatureAvailability {
     val recognizer =
-      runCatching { getOrCreateTextRecognizer() }.getOrNull()
-        ?: return AiFeatureAvailability.Unavailable
-    val extractor =
-      runCatching { getOrCreateEntityExtractor() }.getOrNull()
-        ?: return AiFeatureAvailability.Unavailable
+      catchNonFatal { getOrCreateTextRecognizer() } ?: return AiFeatureAvailability.Unavailable
 
-    val ocrReady = runCatching {
-      ModuleInstall.getClient(appContext)
-        .areModulesAvailable(recognizer)
-        .awaitTask()
-        .areModulesAvailable()
-    }
-      .getOrElse {
+    val ocrReady =
+      try {
+        ModuleInstall.getClient(appContext)
+          .areModulesAvailable(recognizer)
+          .awaitTask()
+          .areModulesAvailable()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Error) {
+        throw e
+      } catch (_: Throwable) {
         return AiFeatureAvailability.Unavailable
       }
-    val entityReady = runCatching {
-      extractor.isModelDownloaded.awaitTask()
-    }
-      .getOrDefault(false)
 
-    return if (ocrReady && entityReady) {
+    return if (ocrReady) {
       AiFeatureAvailability.Available
     } else {
       AiFeatureAvailability.Downloadable
@@ -443,10 +584,10 @@ class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
     emit(AiDownloadProgress(bytesDownloaded = 0L, totalBytesToDownload = 0L, completed = false))
     val recognizer = getOrCreateTextRecognizer()
     val moduleClient = ModuleInstall.getClient(appContext)
-    val alreadyAvailable = runCatching {
-      moduleClient.areModulesAvailable(recognizer).awaitTask().areModulesAvailable()
-    }
-      .getOrDefault(false)
+    val alreadyAvailable =
+      catchNonFatal {
+        moduleClient.areModulesAvailable(recognizer).awaitTask().areModulesAvailable()
+      } ?: false
 
     if (!alreadyAvailable) {
       installPlayServicesOcrModule(moduleClient, recognizer).collect { progress ->
@@ -455,7 +596,6 @@ class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
         }
       }
     }
-    getOrCreateEntityExtractor().downloadModelIfNeeded().awaitTask()
     emit(AiDownloadProgress(bytesDownloaded = 1L, totalBytesToDownload = 1L, completed = true))
   }
 
@@ -480,12 +620,13 @@ class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
           close()
         }
         ModuleInstallStatusUpdate.InstallState.STATE_CANCELED -> {
-          close(CancellationException("Google Play Services model download was cancelled"))
+          close(CancellationException())
         }
         ModuleInstallStatusUpdate.InstallState.STATE_FAILED -> {
-          close(
-            IOException("Google Play Services model download failed (code ${update.errorCode})"),
-          )
+          close(IOException("Play Services (${update.errorCode})"))
+        }
+        else -> {
+          close(IOException("Play Services (${update.installState})"))
         }
       }
     }
@@ -511,6 +652,7 @@ class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
   private fun downloadGenAiModel(isImageDescriber: Boolean): Flow<AiDownloadProgress> =
     callbackFlow {
       var totalBytes = 0L
+      val terminalDelivered = AtomicBoolean(false)
       val callback =
         object : DownloadCallback {
           override fun onDownloadStarted(bytesToDownload: Long) {
@@ -535,24 +677,32 @@ class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
           }
 
           override fun onDownloadCompleted() {
-            val doneTotal = totalBytes.coerceAtLeast(1L)
-            trySend(AiDownloadProgress(doneTotal, doneTotal, completed = true))
-            close()
+            if (terminalDelivered.compareAndSet(false, true)) {
+              val doneTotal = totalBytes.coerceAtLeast(1L)
+              trySend(AiDownloadProgress(doneTotal, doneTotal, completed = true))
+              close()
+            }
           }
 
           override fun onDownloadFailed(e: GenAiException) {
-            close(e)
+            if (terminalDelivered.compareAndSet(false, true)) {
+              close(e)
+            }
           }
         }
 
-      val future: ListenableFuture<Void> = runCatching {
-        if (isImageDescriber) {
-          getOrCreateImageDescriber().downloadFeature(callback)
-        } else {
-          getOrCreateSummarizer().downloadFeature(callback)
-        }
-      }
-        .getOrElse { err ->
+      val future: ListenableFuture<Void> =
+        try {
+          if (isImageDescriber) {
+            getOrCreateImageDescriber().downloadFeature(callback)
+          } else {
+            getOrCreateSummarizer().downloadFeature(callback)
+          }
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Error) {
+          throw e
+        } catch (err: Throwable) {
           close(err)
           return@callbackFlow
         }
@@ -561,10 +711,19 @@ class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
         {
           try {
             future.get()
+            if (terminalDelivered.compareAndSet(false, true)) {
+              val doneTotal = totalBytes.coerceAtLeast(1L)
+              trySend(AiDownloadProgress(doneTotal, doneTotal, completed = true))
+              close()
+            }
           } catch (e: ExecutionException) {
-            close(e.cause ?: e)
+            if (terminalDelivered.compareAndSet(false, true)) {
+              close(e.cause ?: e)
+            }
           } catch (t: Throwable) {
-            if (t !is CancellationException) close(t)
+            if (t !is CancellationException && terminalDelivered.compareAndSet(false, true)) {
+              close(t)
+            }
           }
         },
         MoreExecutors.directExecutor(),
@@ -589,24 +748,50 @@ class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
           visionText.text,
           maxChars = QuickLookPromptSanitizer.MAX_OCR_OUTPUT_CHARS,
         )
-      val blocks = ArrayList<String>(visionText.textBlocks.size)
+      val blocks =
+        ArrayList<String>(
+          minOf(visionText.textBlocks.size, QuickLookPromptSanitizer.MAX_OCR_BLOCKS),
+        )
       val spatialLines = ArrayList<OcrTextLine>()
+      var totalBlockChars = 0
+      var totalLineChars = 0
       for (block in visionText.textBlocks) {
-        val cleanBlock =
-          QuickLookPromptSanitizer.sanitizeModelOutput(
-            block.text,
-            maxChars = QuickLookPromptSanitizer.MAX_OCR_OUTPUT_CHARS,
+        if (
+          blocks.size >= QuickLookPromptSanitizer.MAX_OCR_BLOCKS &&
+            spatialLines.size >= QuickLookPromptSanitizer.MAX_OCR_LINES
+        ) {
+          break
+        }
+        val remainingBlockBudget =
+          (QuickLookPromptSanitizer.MAX_OCR_TOTAL_CHARS - totalBlockChars).coerceAtMost(
+            QuickLookPromptSanitizer.MAX_OCR_OUTPUT_CHARS,
           )
+        val cleanBlock =
+          if (blocks.size < QuickLookPromptSanitizer.MAX_OCR_BLOCKS && remainingBlockBudget > 0) {
+            QuickLookPromptSanitizer.sanitizeModelOutput(
+              block.text,
+              maxChars = remainingBlockBudget,
+            )
+          } else {
+            ""
+          }
         if (cleanBlock.isNotEmpty()) {
           blocks += cleanBlock
+          totalBlockChars += cleanBlock.length
         }
         val blockLines = block.lines
         if (blockLines.isNotEmpty()) {
           for (line in blockLines) {
+            if (spatialLines.size >= QuickLookPromptSanitizer.MAX_OCR_LINES) break
+            val remainingLineBudget =
+              (QuickLookPromptSanitizer.MAX_OCR_TOTAL_CHARS - totalLineChars).coerceAtMost(
+                QuickLookPromptSanitizer.MAX_OCR_OUTPUT_CHARS,
+              )
+            if (remainingLineBudget <= 0) break
             val cleanLine =
               QuickLookPromptSanitizer.stripInvisibleAndControlChars(
                 raw = line.text,
-                maxChars = QuickLookPromptSanitizer.MAX_OCR_OUTPUT_CHARS,
+                maxChars = remainingLineBudget,
                 preserveNewlines = false,
               )
             val box = line.boundingBox ?: block.boundingBox
@@ -624,16 +809,25 @@ class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
                   bottomFraction = bottom,
                   angleDegrees = line.angle,
                 )
+              totalLineChars += cleanLine.length
             }
           }
-        } else {
+        } else if (spatialLines.size < QuickLookPromptSanitizer.MAX_OCR_LINES) {
+          val remainingLineBudget =
+            (QuickLookPromptSanitizer.MAX_OCR_TOTAL_CHARS - totalLineChars).coerceAtMost(
+              QuickLookPromptSanitizer.MAX_OCR_OUTPUT_CHARS,
+            )
           val box = block.boundingBox
           val cleanSingle =
-            QuickLookPromptSanitizer.stripInvisibleAndControlChars(
-              raw = cleanBlock,
-              maxChars = QuickLookPromptSanitizer.MAX_OCR_OUTPUT_CHARS,
-              preserveNewlines = false,
-            )
+            if (remainingLineBudget > 0) {
+              QuickLookPromptSanitizer.stripInvisibleAndControlChars(
+                raw = cleanBlock,
+                maxChars = remainingLineBudget,
+                preserveNewlines = false,
+              )
+            } else {
+              ""
+            }
           if (cleanSingle.isNotEmpty() && box != null && box.width() > 0 && box.height() > 0) {
             val left = (box.left.toFloat() / imgW.toFloat()).coerceIn(0f, 0.99f)
             val top = (box.top.toFloat() / imgH.toFloat()).coerceIn(0f, 0.99f)
@@ -647,6 +841,7 @@ class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
                 rightFraction = right,
                 bottomFraction = bottom,
               )
+            totalLineChars += cleanSingle.length
           }
         }
       }
@@ -661,45 +856,11 @@ class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
         )
       }
 
-      val extractor = getOrCreateEntityExtractor(locale)
-      val annotations: List<EntityAnnotation> = runCatching {
-        extractor.downloadModelIfNeeded().awaitTask()
-        extractor.annotate(fullText).awaitTask()
-      }
-        .getOrDefault(emptyList())
-
-      val rawEntities = ArrayList<RawDetectedEntity>(annotations.size)
-      for (annotation in annotations) {
-        val text = annotation.annotatedText
-        for (entity in annotation.entities) {
-          when (entity.type) {
-            Entity.TYPE_EMAIL -> rawEntities += RawDetectedEntity(ExtractedEntityKind.Email, text)
-            Entity.TYPE_ADDRESS ->
-              rawEntities += RawDetectedEntity(ExtractedEntityKind.Address, text)
-            Entity.TYPE_PHONE -> rawEntities += RawDetectedEntity(ExtractedEntityKind.Phone, text)
-            Entity.TYPE_URL -> rawEntities += RawDetectedEntity(ExtractedEntityKind.Url, text)
-            Entity.TYPE_DATE_TIME ->
-              rawEntities +=
-                RawDetectedEntity(
-                  kind = ExtractedEntityKind.DateTime,
-                  rawText = text,
-                  timestampMillis = entity.asDateTimeEntity()?.timestampMillis,
-                )
-            Entity.TYPE_FLIGHT_NUMBER ->
-              rawEntities += RawDetectedEntity(ExtractedEntityKind.FlightNumber, text)
-            Entity.TYPE_TRACKING_NUMBER ->
-              rawEntities += RawDetectedEntity(ExtractedEntityKind.TrackingNumber, text)
-            Entity.TYPE_MONEY -> rawEntities += RawDetectedEntity(ExtractedEntityKind.Money, text)
-            Entity.TYPE_IBAN -> rawEntities += RawDetectedEntity(ExtractedEntityKind.Iban, text)
-            Entity.TYPE_ISBN -> rawEntities += RawDetectedEntity(ExtractedEntityKind.Isbn, text)
-          // Intentionally omit TYPE_PAYMENT_CARD from external action chips.
-          }
-        }
-      }
+      val entities = extractEntitiesOnDevice(appContext, fullText, locale)
       OcrExtractionResult(
         fullText = fullText,
         blocks = blocks,
-        entities = QuickLookEntityMapper.mapEntities(rawEntities),
+        entities = entities,
         imageWidthPx = imgW,
         imageHeightPx = imgH,
         lines =
@@ -781,9 +942,6 @@ class MlKitQuickLookAiClient(context: Context) : QuickLookAiClient {
       closed = true
       textRecognizer?.let { runCatching { it.close() } }
       textRecognizer = null
-      entityExtractor?.let { runCatching { it.close() } }
-      entityExtractor = null
-      entityExtractorLang = null
       imageDescriber?.let { runCatching { it.close() } }
       imageDescriber = null
       summarizer?.let { runCatching { it.close() } }

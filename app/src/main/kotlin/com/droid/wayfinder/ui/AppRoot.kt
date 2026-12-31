@@ -468,12 +468,15 @@ fun AppRoot(vm: BrowserViewModel) {
           viewFocusTracker.activeWindowId = windowDragId
         }
       }
+      val aiState by vm.quickLookAi.state.collectAsStateWithLifecycle()
+      val batchAiDialogOpen = aiState.pendingBatchRename != null && aiState.aiFeaturesEnabled
       val ownsViewFocus =
         viewFocusTracker.mountedIds.size <= 1 || viewFocusTracker.activeWindowId == windowDragId
       LaunchedEffect(
         anyChildFocused,
         ownsViewFocus,
         s.dialog == null,
+        batchAiDialogOpen,
         s.addressEditing,
         s.paletteOpen,
         s.active.path,
@@ -485,6 +488,7 @@ fun AppRoot(vm: BrowserViewModel) {
           isOwnerNow &&
             !anyChildFocused &&
             s.dialog == null &&
+            !batchAiDialogOpen &&
             !s.addressEditing &&
             !s.paletteOpen &&
             !s.active.loading
@@ -731,7 +735,12 @@ fun AppRoot(vm: BrowserViewModel) {
           }
           return true
         }
-        if (st.dialog != null) return false
+        val liveAiState = vm.quickLookAi.state.value
+        if (
+          st.dialog != null ||
+            (liveAiState.pendingBatchRename != null && liveAiState.aiFeaturesEnabled)
+        )
+          return false
 
         // Quick Look overlay owns the keyboard while open.
         if (st.quickLook != null) {
@@ -816,6 +825,24 @@ fun AppRoot(vm: BrowserViewModel) {
                 mediaActions.seekBy.invoke(step)
                 return true
               }
+            }
+          }
+          if (liveAiState.isPanelOpen) {
+            if (ctrl && !alt && !shift && (k == Key.C || k == Key.A)) {
+              return false
+            }
+            when (k) {
+              Key.Escape,
+              Key.Back -> {
+                vm.quickLookAi.dismissPanel()
+                return true
+              }
+              Key.W ->
+                if (ctrl) {
+                  vm.closeQuickLook()
+                  return true
+                }
+              else -> return false
             }
           }
           val cols = if (tab.viewMode == ViewMode.Grid) st.gridColumns else 1

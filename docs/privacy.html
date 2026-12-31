@@ -107,12 +107,12 @@
   <div class="meta">Effective date: October 30, 2026 &nbsp;&middot;&nbsp; Package ID: <code>com.droid.wayfinder</code></div>
 
   <div class="summary-box">
-    <strong>Summary:</strong> Wayfinder is a standalone, open-source file manager for Android desktop and large-screen devices. Wayfinder operates locally on your device and collects <strong>zero</strong> personal data, analytics, telemetry, crash reports, or advertising identifiers.
+    <strong>Summary:</strong> Wayfinder is a standalone, open-source file manager for Android desktop and large-screen devices. Wayfinder operates locally on your device and the project authors collect <strong>zero</strong> personal data, analytics, crash reports, or advertising identifiers. Optional on-device AI features are disabled by default; when you opt in, Google ML Kit sends limited SDK operational diagnostics via <code>datatransport</code> without ever uploading your files.
   </div>
 
   <h2>1. Data Collection &amp; Telemetry</h2>
   <p>
-    Wayfinder does <strong>not</strong> collect, transmit, store, sell, or share any personal data, analytics, crash telemetry, advertising identifiers, or usage logs on external servers operated by the project authors. The application embeds no advertising SDKs, analytics trackers, or third-party telemetry libraries.
+    Wayfinder does <strong>not</strong> collect, transmit, store, sell, or share any personal data, analytics, crash telemetry, advertising identifiers, or usage logs on external servers operated by the project authors, and embeds no advertising SDKs or analytics trackers. If you explicitly opt in to <strong>Enable AI features</strong> in Settings, Google's bundled ML Kit client SDKs send limited operational diagnostics (app package/version, OS/device info, SDK/model versions, latency, error codes, and an installation-scoped identifier <code>ml_sdk_instance_id</code> stored locally in <code>com.google.mlkit.internal.xml</code>) to Google via <code>datatransport</code> when ML Kit APIs are invoked; neither your files nor their contents are ever uploaded. When AI features remain off (the default), ML Kit APIs are never invoked.
   </p>
 
   <h2>2. Permissions &amp; On-Device Processing</h2>
@@ -123,8 +123,8 @@
       Used solely on your device so you can browse, search, preview, archive, extract, copy, move, rename, and organize files and folders across shared internal storage and removable USB/SD storage volumes.
     </li>
     <li>
-      <strong>On-Device AI Features (Google ML Kit &amp; Android AICore):</strong>
-      Disabled by default until you turn on <strong>Enable AI features</strong> in Settings. When enabled and you explicitly invoke AI actions in Quick Look or the context menu (image text selection and entity extraction, image description, AI-suggested or batch AI file renaming, or text document summarization), all inference executes locally on your device via Google ML Kit and Android AICore (Gemini Nano). If an on-device model is not yet installed, Wayfinder asks before downloading the model through Google Play Services; neither your files nor their contents are uploaded to the cloud.
+      <strong>On-Device AI Features (Google ML Kit, Android TextClassifier &amp; Android AICore):</strong>
+      Disabled by default until you turn on <strong>Enable AI features</strong> in Settings. When enabled and you explicitly invoke AI actions in Quick Look or the context menu (image text selection and link/phone/email/address detection, image description, AI-suggested or batch AI file renaming, or text document summarization), all inference executes locally on your device via Google ML Kit (unbundled Play Services Text Recognition), Android's built-in <code>TextClassifier</code>, and Android AICore (Gemini Nano). If an on-device OCR or GenAI model is not yet installed, Wayfinder asks before downloading the model through Google Play Services / AICore; neither your files nor their contents are uploaded to the cloud. Once enabled, invoking ML Kit APIs (including capability checks) allows Google ML Kit's <code>datatransport</code> library to queue limited SDK diagnostic telemetry as described in Section 1.
     </li>
     <li>
       <strong>Nearby Devices (<code>BLUETOOTH_CONNECT</code> with <code>neverForLocation</code>):</strong>
@@ -136,7 +136,7 @@
     </li>
     <li>
       <strong>Network Access (<code>INTERNET</code>, <code>ACCESS_NETWORK_STATE</code>, <code>ACCESS_WIFI_STATE</code>):</strong>
-      Used exclusively when you explicitly discover local-network SMB shares (mDNS / NetBIOS discovery on your local LAN), sign in to Microsoft OneDrive or Dropbox (communicating directly over HTTPS with Microsoft's or Dropbox's OAuth 2.0 + PKCE and REST API endpoints with zero intermediary servers), or connect to an SMB, WebDAV/WebDAVS, or FTP/FTPS server that you configure yourself. Files and credentials are transmitted only to the servers, cloud accounts, or applications you explicitly choose.
+      Used when you explicitly discover local-network SMB shares (mDNS / NetBIOS discovery on your local LAN), sign in to Microsoft OneDrive or Dropbox (communicating directly over HTTPS with Microsoft's or Dropbox's OAuth 2.0 + PKCE and REST API endpoints with zero intermediary servers), connect to an SMB, WebDAV/WebDAVS, or FTP/FTPS server that you configure yourself, or—only when you opt in to <strong>Enable AI features</strong>—allow Google Play Services / AICore to download requested on-device AI models and Google ML Kit's <code>datatransport</code> library to send SDK diagnostic telemetry. Files and credentials are transmitted only to the servers, cloud accounts, or applications you explicitly choose.
     </li>
     <li>
       <strong>Install Unknown Apps (<code>REQUEST_INSTALL_PACKAGES</code>):</strong>
@@ -164,7 +164,7 @@
     </li>
     <li>
       <strong>Backups &amp; Device Transfers:</strong>
-      Cloud backups are disabled (<code>android:allowBackup="false"</code>), and Android device-to-device data extraction rules explicitly exclude saved server credentials, Microsoft OneDrive account tokens (<code>onedrive_accounts.xml</code>), Dropbox account tokens (<code>dropbox_accounts.xml</code>), intent-guard secrets, local session preferences (<code>settings.xml</code>), and temporary file caches.
+      Cloud backups are disabled (<code>android:allowBackup="false"</code>), and Android device-to-device data extraction rules exclude all app shared preferences (<code>sharedpref path="."</code>, including saved server credentials, Microsoft OneDrive account tokens <code>onedrive_accounts.xml</code>, Dropbox account tokens <code>dropbox_accounts.xml</code>, intent-guard secrets, local session preferences <code>settings.xml</code>, and Google ML Kit's internal preference file <code>com.google.mlkit.internal.xml</code>), databases, and temporary file caches.
     </li>
   </ul>
 

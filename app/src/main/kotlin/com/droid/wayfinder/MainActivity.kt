@@ -546,6 +546,21 @@ class MainActivity : ComponentActivity() {
     }
   }
 
+  override fun onStop() {
+    super.onStop()
+    if (!isChangingConfigurations) {
+      vmOrNull?.clearQuickLookAiCache()
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  override fun onTrimMemory(level: Int) {
+    super.onTrimMemory(level)
+    if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+      vmOrNull?.clearQuickLookAiCache()
+    }
+  }
+
   /**
    * Syncs the window backing drawable and [ActivityManager.TaskDescription] background color with
    * Wayfinder's active tonal/dynamic surface color. WM Shell reads

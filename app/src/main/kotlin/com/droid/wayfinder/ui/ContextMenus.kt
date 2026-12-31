@@ -962,7 +962,7 @@ fun fileMenu(vm: BrowserViewModel, s: AppState, entry: FileEntry): List<MenuEntr
     if (single && !entry.isDir && !entry.isServer && !entry.isShare) {
       add(item(vm.str(R.string.action_open_with), Icons.Outlined.AppRegistration) { vm.openWith() })
       val aiState = vm.quickLookAi.state.value
-      if (aiState.aiFeaturesEnabled) {
+      if (aiState.aiFeaturesEnabled && s.picker == null && !vm.needsRoot(entry.path)) {
         when (
           com.droid.wayfinder.data.QuickLookAiSupport.classify(
             entry,
@@ -1089,6 +1089,7 @@ fun fileMenu(vm: BrowserViewModel, s: AppState, entry: FileEntry): List<MenuEntr
       val aiState = vm.quickLookAi.state.value
       if (
         aiState.aiFeaturesEnabled &&
+          s.picker == null &&
           aiState.imageGenAiSupported &&
           com.droid.wayfinder.data.QuickLookAiSupport.isStrictImageBatch(
             sel,

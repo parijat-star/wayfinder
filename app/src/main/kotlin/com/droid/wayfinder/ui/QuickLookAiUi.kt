@@ -17,11 +17,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -66,6 +66,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -74,12 +75,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextGeometricTransform
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.droid.wayfinder.R
 import com.droid.wayfinder.data.EntityShortcutTarget
@@ -89,8 +96,8 @@ import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.OcrSpatialLayout
 
 @Composable
-internal fun SyncQuickLookAiEntry(vm: BrowserViewModel, entry: FileEntry) {
-  LaunchedEffect(vm.quickLookAi, entry.path, entry.size, entry.modified) {
+internal fun SyncQuickLookAiEntry(vm: BrowserViewModel, entry: FileEntry?) {
+  LaunchedEffect(vm.quickLookAi, entry?.path, entry?.size, entry?.modified) {
     vm.quickLookAi.onEntryChanged(entry)
   }
 }
@@ -320,82 +327,87 @@ internal fun BoxScope.QuickLookSpatialOcrOverlay(
           )
         }
 
-      Box(
-        modifier =
-          Modifier.align(Alignment.TopStart)
-            .offset(x = fittedLeftDp, y = fittedTopDp)
-            .size(width = fittedWidthDp, height = fittedHeightDp)
-            .background(Color.Black.copy(alpha = 0.10f)),
-      ) {
-        CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
-          SelectionContainer(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize()) {
-              lines.forEachIndexed { index, line ->
-                val boxLeftPx = line.leftFraction * fitted.widthPx
-                val boxTopPx = line.topFraction * fitted.heightPx
-                val boxWidthPx =
-                  (line.widthFraction * fitted.widthPx).coerceAtLeast(
-                    with(density) { 16.dp.toPx() },
-                  )
-                val boxHeightPx =
-                  (line.heightFraction * fitted.heightPx).coerceAtLeast(
-                    with(density) { 12.dp.toPx() },
-                  )
+      // ML Kit OCR coordinates and AsyncImage pixels are always physical LTR regardless of UI
+      // locale direction.
+      CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Box(
+          modifier =
+            Modifier.align(AbsoluteAlignment.TopLeft)
+              .absoluteOffset(x = fittedLeftDp, y = fittedTopDp)
+              .size(width = fittedWidthDp, height = fittedHeightDp)
+              .background(Color.Black.copy(alpha = 0.10f)),
+        ) {
+          CompositionLocalProvider(LocalTextSelectionColors provides selectionColors) {
+            SelectionContainer(Modifier.fillMaxSize()) {
+              Box(Modifier.fillMaxSize()) {
+                lines.forEachIndexed { index, line ->
+                  val boxLeftPx = line.leftFraction * fitted.widthPx
+                  val boxTopPx = line.topFraction * fitted.heightPx
+                  val boxWidthPx =
+                    (line.widthFraction * fitted.widthPx).coerceAtLeast(
+                      with(density) { 16.dp.toPx() },
+                    )
+                  val boxHeightPx =
+                    (line.heightFraction * fitted.heightPx).coerceAtLeast(
+                      with(density) { 12.dp.toPx() },
+                    )
 
-                val boxLeftDp = with(density) { boxLeftPx.toDp() }
-                val boxTopDp = with(density) { boxTopPx.toDp() }
-                val boxWidthDp = with(density) { boxWidthPx.toDp() }
-                val boxHeightDp = with(density) { boxHeightPx.toDp() }
+                  val boxLeftDp = with(density) { boxLeftPx.toDp() }
+                  val boxTopDp = with(density) { boxTopPx.toDp() }
+                  val boxWidthDp = with(density) { boxWidthPx.toDp() }
+                  val boxHeightDp = with(density) { boxHeightPx.toDp() }
 
-                val baseFontSp = with(density) { (boxHeightPx * 0.76f).coerceAtLeast(9f).toSp() }
-                val baseStyle = TextStyle(fontSize = baseFontSp, lineHeight = baseFontSp)
-                val scaleX =
-                  remember(line.text, boxWidthPx, baseFontSp) {
-                    val naturalW = runCatching {
-                      textMeasurer
-                        .measure(
-                          text = line.text,
-                          style = baseStyle,
-                          maxLines = 1,
-                          softWrap = false,
-                        )
-                        .size
-                        .width
-                        .toFloat()
+                  val baseFontSp = with(density) { (boxHeightPx * 0.76f).coerceAtLeast(9f).toSp() }
+                  val baseStyle = TextStyle(fontSize = baseFontSp, lineHeight = baseFontSp)
+                  val scaleX =
+                    remember(line.text, boxWidthPx, baseFontSp) {
+                      val naturalW = runCatching {
+                        textMeasurer
+                          .measure(
+                            text = line.text,
+                            style = baseStyle,
+                            maxLines = 1,
+                            softWrap = false,
+                          )
+                          .size
+                          .width
+                          .toFloat()
+                      }
+                        .getOrDefault(0f)
+                      if (naturalW > 1f) (boxWidthPx / naturalW).coerceIn(0.30f, 3.50f) else 1f
                     }
-                      .getOrDefault(0f)
-                    if (naturalW > 1f) (boxWidthPx / naturalW).coerceIn(0.30f, 3.50f) else 1f
-                  }
-                val selectableText = if (index < lines.lastIndex) "${line.text} " else line.text
-                val pillShape = RoundedCornerShape(4.dp)
+                  val selectableText = if (index < lines.lastIndex) "${line.text} " else line.text
+                  val pillShape = RoundedCornerShape(4.dp)
 
-                Box(
-                  modifier =
-                    Modifier.offset(x = boxLeftDp, y = boxTopDp)
-                      .size(width = boxWidthDp, height = boxHeightDp)
-                      .then(
-                        if (kotlin.math.abs(line.angleDegrees) >= 1.5f) {
-                          Modifier.graphicsLayer { rotationZ = line.angleDegrees }
-                        } else {
-                          Modifier
-                        },
-                      )
-                      .background(Color.White.copy(alpha = 0.20f), pillShape)
-                      .border(1.dp, cs.primary.copy(alpha = 0.55f), pillShape),
-                  contentAlignment = Alignment.CenterStart,
-                ) {
-                  Text(
-                    text = selectableText,
-                    color = Color.Transparent,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Visible,
-                    style =
-                      baseStyle.copy(
-                        textGeometricTransform = TextGeometricTransform(scaleX = scaleX),
-                      ),
-                    modifier = Modifier.fillMaxSize(),
-                  )
+                  Box(
+                    modifier =
+                      Modifier.align(AbsoluteAlignment.TopLeft)
+                        .absoluteOffset(x = boxLeftDp, y = boxTopDp)
+                        .size(width = boxWidthDp, height = boxHeightDp)
+                        .then(
+                          if (kotlin.math.abs(line.angleDegrees) >= 1.5f) {
+                            Modifier.graphicsLayer { rotationZ = line.angleDegrees }
+                          } else {
+                            Modifier
+                          },
+                        )
+                        .background(Color.White.copy(alpha = 0.20f), pillShape)
+                        .border(1.dp, cs.primary.copy(alpha = 0.55f), pillShape),
+                    contentAlignment = AbsoluteAlignment.CenterLeft,
+                  ) {
+                    Text(
+                      text = selectableText,
+                      color = Color.Transparent,
+                      maxLines = 1,
+                      softWrap = false,
+                      overflow = TextOverflow.Visible,
+                      style =
+                        baseStyle.copy(
+                          textGeometricTransform = TextGeometricTransform(scaleX = scaleX),
+                        ),
+                      modifier = Modifier.fillMaxSize(),
+                    )
+                  }
                 }
               }
             }
@@ -694,11 +706,18 @@ internal fun BoxScope.QuickLookAiOverlaySheet(
               Text(statusMsg, style = MaterialTheme.typography.bodyMedium)
             }
             if (!panel.partialText.isNullOrBlank()) {
-              Text(
-                text = panel.partialText,
-                style = MaterialTheme.typography.bodyMedium,
-                color = cs.onSurfaceVariant,
-              )
+              val partialScroll = rememberScrollState()
+              Box(
+                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+              ) {
+                Text(
+                  text = panel.partialText,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = cs.onSurfaceVariant,
+                  modifier = Modifier.fillMaxWidth().verticalScroll(partialScroll),
+                )
+                ColumnScrollbar(partialScroll, Modifier.align(Alignment.CenterEnd))
+              }
             }
           }
         }
@@ -844,16 +863,54 @@ private fun EntityShortcutBubble(
       ExtractedEntityKind.Isbn -> Icons.Outlined.ContentCopy
     }
 
-  OcrSideBubbleButton(
-    tooltipAndDesc = label,
-    onClick = onClick,
-  ) {
-    Icon(
-      imageVector = icon,
-      contentDescription = label,
-      modifier = Modifier.size(18.dp),
-      tint = cs.primary,
-    )
+  val previewText =
+    when (val t = shortcut.target) {
+      is EntityShortcutTarget.OpenWebUrl -> t.url.removePrefix("https://").removePrefix("http://")
+      else -> shortcut.displayText
+    }
+
+  ActionTooltip(label) {
+    Box(
+      modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+      contentAlignment = Alignment.CenterEnd,
+    ) {
+      Surface(
+        onClick = onClick,
+        modifier =
+          Modifier.heightIn(min = 36.dp)
+            .widthIn(max = 176.dp)
+            .focusRing(RoundedCornerShape(18.dp))
+            .semantics(mergeDescendants = true) {
+              contentDescription = label
+              role = Role.Button
+            },
+        shape = RoundedCornerShape(18.dp),
+        color = cs.surfaceContainerHighest.copy(alpha = 0.96f),
+        shadowElevation = 4.dp,
+        tonalElevation = 2.dp,
+        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.55f)),
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Icon(
+            imageVector = icon,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = cs.primary,
+          )
+          Text(
+            text = previewText,
+            style = MaterialTheme.typography.labelMedium,
+            color = cs.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+    }
   }
 }
 

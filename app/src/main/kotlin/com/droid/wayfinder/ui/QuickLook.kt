@@ -118,7 +118,7 @@ fun QuickLook(vm: BrowserViewModel, s: AppState) {
   val entry = (s.active.searchResults ?: s.active.entries).firstOrNull { it.path == path }
   LaunchedEffect(entry == null) { if (entry == null) vm.closeQuickLook() }
   if (entry == null) return
-  SyncQuickLookAiEntry(vm, entry)
+  SyncQuickLookAiEntry(vm, if (s.picker == null && !vm.needsRoot(entry.path)) entry else null)
   val cs = MaterialTheme.colorScheme
   val noRipple = remember { MutableInteractionSource() }
 

@@ -8,6 +8,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
@@ -22,7 +24,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -1142,5 +1147,132 @@ class QuickLookAiUiTest {
     harness.vm.undo()
     idle(harness)
     assertTrue(File(harness.pathOf("MidBatch/A.png")).isFile)
+  }
+
+  @OptIn(ExperimentalTestApi::class)
+  @Test
+  fun cancelOpMidBatchAiRenamePreservesUndoBlocksDanglingSymlinkAndEscapeClosesAiPanelFirst() {
+    val fakeClient = FakeQuickLookAiClient()
+    BrowserViewModel.quickLookAiClientFactory = { fakeClient }
+    val harness = VmHarness().also { h = it }
+    harness.vm.setAiFeaturesEnabled(true)
+
+    writePngFile(harness, "CancelBatch/IMG_01.png", Color.BLUE)
+    writePngFile(harness, "CancelBatch/IMG_02.png", Color.GREEN)
+    writePngFile(harness, "CancelBatch/IMG_03.png", Color.RED)
+    harness.navigate(harness.pathOf("CancelBatch"))
+
+    rule.setContent {
+      WayfinderTheme(false) {
+        AppRoot(harness.vm)
+      }
+    }
+    idle(harness)
+
+    // 1) Cancelling the active batch AI rename via vm.cancelOp(id) mid-batch must preserve
+    // Undo.Renames
+    var callNum = 0
+    fakeClient.describeOverride = {
+      callNum++
+      when (callNum) {
+        1 -> "Blue kayak."
+        2 -> {
+          val activeId = harness.s.ops.firstOrNull()?.id
+          assertNotNull("Expected active batch AI op in state.ops", activeId)
+          harness.vm.cancelOp(activeId!!)
+          "Green forest."
+        }
+        else -> "Red barn."
+      }
+    }
+
+    harness.select("CancelBatch/IMG_01.png", "CancelBatch/IMG_02.png", "CancelBatch/IMG_03.png")
+    harness.vm.requestBatchAiRename()
+    idle(harness)
+    rule.onNodeWithText("Rename with AI").assertIsDisplayed().performClick()
+    idle(harness)
+
+    assertFalse(
+      "IMG_01 should have been renamed before cancelOp",
+      File(harness.pathOf("CancelBatch/IMG_01.png")).exists(),
+    )
+    assertTrue(
+      "IMG_01 renamed target should exist",
+      File(harness.pathOf("CancelBatch/blue-kayak.png")).isFile,
+    )
+    assertTrue(
+      "IMG_02 in-flight when cancelOp fired must remain untouched",
+      File(harness.pathOf("CancelBatch/IMG_02.png")).isFile,
+    )
+    assertTrue(
+      "IMG_03 must stay untouched after cancelOp",
+      File(harness.pathOf("CancelBatch/IMG_03.png")).isFile,
+    )
+    assertTrue("Undo must be recorded for completed renames after cancelOp(id)", harness.s.canUndo)
+
+    harness.vm.undo()
+    idle(harness)
+    assertTrue(
+      "Undo after cancelOp must restore IMG_01.png",
+      File(harness.pathOf("CancelBatch/IMG_01.png")).isFile,
+    )
+    assertFalse(File(harness.pathOf("CancelBatch/blue-kayak.png")).exists())
+
+    // 2) Dangling symlink at destination must never be clobbered by batch AI rename
+    val symlinkDir = File(harness.root, "SymlinkDest").apply { mkdirs() }
+    writePngFile(harness, "SymlinkDest/IMG_A.png", Color.BLUE)
+    writePngFile(harness, "SymlinkDest/IMG_B.png", Color.GREEN)
+    val danglingTarget = File(symlinkDir, "nonexistent_target_xyz")
+    val danglingLink = File(symlinkDir, "sunny-harbor.png")
+    val linkCreated = runCatching {
+      java.nio.file.Files.createSymbolicLink(danglingLink.toPath(), danglingTarget.toPath())
+      true
+    }
+      .getOrDefault(false)
+    if (linkCreated) {
+      fakeClient.describeOverride = { idx ->
+        if (idx == 1) "Sunny harbor." else "Mountain ridge."
+      }
+      harness.navigate(symlinkDir.path)
+      harness.select("SymlinkDest/IMG_A.png", "SymlinkDest/IMG_B.png")
+      harness.vm.requestBatchAiRename()
+      idle(harness)
+      rule.onNodeWithText("Rename with AI").assertIsDisplayed().performClick()
+      idle(harness)
+      assertTrue(
+        "Dangling symlink at destination must remain untouched",
+        java.nio.file.Files.isSymbolicLink(danglingLink.toPath()),
+      )
+      assertTrue(
+        "Non-symlink sibling IMG_B should still rename cleanly",
+        File(symlinkDir, "mountain-ridge.png").isFile,
+      )
+    }
+
+    // 3) In Quick Look with AI panel open, first Escape closes ONLY the AI panel; second Escape
+    // closes Quick Look
+    fakeClient.describeOverride = null
+    fakeClient.nextDescription = "A cozy wooden cabin in snow."
+    harness.navigate(harness.pathOf("CancelBatch"))
+    harness.select("CancelBatch/IMG_01.png")
+    harness.vm.toggleQuickLook()
+    idle(harness)
+    rule.onNodeWithContentDescription("AI actions").performClick()
+    idle(harness)
+    rule.onNodeWithText("Describe image").performClick()
+    idle(harness)
+    assertTrue(harness.vm.quickLookAi.state.value.isPanelOpen)
+
+    rule.onRoot().performKeyInput { pressKey(Key.Escape) }
+    idle(harness)
+    assertFalse(
+      "First Escape should dismiss AI panel",
+      harness.vm.quickLookAi.state.value.isPanelOpen,
+    )
+    assertNotNull("First Escape must keep Quick Look open", harness.s.quickLook)
+
+    rule.onRoot().performKeyInput { pressKey(Key.Escape) }
+    idle(harness)
+    assertEquals("Second Escape closes Quick Look", null, harness.s.quickLook)
   }
 }

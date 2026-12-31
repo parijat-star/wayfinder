@@ -29,6 +29,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 enum class QuickLookAiAction {
   RecognizeText,
@@ -125,6 +127,7 @@ data class QuickLookAiUiState(
   val aiFeaturesEnabled: Boolean = false,
   val activePath: String? = null,
   val target: QuickLookAiTarget = QuickLookAiTarget.Unsupported,
+  val ocrSupported: Boolean = true,
   val imageGenAiSupported: Boolean = false,
   val textSummarizationSupported: Boolean = false,
   val canRenameActiveEntry: Boolean = false,
@@ -138,7 +141,9 @@ data class QuickLookAiUiState(
       return when (target) {
         QuickLookAiTarget.Image ->
           buildList {
-            add(QuickLookAiAction.RecognizeText)
+            if (ocrSupported) {
+              add(QuickLookAiAction.RecognizeText)
+            }
             if (imageGenAiSupported) {
               add(QuickLookAiAction.DescribeImage)
               if (canRenameActiveEntry) {
@@ -180,22 +185,19 @@ class QuickLookAiController(
   private val activeLocaleProvider: () -> Locale,
   private val existingNamesInParentDir: suspend (FileEntry) -> Collection<String>,
   private val openRenameDialog: (path: String, suggestedName: String) -> Unit,
+  private val unreadableTargetMessage: () -> String = { "Unreadable file" },
+  private val serviceUnavailableMessage: () -> String = { "Unavailable" },
 ) : Closeable {
   companion object {
     const val LARGE_BATCH_QUOTA_WARNING_THRESHOLD = 15
     private const val MAX_BUSY_RETRIES_PER_IMAGE = 2
-    private val processEnabledFlow = MutableStateFlow(false)
-
-    fun syncProcessEnabled(enabled: Boolean) {
-      processEnabledFlow.value = enabled
-    }
   }
 
   /** Optional seam for tests to avoid real wall-clock sleep during AICore BUSY backoff tests. */
   internal var busyRetryDelayMapper: (Long) -> Long = { it }
 
   private class InFlightDescription(
-    val key: AiCacheKey,
+    @Volatile var key: AiCacheKey,
     val deferred: Deferred<String>,
     val waiters: AtomicInteger = AtomicInteger(0),
   )
@@ -203,12 +205,14 @@ class QuickLookAiController(
   private val _state = MutableStateFlow(QuickLookAiUiState(aiFeaturesEnabled = initialEnabled))
   val state: StateFlow<QuickLookAiUiState> = _state.asStateFlow()
 
-  private var currentEntry: FileEntry? = null
+  @Volatile private var currentEntry: FileEntry? = null
   private var activeJob: Job? = null
   private var batchProbeJob: Job? = null
   private var enabledSyncJob: Job? = null
+  private var ocrProbeJob: Job? = null
   private var imageProbeJob: Job? = null
   private var textProbeJob: Job? = null
+  private var probedOcr = false
   private var probedImageGenAi = false
   private var probedTextSummarization = false
 
@@ -221,7 +225,7 @@ class QuickLookAiController(
     }
     if (syncAcrossWindows) {
       enabledSyncJob = scope.launch {
-        processEnabledFlow.collect { enabled ->
+        SharedUi.aiFeaturesEnabled.collect { enabled ->
           applyEnabledState(enabled)
         }
       }
@@ -231,8 +235,16 @@ class QuickLookAiController(
   fun setAiFeaturesEnabled(enabled: Boolean) {
     applyEnabledState(enabled)
     if (syncAcrossWindows) {
-      processEnabledFlow.value = enabled
+      SharedUi.setAiFeaturesEnabled(enabled)
     }
+  }
+
+  fun invalidateCachePaths(paths: Collection<String>) {
+    cache.invalidatePaths(paths)
+  }
+
+  fun clearCache() {
+    cache.clear()
   }
 
   private fun applyEnabledState(enabled: Boolean) {
@@ -243,6 +255,8 @@ class QuickLookAiController(
       batchProbeJob?.cancel()
       batchProbeJob = null
       cancelInFlightDescription()
+      ocrProbeJob?.cancel()
+      ocrProbeJob = null
       imageProbeJob?.cancel()
       imageProbeJob = null
       textProbeJob?.cancel()
@@ -318,6 +332,19 @@ class QuickLookAiController(
 
   private fun ensureCapabilitiesProbed(target: QuickLookAiTarget) {
     if (!_state.value.aiFeaturesEnabled) return
+    if (target == QuickLookAiTarget.Image && !probedOcr && ocrProbeJob?.isActive != true) {
+      ocrProbeJob = scope.launch {
+        try {
+          val status = client.checkFeatureAvailability(QuickLookAiFeature.OcrAndEntities)
+          probedOcr = true
+          _state.update { it.copy(ocrSupported = status != AiFeatureAvailability.Unavailable) }
+        } catch (e: CancellationException) {
+          throw e
+        } catch (_: Throwable) {
+          _state.update { it.copy(ocrSupported = false) }
+        }
+      }
+    }
     if (target == QuickLookAiTarget.Image && !probedImageGenAi && imageProbeJob?.isActive != true) {
       imageProbeJob = scope.launch {
         try {
@@ -368,6 +395,11 @@ class QuickLookAiController(
 
   fun onFileRenamed(oldPath: String, newPath: String) {
     cache.remapPath(oldPath, newPath)
+    inFlightDescription?.let { flight ->
+      if (flight.key.path == oldPath) {
+        flight.key = flight.key.copy(path = newPath)
+      }
+    }
     val cur = currentEntry
     if (cur != null && cur.path == oldPath) {
       val newName = FsPath.name(newPath)
@@ -450,7 +482,8 @@ class QuickLookAiController(
               QuickLookAiFeature.OcrAndEntities -> {
                 _state.update {
                   it.copy(
-                    panel = QuickLookAiPanelState.Error(action, "Google Play Services unavailable"),
+                    ocrSupported = false,
+                    panel = QuickLookAiPanelState.Error(action, serviceUnavailableMessage()),
                   )
                 }
               }
@@ -553,15 +586,17 @@ class QuickLookAiController(
     val key = cacheKeyOf(entry)
     when (action) {
       QuickLookAiAction.RecognizeText -> {
-        val bitmap = loadImageBitmap(entry) ?: throw IOException("Unable to decode image")
+        val bitmap = loadImageBitmap(entry) ?: throw IOException(unreadableTargetMessage())
         val ocr =
           try {
             sanitizeOcrResult(client.recognizeTextAndEntities(bitmap, activeLocaleProvider()))
           } finally {
             if (!bitmap.isRecycled) bitmap.recycle()
           }
-        cache.putOcrResult(key, ocr)
-        if (currentEntry?.path == entry.path) {
+        if (_state.value.aiFeaturesEnabled) {
+          cache.putOcrResult(key, ocr)
+        }
+        if (_state.value.aiFeaturesEnabled && currentEntry?.path == entry.path) {
           _state.update { it.copy(panel = QuickLookAiPanelState.OcrReady(ocr)) }
         }
       }
@@ -569,7 +604,7 @@ class QuickLookAiController(
         val desc =
           getOrGenerateImageDescription(entry) { partial ->
             val cleanPartial = QuickLookPromptSanitizer.sanitizeModelOutput(partial)
-            if (currentEntry?.path == entry.path) {
+            if (_state.value.aiFeaturesEnabled && currentEntry?.path == entry.path) {
               _state.update { prev ->
                 if (prev.panel is QuickLookAiPanelState.Running) {
                   prev.copy(
@@ -582,7 +617,7 @@ class QuickLookAiController(
             }
           }
         val activeNow = currentEntry
-        if (activeNow != null && activeNow.path == entry.path) {
+        if (_state.value.aiFeaturesEnabled && activeNow != null && activeNow.path == entry.path) {
           _state.update {
             it.copy(
               panel =
@@ -597,16 +632,16 @@ class QuickLookAiController(
       QuickLookAiAction.SuggestRename -> {
         val desc = getOrGenerateImageDescription(entry)
         val activeNow = currentEntry
-        if (activeNow != null && activeNow.path == entry.path) {
+        if (_state.value.aiFeaturesEnabled && activeNow != null && activeNow.path == entry.path) {
           _state.update { it.copy(panel = QuickLookAiPanelState.Hidden) }
           presentSuggestedRename(activeNow, desc)
         }
       }
       QuickLookAiAction.SummarizeDocument -> {
-        val rawText = loadTextContent(entry) ?: throw IOException("Unable to read text document")
+        val rawText = loadTextContent(entry) ?: throw IOException(unreadableTargetMessage())
         val cleanInput = QuickLookPromptSanitizer.sanitizeTextForSummarization(rawText)
         if (cleanInput.isBlank()) {
-          if (currentEntry?.path == entry.path) {
+          if (_state.value.aiFeaturesEnabled && currentEntry?.path == entry.path) {
             _state.update { it.copy(panel = QuickLookAiPanelState.EmptyDocument) }
           }
           return
@@ -616,7 +651,7 @@ class QuickLookAiController(
             runInteractiveWithBusyRetry {
               client.summarizeText(cleanInput) { partial ->
                 val cleanPartial = QuickLookPromptSanitizer.sanitizeModelOutput(partial)
-                if (currentEntry?.path == entry.path) {
+                if (_state.value.aiFeaturesEnabled && currentEntry?.path == entry.path) {
                   _state.update { prev ->
                     if (prev.panel is QuickLookAiPanelState.Running) {
                       prev.copy(
@@ -630,8 +665,10 @@ class QuickLookAiController(
               }
             },
           )
-        cache.putTextSummary(key, summary)
-        if (currentEntry?.path == entry.path) {
+        if (_state.value.aiFeaturesEnabled) {
+          cache.putTextSummary(key, summary)
+        }
+        if (_state.value.aiFeaturesEnabled && currentEntry?.path == entry.path) {
           _state.update { it.copy(panel = QuickLookAiPanelState.SummaryReady(summary)) }
         }
       }
@@ -645,12 +682,26 @@ class QuickLookAiController(
         maxChars = QuickLookPromptSanitizer.MAX_OCR_OUTPUT_CHARS,
       )
     val cleanBlocks =
-      raw.blocks.mapNotNull { block ->
-        QuickLookPromptSanitizer.sanitizeModelOutput(
-            block,
-            maxChars = QuickLookPromptSanitizer.MAX_OCR_OUTPUT_CHARS,
-          )
-          .takeIf { it.isNotEmpty() }
+      ArrayList<String>(minOf(raw.blocks.size, QuickLookPromptSanitizer.MAX_OCR_BLOCKS))
+    var blockChars = 0
+    for (block in raw.blocks) {
+      if (cleanBlocks.size >= QuickLookPromptSanitizer.MAX_OCR_BLOCKS) break
+      val budget =
+        (QuickLookPromptSanitizer.MAX_OCR_TOTAL_CHARS - blockChars).coerceAtMost(
+          QuickLookPromptSanitizer.MAX_OCR_OUTPUT_CHARS,
+        )
+      if (budget <= 0) break
+      val sanitized = QuickLookPromptSanitizer.sanitizeModelOutput(block, maxChars = budget)
+      if (sanitized.isNotEmpty()) {
+        cleanBlocks += sanitized
+        blockChars += sanitized.length
+      }
+    }
+    val cappedLines =
+      if (raw.lines.size > QuickLookPromptSanitizer.MAX_OCR_LINES) {
+        raw.lines.take(QuickLookPromptSanitizer.MAX_OCR_LINES)
+      } else {
+        raw.lines
       }
     val intermediate =
       OcrExtractionResult(
@@ -659,7 +710,7 @@ class QuickLookAiController(
         entities = raw.entities,
         imageWidthPx = raw.imageWidthPx,
         imageHeightPx = raw.imageHeightPx,
-        lines = raw.lines,
+        lines = cappedLines,
       )
     return intermediate.copy(lines = OcrSpatialLayout.resolveDisplayLines(intermediate))
   }
@@ -684,9 +735,10 @@ class QuickLookAiController(
         existing.waiters.incrementAndGet()
         return@withLock existing
       }
+      lateinit var holder: InFlightDescription
       val created =
         scope.async(Dispatchers.IO) {
-          val bmp = loadImageBitmap(entry) ?: throw IOException("Unable to decode image")
+          val bmp = loadImageBitmap(entry) ?: throw IOException(unreadableTargetMessage())
           val generated =
             try {
               QuickLookPromptSanitizer.sanitizeModelOutput(
@@ -695,18 +747,21 @@ class QuickLookAiController(
             } finally {
               if (!bmp.isRecycled) bmp.recycle()
             }
-          cache.putImageDescription(key, generated)
-          currentEntry
-            ?.takeIf { it.size == entry.size && it.modified == entry.modified }
-            ?.let { latest ->
-              cache.putImageDescription(cacheKeyOf(latest), generated)
+          if (_state.value.aiFeaturesEnabled) {
+            val finalKey = holder.key
+            cache.putImageDescription(finalKey, generated)
+            if (finalKey != key) {
+              cache.putImageDescription(key, generated)
             }
+          }
           generated
         }
-      InFlightDescription(key, created).also {
-        it.waiters.incrementAndGet()
-        inFlightDescription = it
-      }
+      holder =
+        InFlightDescription(key, created).also {
+          it.waiters.incrementAndGet()
+          inFlightDescription = it
+        }
+      holder
     }
 
     return try {
@@ -717,9 +772,11 @@ class QuickLookAiController(
       }
       throw e
     } finally {
-      descriptionMutex.withLock {
-        if (inFlightDescription === flight && !flight.deferred.isActive) {
-          inFlightDescription = null
+      withContext(NonCancellable) {
+        descriptionMutex.withLock {
+          if (inFlightDescription === flight && !flight.deferred.isActive) {
+            inFlightDescription = null
+          }
         }
       }
     }
@@ -954,7 +1011,9 @@ class QuickLookAiController(
           when (generatedOutcome) {
             is BatchDescribeOutcome.Success -> {
               description = generatedOutcome.description
-              cache.putImageDescription(key, description)
+              if (_state.value.aiFeaturesEnabled) {
+                cache.putImageDescription(key, description)
+              }
             }
             is BatchDescribeOutcome.QuotaExceeded -> {
               stopReason = BatchAiRenameStopReason.QuotaExceeded
@@ -990,6 +1049,7 @@ class QuickLookAiController(
           continue
         }
 
+        currentCoroutineContext().ensureActive()
         if (!_state.value.aiFeaturesEnabled) {
           if (renamedPairs.isEmpty()) {
             throw CancellationException("AI features disabled")
@@ -1128,6 +1188,8 @@ class QuickLookAiController(
     activeJob?.cancel()
     activeJob = null
     cancelInFlightDescription()
+    ocrProbeJob?.cancel()
+    ocrProbeJob = null
     imageProbeJob?.cancel()
     imageProbeJob = null
     textProbeJob?.cancel()

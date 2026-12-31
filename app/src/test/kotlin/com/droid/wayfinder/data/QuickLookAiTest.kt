@@ -632,29 +632,12 @@ class QuickLookAiTest {
   }
 
   @Test
-  fun proguardRulesPreserveReflectiveConstructorsForMlKitWorkManagerAndRoomUnderR8FullMode() {
-    val candidates =
-      listOf(java.io.File("proguard-rules.pro"), java.io.File("app/proguard-rules.pro"))
+  fun proguardRulesPreserveComponentRegistrarAndOmitEntityExtractionWorkManagerRoom() {
     val proguardFile =
-      candidates.firstOrNull { it.isFile }
+      listOf(java.io.File("proguard-rules.pro"), java.io.File("app/proguard-rules.pro"))
+        .firstOrNull { it.isFile }
         ?: error("Could not locate app/proguard-rules.pro from ${java.io.File(".").absolutePath}")
     val rules = proguardFile.readText()
-    assertTrue(
-      "R8 full mode must keep <init>() on RoomDatabase subclasses (WorkDatabase_Impl)",
-      Regex(
-          """-keep\s+class\s+\*\s+extends\s+androidx\.room\.RoomDatabase\s*\{[^}]*<init>\(\);""",
-          RegexOption.DOT_MATCHES_ALL,
-        )
-        .containsMatchIn(rules),
-    )
-    assertTrue(
-      "R8 full mode must keep <init>() on WorkManager InputMerger subclasses",
-      Regex(
-          """-keep\s+class\s+\*\s+extends\s+androidx\.work\.InputMerger\s*\{[^}]*<init>\(\);""",
-          RegexOption.DOT_MATCHES_ALL,
-        )
-        .containsMatchIn(rules),
-    )
     assertTrue(
       "R8 full mode must keep <init>() on ML Kit Firebase ComponentRegistrar subclasses",
       Regex(
@@ -663,5 +646,108 @@ class QuickLookAiTest {
         )
         .containsMatchIn(rules),
     )
+    assertFalse(
+      "Legacy RoomDatabase WorkManager rule is no longer needed once entity-extraction is removed",
+      rules.contains("androidx.room.RoomDatabase"),
+    )
+    val gradleFile =
+      listOf(java.io.File("build.gradle.kts"), java.io.File("app/build.gradle.kts")).firstOrNull {
+        it.isFile
+      } ?: error("Could not locate app/build.gradle.kts")
+    val gradleText = gradleFile.readText()
+    assertFalse(
+      "mlkit-entity-extraction must not be depended on (replaced by Android built-in TextClassifier)",
+      gradleText.contains("entity.extraction") || gradleText.contains("entity-extraction"),
+    )
+    assertFalse(
+      "Universal pure-JVM APK must not restrict abiFilters",
+      gradleText.contains("abiFilters"),
+    )
+  }
+
+  @Test
+  fun ocrSpatialLayoutSortReadingOrderNeverThrowsTimSortOnSlantedAndMixedHeightLines() {
+    val lines = ArrayList<OcrTextLine>(96)
+    // Repeat the non-transitive cycle A(mid=0.10, left=0.80), B(mid=0.14, left=0.50), C(mid=0.18,
+    // left=0.20)
+    // plus slanted mixed-height receipt rows (> 32 elements to force TimSort merge runs).
+    for (band in 0 until 24) {
+      val base = (band * 0.036f).coerceAtMost(0.86f)
+      val h = if (band % 3 == 0) 0.08f else 0.05f
+      lines +=
+        OcrTextLine(
+          "A-$band",
+          leftFraction = 0.78f,
+          topFraction = base,
+          rightFraction = 0.96f,
+          bottomFraction = (base + h).coerceAtMost(0.99f),
+        )
+      lines +=
+        OcrTextLine(
+          "B-$band",
+          leftFraction = 0.45f,
+          topFraction = (base + 0.016f).coerceAtMost(0.94f),
+          rightFraction = 0.72f,
+          bottomFraction = (base + 0.016f + h).coerceAtMost(0.99f),
+        )
+      lines +=
+        OcrTextLine(
+          "C-$band",
+          leftFraction = 0.10f,
+          topFraction = (base + 0.032f).coerceAtMost(0.94f),
+          rightFraction = 0.40f,
+          bottomFraction = (base + 0.032f + h).coerceAtMost(0.99f),
+        )
+      lines +=
+        OcrTextLine(
+          "D-$band",
+          leftFraction = 0.62f,
+          topFraction = (base + 0.008f).coerceAtMost(0.94f),
+          rightFraction = 0.76f,
+          bottomFraction = (base + 0.008f + h * 0.7f).coerceAtMost(0.99f),
+        )
+    }
+    val sorted =
+      OcrSpatialLayout.resolveDisplayLines(
+        OcrExtractionResult(
+          fullText = lines.joinToString("\n") { it.text },
+          blocks = emptyList(),
+          entities = emptyList(),
+          imageWidthPx = 1000,
+          imageHeightPx = 1400,
+          lines = lines,
+        ),
+      )
+    assertEquals(lines.size, sorted.size)
+    assertEquals(lines.map { it.text }.toSet(), sorted.map { it.text }.toSet())
+  }
+
+  @Test
+  fun entityMapperPreservesRawQueryDelimitersAndPercentEncoding() {
+    val rawUrl = "https://example.com/search%20page?q=a%26b%3Dc&x=%2520#sec%2F1"
+    val mapped =
+      QuickLookEntityMapper.mapEntities(listOf(RawDetectedEntity(ExtractedEntityKind.Url, rawUrl)))
+    assertEquals(1, mapped.size)
+    assertEquals(
+      EntityShortcutTarget.OpenWebUrl(rawUrl),
+      mapped[0].target,
+    )
+  }
+
+  @Test
+  fun cacheInvalidatesDeletedPathsAndSubtreesWithoutClearingUnrelatedEntries() {
+    val cache = QuickLookAiCache(maxEntries = 16)
+    val kKeep = AiCacheKey("/storage/emulated/0/Keep/a.jpg", 100L, 1L)
+    val kFile = AiCacheKey("/storage/emulated/0/TrashMe/b.jpg", 200L, 2L)
+    val kSub = AiCacheKey("/storage/emulated/0/Folder/sub/c.txt", 300L, 3L)
+    cache.putImageDescription(kKeep, "Keep photo")
+    cache.putImageDescription(kFile, "Delete photo")
+    cache.putTextSummary(kSub, "Folder doc summary")
+
+    cache.invalidatePaths(listOf("/storage/emulated/0/TrashMe/b.jpg", "/storage/emulated/0/Folder"))
+
+    assertEquals("Keep photo", cache.getImageDescription(kKeep))
+    assertNull(cache.getImageDescription(kFile))
+    assertNull(cache.getTextSummary(kSub))
   }
 }

@@ -206,16 +206,45 @@ object OcrSpatialLayout {
 
   private fun sortReadingOrder(lines: List<OcrTextLine>): List<OcrTextLine> {
     if (lines.size <= 1) return lines
-    return lines.sortedWith { a, b ->
-      val midA = (a.topFraction + a.bottomFraction) * 0.5f
-      val midB = (b.topFraction + b.bottomFraction) * 0.5f
-      val sameRowThreshold = minOf(a.heightFraction, b.heightFraction) * 0.55f
-      if (kotlin.math.abs(midA - midB) <= sameRowThreshold) {
-        a.leftFraction.compareTo(b.leftFraction)
+    val byVertical =
+      lines.sortedWith(
+        compareBy<OcrTextLine>(
+          { (it.topFraction + it.bottomFraction) * 0.5f },
+          { it.leftFraction },
+        ),
+      )
+    val rows = ArrayList<ArrayList<OcrTextLine>>()
+    var currentRow = ArrayList<OcrTextLine>()
+    var anchorMidY = 0f
+    var anchorHeight = 0f
+    for (line in byVertical) {
+      val midY = (line.topFraction + line.bottomFraction) * 0.5f
+      if (currentRow.isEmpty()) {
+        currentRow.add(line)
+        anchorMidY = midY
+        anchorHeight = line.heightFraction
       } else {
-        midA.compareTo(midB)
+        val threshold = minOf(anchorHeight, line.heightFraction) * 0.55f
+        if (kotlin.math.abs(midY - anchorMidY) <= threshold) {
+          currentRow.add(line)
+        } else {
+          rows.add(currentRow)
+          currentRow = ArrayList<OcrTextLine>().apply { add(line) }
+          anchorMidY = midY
+          anchorHeight = line.heightFraction
+        }
       }
     }
+    if (currentRow.isNotEmpty()) {
+      rows.add(currentRow)
+    }
+    val out = ArrayList<OcrTextLine>(lines.size)
+    val horizontalOrder = compareBy<OcrTextLine>({ it.leftFraction }, { it.topFraction })
+    for (row in rows) {
+      row.sortWith(horizontalOrder)
+      out.addAll(row)
+    }
+    return out
   }
 }
 
@@ -290,6 +319,9 @@ object QuickLookPromptSanitizer {
   const val MAX_SUMMARIZATION_INPUT_CHARS: Int = 32_000
   const val MAX_GENAI_OUTPUT_CHARS: Int = 8_192
   const val MAX_OCR_OUTPUT_CHARS: Int = 64_000
+  const val MAX_OCR_BLOCKS: Int = 512
+  const val MAX_OCR_LINES: Int = 2_000
+  const val MAX_OCR_TOTAL_CHARS: Int = 256 * 1024
   private const val MAX_ERROR_DETAIL_CHARS: Int = 140
   private val INTERNAL_PATH_REGEX = Regex("""(?:/data/|/mnt/|/proc/|/sys/)[^\s,:;)]*""")
 
@@ -1194,17 +1226,14 @@ object QuickLookEntityMapper {
     val canonicalHost = rawHost.removeSurrounding("[", "]").trimEnd('.')
     if (isDisallowedOrMalformedHost(canonicalHost)) return null
 
-    val normalized =
-      URI(
-          scheme,
-          null,
-          canonicalHost,
-          port,
-          parsed.path,
-          parsed.query,
-          parsed.fragment,
-        )
-        .toASCIIString()
+    val rebuilt = buildString {
+      append(scheme).append("://").append(canonicalHost)
+      if (port != -1) append(':').append(port)
+      parsed.rawPath?.let { append(it) }
+      parsed.rawQuery?.let { append('?').append(it) }
+      parsed.rawFragment?.let { append('#').append(it) }
+    }
+    val normalized = runCatching { URI(rebuilt).toASCIIString() }.getOrNull() ?: return null
 
     if (normalized.any { it <= ' ' || it == '\u007f' }) return null
     val shownText = if (hadExplicitScheme) normalized else normalized.removePrefix("https://")
@@ -1380,12 +1409,32 @@ class QuickLookAiCache(private val maxEntries: Int = 64) {
       remapMapKeys(summaries, oldPath, newPath)
     }
 
+  fun invalidatePaths(paths: Collection<String>) =
+    synchronized(lock) {
+      if (paths.isEmpty()) return@synchronized
+      val normPaths = paths.map { FsPath.normalize(it) }.filter { it.isNotBlank() }
+      if (normPaths.isEmpty()) return@synchronized
+      removeMatchingKeys(descriptions, normPaths)
+      removeMatchingKeys(ocrResults, normPaths)
+      removeMatchingKeys(summaries, normPaths)
+    }
+
   fun clear() =
     synchronized(lock) {
       descriptions.clear()
       ocrResults.clear()
       summaries.clear()
     }
+
+  private fun <V> removeMatchingKeys(map: LinkedHashMap<AiCacheKey, V>, normPaths: List<String>) {
+    val it = map.entries.iterator()
+    while (it.hasNext()) {
+      val keyPath = FsPath.normalize(it.next().key.path)
+      if (normPaths.any { target -> FsPath.isWithin(target, keyPath) }) {
+        it.remove()
+      }
+    }
+  }
 
   private fun <V> remapMapKeys(
     map: LinkedHashMap<AiCacheKey, V>,
