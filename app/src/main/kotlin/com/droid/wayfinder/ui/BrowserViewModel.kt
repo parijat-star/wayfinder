@@ -5244,6 +5244,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 primaryUri = grantableDocUri ?: fallbackFpUri
             }
             FsPath.isRemote(path) && !FsPath.isPhone(path) -> {
+                if (LocalNetworkAccess.requiresPermissionForServerPath(path) && !LocalNetworkAccess.hasPermission(app)) return null
                 if (entry.size > REMOTE_THUMB_MAX_IMAGE_BYTES) return null
                 fallbackFpUri = stageImageToClipboardCache(entry, stagingBatch)
                 primaryUri = fallbackFpUri

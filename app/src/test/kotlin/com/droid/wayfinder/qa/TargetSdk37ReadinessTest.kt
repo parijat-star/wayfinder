@@ -256,6 +256,21 @@ class TargetSdk37ReadinessTest {
         try {
             val targetHost = lanHost ?: "192.168.1.20"
             val lanPath = "dav://$targetHost:${lanDavServer.port}/DCIM"
+            ServerStore(app).save(
+                SavedServer(
+                    key = "dav://$targetHost:${lanDavServer.port}",
+                    user = "",
+                    domain = "",
+                    hasPassword = false,
+                    protocol = Protocol.DAV,
+                    host = targetHost,
+                    port = lanDavServer.port,
+                    path = "DCIM",
+                    guest = true,
+                ),
+                SmbCred("", ""),
+                remember = false,
+            )
 
             val harness = VmHarness().also { h = it }
             val vm = harness.vm
@@ -341,6 +356,22 @@ class TargetSdk37ReadinessTest {
             assertTrue(lanTestResult.isFailure)
 
             // 3. Loopback / non-LAN WebDAV works cleanly even when ACCESS_LOCAL_NETWORK is denied.
+            val app = ApplicationProvider.getApplicationContext<Application>()
+            ServerStore(app).save(
+                SavedServer(
+                    key = "dav://127.0.0.1:${davServer.port}",
+                    user = "",
+                    domain = "",
+                    hasPassword = false,
+                    protocol = Protocol.DAV,
+                    host = "127.0.0.1",
+                    port = davServer.port,
+                    path = "dav",
+                    guest = true,
+                ),
+                SmbCred("", ""),
+                remember = false,
+            )
             harness.navigate("dav://127.0.0.1:${davServer.port}/dav")
             assertNull(harness.s.active.error)
             assertEquals(listOf("report.pdf"), harness.names())
