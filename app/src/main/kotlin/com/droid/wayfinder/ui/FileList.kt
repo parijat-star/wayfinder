@@ -232,8 +232,11 @@ private fun Pane(
         Modifier.size(16.dp),
         tint = if (active) cs.onSecondaryContainer else cs.onSurfaceVariant,
       )
+      val headerPath =
+        if (FsPath.isSafe(tab.path) && tab.id !in s.safeFolderUnlockedTabIds) FsPath.SAFE_ROOT
+        else tab.path
       Text(
-        s.displayPath(tab.path, " / "),
+        s.displayPath(headerPath, " / "),
         Modifier.weight(1f).padding(start = 8.dp),
         style = MaterialTheme.typography.labelLarge,
         maxLines = 1,
@@ -571,7 +574,11 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
           }
           @Suppress("UNCHECKED_CAST")
           val localPaths = sameWinState?.paths ?: (de.localState as? List<String>)
-          if (!localPaths.isNullOrEmpty()) {
+          val isCrossWindowSafeDrag =
+            !localPaths.isNullOrEmpty() &&
+              localPaths.any { FsPath.isSafe(it) } &&
+              sameWinState?.windowId != windowDragId
+          if (!localPaths.isNullOrEmpty() && !isCrossWindowSafeDrag) {
             val copy = copyHeld || (sameWinState?.initialCopyMode ?: false)
             if (
               targetDest !in localPaths &&

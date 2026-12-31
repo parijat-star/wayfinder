@@ -223,15 +223,26 @@ object OutboundDragResolver {
       )
 
     val resolvedItems = resolvedByIndex.filterNotNull()
+    val containsSafe = paths.any { FsPath.isSafe(it) }
     val label =
-      if (paths.size == 1) {
-        FsPath.name(paths[0]).ifEmpty { ctx.getString(R.string.drag_single_file_fallback) }
-      } else {
-        ctx.icuString(R.string.drag_items_count_plural, paths.size)
+      when {
+        containsSafe -> ctx.getString(R.string.nav_safe_folder)
+        paths.size == 1 ->
+          FsPath.name(paths[0]).ifEmpty { ctx.getString(R.string.drag_single_file_fallback) }
+        else -> ctx.icuString(R.string.drag_items_count_plural, paths.size)
       }
     if (resolvedItems.isEmpty()) {
+      val clip =
+        if (containsSafe) {
+          ClipData(
+            ClipDescription(label, arrayOf("application/x-wayfinder-drag")),
+            ClipData.Item(""),
+          )
+        } else {
+          ClipData.newPlainText(label, label)
+        }
       return OutboundDragPayload(
-        clipData = ClipData.newPlainText(label, label),
+        clipData = clip,
         hasContentUris = false,
         allWritable = false,
         desktopHomeScreenCompatible = false,

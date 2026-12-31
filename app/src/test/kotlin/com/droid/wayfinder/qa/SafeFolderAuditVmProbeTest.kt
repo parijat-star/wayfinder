@@ -377,20 +377,20 @@ class SafeFolderAuditVmProbeTest {
     harness.settle()
     assertTrue(harness.s.safeFolderDialog is SafeFolderDialog.ExportBackup)
 
-    // ExportBackup enforces the 4-char minimum floor while letting users choose 4+ char passwords.
-    harness.vm.submitExportSafeFolderBackup("abc", "abc")
+    // ExportBackup enforces the 8-char minimum floor for WinZip AE-2 offline backups.
+    harness.vm.submitExportSafeFolderBackup("1234567", "1234567")
     harness.settle()
     val errDialog = harness.s.safeFolderDialog as? SafeFolderDialog.ExportBackup
     assertTrue(
-      "3-char export password must keep dialog open with an error",
+      "7-char export password must keep dialog open with an error",
       errDialog?.error != null,
     )
 
-    harness.vm.submitExportSafeFolderBackup("abcd", "abcd")
+    harness.vm.submitExportSafeFolderBackup("12345678", "12345678")
     harness.settle()
     harness.until(4000, "export done") { harness.s.ops.isEmpty() }
     assertNull(
-      "Valid 4-char export password must dismiss dialog and complete export",
+      "Valid 8-char export password must dismiss dialog and complete export",
       harness.s.safeFolderDialog,
     )
 
@@ -634,6 +634,22 @@ class SafeFolderAuditVmProbeTest {
     )
     assertEquals(listOf("tax_return.txt"), harness.names())
     assertTrue(harness.vm.isStagedViewArchiveZip(harness.s.active.path))
+    assertTrue(
+      "Browsing staged encrypted vault.zip must enforce FLAG_SECURE",
+      harness.s.isSafeFolderScreenSecure,
+    )
+
+    // Blocking #2: opening a file inside nested unencrypted vault.zip must stage under
+    // zip-open/enc/ (NOT plain zip-open/).
+    harness.events.clear()
+    harness.vm.open(harness.s.active.entries.single())
+    harness.settle()
+    val opened = harness.events.filterIsInstance<UiEvent.OpenFile>().lastOrNull()
+    org.junit.Assert.assertNotNull("Expected OpenFile event for extracted tax_return.txt", opened)
+    assertTrue(
+      "File extracted from nested vault.zip must live under cacheDir/zip-open/enc/, got ${opened?.path}",
+      harness.vm.isUnderEncryptedZipStaging(opened?.path),
+    )
   }
 
   /**
@@ -678,5 +694,113 @@ class SafeFolderAuditVmProbeTest {
       ctrlPlan is InboundDropPlan.LocalTransfer && !ctrlPlan.move,
     )
     assertTrue(docs.isDirectory && targetFile.isFile)
+  }
+
+  @Test
+  fun reviewRegressions_widgetCleanupSubfolderLockMaskingAndAuthStopRace() {
+    val harness = VmHarness().also { h = it }
+    harness.settle()
+    assertTrue(harness.vm.safeFolderAuth.setup(SafeLockType.Pin, "7391", "7391"))
+
+    val secretDir = harness.dir("Docs/SecretFolder")
+    val nestedFile = harness.file("Docs/SecretFolder/Taxes.pdf", "tax-data")
+    val unrelated = harness.file("Docs/Public.txt", "public")
+
+    // Blocking #4: ShortcutWidgetStore & CollectionWidgetStore remove exact & descendant paths
+    // cleanly without "/child" corruption.
+    val scStore =
+      com.droid.wayfinder.widget.ShortcutWidgetStore(harness.app).apply { clearAllForTests() }
+    val colStore =
+      com.droid.wayfinder.widget.CollectionWidgetStore(harness.app).apply { clearAllForTests() }
+    scStore.save(
+      101,
+      com.droid.wayfinder.data.ShortcutWidgetConfig(
+        path = secretDir.path,
+        label = "SecretFolder",
+        isDir = true,
+      ),
+    )
+    scStore.save(
+      102,
+      com.droid.wayfinder.data.ShortcutWidgetConfig(
+        path = nestedFile.path,
+        label = "Taxes.pdf",
+        isDir = false,
+      ),
+    )
+    scStore.save(
+      103,
+      com.droid.wayfinder.data.ShortcutWidgetConfig(
+        path = unrelated.path,
+        label = "Public.txt",
+        isDir = false,
+      ),
+    )
+    colStore.recordEntryIsDirHints(
+      mapOf(secretDir.path to true, nestedFile.path to false, unrelated.path to false),
+    )
+
+    harness.vm.dropOn(FsPath.SAFE_ROOT, listOf(secretDir.path), copy = false)
+    harness.settle()
+    harness.vm.submitSafeFolderAuth("7391")
+    harness.settle()
+    harness.until(4000, "move secretDir into safe folder") { harness.s.ops.isEmpty() }
+
+    harness.until(4000, "widget stores purged") {
+      scStore.load(101) == null && scStore.load(102) == null
+    }
+    assertNull("Moved folder shortcut widget must be deleted completely", scStore.load(101))
+    assertNull(
+      "Descendant shortcut widget must be deleted completely (no /Taxes.pdf corruption)",
+      scStore.load(102),
+    )
+    assertEquals(unrelated.path, scStore.load(103)?.path)
+    val remainingHints = colStore.loadEntryIsDirHints()
+    assertFalse(secretDir.path in remainingHints)
+    assertFalse(nestedFile.path in remainingHints)
+    assertFalse("" in remainingHints)
+    assertFalse("/Taxes.pdf" in remainingHints)
+    assertEquals(false, remainingHints[unrelated.path])
+
+    // Important #1: locking inside a subfolder resets tab.path to safe:// (hiding subfolder name)
+    // and unlocking restores it.
+    harness.vm.openSafeFolder()
+    harness.settle()
+    harness.vm.submitSafeFolderAuth("7391")
+    harness.settle()
+    val safeFolderEntry = harness.s.active.entries.single { it.name == "SecretFolder" }
+    harness.vm.navigate(safeFolderEntry.path)
+    harness.settle()
+    assertTrue(harness.s.active.path.contains("SecretFolder"))
+
+    harness.vm.lockSafeFolder()
+    harness.settle()
+    assertEquals(
+      "Locking inside a Safe Folder subfolder must reset tab.path to safe://",
+      FsPath.SAFE_ROOT,
+      harness.s.active.path,
+    )
+    assertTrue(harness.s.active.entries.isEmpty())
+
+    // Re-unlocking restores the subfolder path seamlessly.
+    harness.vm.openSafeFolder(tabId = harness.s.active.id)
+    harness.settle()
+    harness.vm.submitSafeFolderAuth("7391")
+    harness.settle()
+    assertEquals(safeFolderEntry.path, harness.s.active.path)
+
+    // Blocking #1: calling onSafeFolderAppStopped() immediately after submitting auth prevents
+    // background unlock.
+    harness.vm.lockSafeFolder()
+    harness.settle()
+    harness.vm.openSafeFolder(tabId = harness.s.active.id)
+    harness.settle()
+    harness.vm.submitSafeFolderAuth("7391")
+    harness.vm.onSafeFolderAppStopped()
+    harness.settle()
+    assertTrue(
+      "onSafeFolderAppStopped must prevent in-flight auth from unlocking Safe Folder",
+      harness.s.safeFolderUnlockedTabIds.isEmpty(),
+    )
   }
 }

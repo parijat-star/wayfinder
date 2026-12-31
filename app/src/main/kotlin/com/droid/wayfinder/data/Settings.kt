@@ -357,7 +357,7 @@ class Settings(context: Context) {
 
   /**
    * Inactivity auto-lock duration (ms) while Safe Folder is unlocked in a visible window (default 5
-   * minutes; 0 disables inactivity auto-lock while keeping tab-switch/ON_STOP/screen-off locks).
+   * minutes; 0 disables inactivity auto-lock while keeping ON_STOP/screen-off locks).
    */
   var safeFolderIdleTimeoutMs: Long
     get() =

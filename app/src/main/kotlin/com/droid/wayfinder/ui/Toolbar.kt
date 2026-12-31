@@ -1039,7 +1039,11 @@ private fun PathBar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
       }
     }
   } else {
-    val crumbs = vm.trashBreadcrumbs(tab.path) ?: FsPath.breadcrumbs(tab.path, s.rootLabels)
+    val displayTabPath =
+      if (FsPath.isSafe(tab.path) && tab.id !in s.safeFolderUnlockedTabIds) FsPath.SAFE_ROOT
+      else tab.path
+    val crumbs =
+      vm.trashBreadcrumbs(displayTabPath) ?: FsPath.breadcrumbs(displayTabPath, s.rootLabels)
     val scroll = rememberScrollState()
     val internalStorageLabel = stringResource(R.string.nav_internal_storage)
     LaunchedEffect(tab.path, crumbs.size) { scroll.scrollTo(scroll.maxValue) }

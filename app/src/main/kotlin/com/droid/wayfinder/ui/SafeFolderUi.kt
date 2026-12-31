@@ -1817,9 +1817,21 @@ internal fun safeFolderFileMenu(
     .trimDividersPublic()
 }
 
-/** Background context menu inside an unlocked Safe Folder pane. */
+/**
+ * Background context menu inside a Safe Folder pane (hides unlocked vault actions while locked).
+ */
 internal fun safeFolderBackgroundMenu(vm: BrowserViewModel, s: AppState): List<MenuEntry> {
   val tab = s.active
+  if (tab.id !in s.safeFolderUnlockedTabIds) {
+    return listOf(
+      MenuEntry.Item(vm.str(R.string.safe_folder_unlock_button), Icons.Outlined.Lock) {
+        vm.openSafeFolder(tabId = tab.id)
+      },
+      MenuEntry.Item(vm.str(R.string.safe_folder_info_dialog_title), Icons.Outlined.Info) {
+        vm.showSafeFolderInfo()
+      },
+    )
+  }
   return listOf(
       MenuEntry.Item(
         vm.str(R.string.action_new_folder),

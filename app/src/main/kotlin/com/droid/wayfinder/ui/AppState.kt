@@ -283,7 +283,8 @@ sealed interface UiEvent {
   ) : UiEvent
 
   /** [what] names the copied value in the confirmation ("Path copied", "SHA-256 copied"). */
-  data class CopyText(val text: String, val what: String = "Path") : UiEvent
+  data class CopyText(val text: String, val what: String = "Path", val sensitive: Boolean = false) :
+    UiEvent
 
   data object Finish : UiEvent
 
@@ -572,21 +573,36 @@ data class AppState(
   /** Inactivity auto-lock duration (ms) for an unlocked Safe Folder window (0 = disabled). */
   val safeFolderIdleTimeoutMs: Long =
     com.droid.wayfinder.data.Settings.DEFAULT_SAFE_FOLDER_IDLE_TIMEOUT_MS,
+  /**
+   * Normalized root of `cacheDir/zip-open/enc` so browsing extracted encrypted archives enforces
+   * `FLAG_SECURE`.
+   */
+  val encryptedZipStagingRoot: String = "",
 ) {
+  private fun isEncryptedStagingPath(path: String): Boolean {
+    if (encryptedZipStagingRoot.isEmpty()) return false
+    val outer = com.droid.wayfinder.data.FsPath.zipSplit(path)?.first ?: path
+    if (!com.droid.wayfinder.data.FsPath.isLocalFile(outer)) return false
+    return com.droid.wayfinder.data.FsPath.isWithin(
+      encryptedZipStagingRoot,
+      com.droid.wayfinder.data.FsPath.normalize(outer),
+    )
+  }
+
   /**
    * True when `FLAG_SECURE` must be enforced on the window to prevent screenshots/recents
-   * thumbnails of Safe Folder.
+   * thumbnails of Safe Folder or encrypted backups.
    */
   val isSafeFolderScreenSecure: Boolean
     get() =
       safeFolderDialog != null ||
         (tabs.isNotEmpty() &&
-          com.droid.wayfinder.data.FsPath.isSafe(mainTab.path) &&
-          mainTab.id in safeFolderUnlockedTabIds) ||
+          ((com.droid.wayfinder.data.FsPath.isSafe(mainTab.path) &&
+            mainTab.id in safeFolderUnlockedTabIds) || isEncryptedStagingPath(mainTab.path))) ||
         (dualPane &&
           secondary != null &&
-          com.droid.wayfinder.data.FsPath.isSafe(secondary.path) &&
-          secondary.id in safeFolderUnlockedTabIds)
+          ((com.droid.wayfinder.data.FsPath.isSafe(secondary.path) &&
+            secondary.id in safeFolderUnlockedTabIds) || isEncryptedStagingPath(secondary.path)))
 
   /**
    * Tabs currently rendered in the tab strip (excludes [detachedTabId] while torn off mid-drag).

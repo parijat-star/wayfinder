@@ -109,6 +109,11 @@ class MainActivity : ComponentActivity() {
     return super.dispatchKeyEvent(event)
   }
 
+  override fun dispatchGenericMotionEvent(ev: android.view.MotionEvent): Boolean {
+    vmOrNull?.recordSafeFolderUserActivity()
+    return super.dispatchGenericMotionEvent(ev)
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     if (

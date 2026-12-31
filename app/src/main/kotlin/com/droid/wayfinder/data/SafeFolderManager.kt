@@ -110,6 +110,7 @@ data class SafeFolderMovedIn(
   val isDir: Boolean,
   val copyOnly: Boolean = false,
   val hasSkippedNewOrModifiedFiles: Boolean = false,
+  val movedLocalDescendantPaths: List<String> = emptyList(),
 )
 
 /** Outcome of moving one item out of Safe Folder back to shared storage. */
@@ -1259,6 +1260,12 @@ class SafeFolderManager(
               isDir = item.isDir,
               copyOnly = copyOnly,
               hasSkippedNewOrModifiedFiles = skippedNewOrModified,
+              movedLocalDescendantPaths =
+                if (item.isLocal && item.isDir && !copyOnly) {
+                  manifestFiles.map { it.srcFile.path }
+                } else {
+                  emptyList()
+                },
             )
         } catch (e: CancellationException) {
           if (!committed) runCatching { FileInfo.deleteTree(slotDir) }
@@ -1315,6 +1322,15 @@ class SafeFolderManager(
             )
           }
           verifyManifestFilesOnDisk(manifestFiles)
+          if (!item.isLocal) {
+            val dstMetrics = measureLocalTreeNoFollow(substagePayload, depth = 0)
+            if (
+              dstMetrics.fileCount != item.metrics.fileCount ||
+                dstMetrics.dirCount != item.metrics.dirCount
+            ) {
+              throw IOException("Integrity verification failed while copying ${item.name}")
+            }
+          }
 
           val destChild = allocateCollisionFreeDestination(subfolderTarget.physicalFile, item.name)
           if (!substagePayload.renameTo(destChild)) {
@@ -1369,6 +1385,12 @@ class SafeFolderManager(
               isDir = item.isDir,
               copyOnly = copyOnly,
               hasSkippedNewOrModifiedFiles = skippedNewOrModified,
+              movedLocalDescendantPaths =
+                if (item.isLocal && item.isDir && !copyOnly) {
+                  manifestFiles.map { it.srcFile.path }
+                } else {
+                  emptyList()
+                },
             )
         } catch (e: CancellationException) {
           if (!committed) runCatching { FileInfo.deleteTree(substageDir) }
@@ -1583,8 +1605,9 @@ class SafeFolderManager(
    * [destDir].
    *
    * Security & durability guarantees (H6, N3):
-   * - Enforces strong offline passwords (>= [SafeFolderAuth.MIN_EXPORT_PASSWORD_LENGTH]
-   *   characters).
+   * - Enforces offline backup passwords of at least [SafeFolderAuth.MIN_EXPORT_PASSWORD_LENGTH]
+   *   characters (8+ minimum; 12+ recommended because WinZip AE-2 uses 1,000 PBKDF2-HMAC-SHA1
+   *   iterations).
    * - Packs all vault files into an inner archive (`vault.zip`) inside app-private storage and
    *   stores ONLY that single encrypted `vault.zip` entry in the outer archive so zero protected
    *   filenames or folder hierarchies appear in plaintext in the public `.zip` headers.
@@ -1627,8 +1650,16 @@ class SafeFolderManager(
       usedTopNames += uniqueEntryName
       slotRoots += phys to uniqueEntryName
     }
-    checkFreeSpace(rootDir, totalBytes, includeVaultHeadroom = true)
-    checkFreeSpace(destDir, totalBytes, includeVaultHeadroom = false)
+    val sameFilesystem = runCatching {
+      android.system.Os.stat(rootDir.path).st_dev == android.system.Os.stat(destDir.path).st_dev
+    }
+      .getOrDefault(true)
+    if (sameFilesystem) {
+      checkFreeSpace(rootDir, saturatingAdd(totalBytes, totalBytes), includeVaultHeadroom = true)
+    } else {
+      checkFreeSpace(rootDir, totalBytes, includeVaultHeadroom = true)
+      checkFreeSpace(destDir, totalBytes, includeVaultHeadroom = false)
+    }
 
     val timestamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
     val desiredZipName = "SafeFolder-Backup-$timestamp.zip"
@@ -1692,7 +1723,7 @@ class SafeFolderManager(
       checkFreeSpace(
         destDir,
         saturatingAdd(innerSize, BLOCK_OVERHEAD_PER_ENTRY_BYTES * 4L),
-        includeVaultHeadroom = false,
+        includeVaultHeadroom = sameFilesystem,
       )
       FileOutputStream(stageZip).use { rawOut ->
         ZipWriter(

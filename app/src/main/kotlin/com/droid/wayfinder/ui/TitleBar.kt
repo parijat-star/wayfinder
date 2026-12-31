@@ -1092,7 +1092,12 @@ private fun TabItem(
 
   val showClose = !isDetached && (selected || width >= 116.dp)
   val showIcon = !isDetached && (width > if (showClose) 104.dp else 72.dp)
-  val tabTitle = s.titleOf(tab.path)
+  val tabTitle =
+    if (FsPath.isSafe(tab.path) && (!selected || tab.id !in s.safeFolderUnlockedTabIds)) {
+      s.titleOf(FsPath.SAFE_ROOT)
+    } else {
+      s.titleOf(tab.path)
+    }
   val selectTabLabel = stringResource(R.string.action_select_tab_named, tabTitle)
   val closeTabTooltip = stringResource(R.string.tooltip_close_tab)
   val closeTabDesc = stringResource(R.string.action_close_tab)

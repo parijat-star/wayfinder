@@ -387,6 +387,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   internal val safeFolderManager = com.droid.wayfinder.data.SafeFolderManager.forContext(app)
   internal val unlockedSafeTabIds: MutableSet<Long> =
     java.util.Collections.synchronizedSet(HashSet())
+  internal val safeFolderReturnPaths: MutableMap<Long, String> =
+    java.util.Collections.synchronizedMap(HashMap())
+  internal val safeFolderDialogGen = java.util.concurrent.atomic.AtomicLong(0L)
+  @Volatile internal var sensitiveSafeClipboardWritten: Boolean = false
   internal val activeSafeSessionOpIds: MutableSet<Long> =
     java.util.Collections.synchronizedSet(HashSet())
   internal var safeFolderIdleJob: Job? = null
@@ -809,6 +813,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         safeFolderConfigured = safeFolderAuth.isConfigured(),
         showSafeFolderInSidebar = settings.showSafeFolderInSidebar,
         safeFolderIdleTimeoutMs = settings.safeFolderIdleTimeoutMs,
+        encryptedZipStagingRoot = FsPath.normalize(File(app.cacheDir, "zip-open/enc").path),
       )
     refreshMounts()
     refreshDirectoryIndex()
@@ -902,6 +907,18 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
               else com.droid.wayfinder.BooklightCertStatus.NotInstalled,
             booklightSyncing = status.syncing,
           )
+        }
+      }
+    }
+    viewModelScope.launch {
+      SharedUi.prunedRecentFolderRoots.collect { roots ->
+        _state.update { s ->
+          val kept =
+            s.recentFolders.filterNot { r ->
+              val normR = FsPath.normalize(r)
+              roots.any { root -> FsPath.isWithin(root, normR) }
+            }
+          if (kept.size == s.recentFolders.size) s else s.copy(recentFolders = kept)
         }
       }
     }
@@ -1252,7 +1269,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
   }
 
-  private fun clearTabLoadTracking(id: Long) {
+  internal fun clearTabLoadTracking(id: Long) {
     loadJobs.remove(id)?.cancel()
     activeExplicitLoadTokens.remove(id)
     pendingSilentReloadAfterExplicit.remove(id)
@@ -2237,7 +2254,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
   }
 
-  private fun cancelSearchIfForTabs(ids: Collection<Long>) {
+  internal fun cancelSearchIfForTabs(ids: Collection<Long>) {
     if (searchTabId in ids) {
       searchJob?.cancel()
       searchJob = null
@@ -2357,6 +2374,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             }
             if (external && needsRoot(path)) LocalFileSystem().list(path) else listAny(path)
           }
+        if (FsPath.isSafe(path) && !isTabUnlockedForSafeFolder(id)) return@launch
         if (FsPath.isLocalFile(path)) {
           liveWatcher.ensureWatchingIfDesired(path)
         }
@@ -2447,6 +2465,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             }
           }
         }
+        if (FsPath.isSafe(path) && !isTabUnlockedForSafeFolder(id)) return@launch
         if (silent) {
           updateTabPruningVisible(id) { t, now ->
             val reconciledSearch = reconcileDirectSearchResults(t, path, list, now)
@@ -3396,6 +3415,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       clearTabLoadTracking(sec.id)
       cancelSearchIfForTabs(listOf(sec.id))
       unlockedSafeTabIds.remove(sec.id)
+      safeFolderReturnPaths.remove(sec.id)
       _state.update {
         it.copy(
           dualPane = false,
@@ -3406,8 +3426,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         )
       }
       syncUnlockedSafeTabState()
-      if (!isSafeFolderUnlocked())
-        com.droid.wayfinder.data.SafeFolderDragGrantRegistry.revokeAll(app)
+      if (!isSafeFolderUnlocked()) onSafeFolderSessionEnded()
       revealInTree(_state.value.active.path)
       return
     }
@@ -3419,6 +3438,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           clearTabLoadTracking(it.id)
           cancelSearchIfForTabs(listOf(it.id))
           unlockedSafeTabIds.remove(it.id)
+          safeFolderReturnPaths.remove(it.id)
         }
         _state.update {
           it.copy(
@@ -3435,15 +3455,15 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           )
         }
         syncUnlockedSafeTabState()
-        if (!isSafeFolderUnlocked())
-          com.droid.wayfinder.data.SafeFolderDragGrantRegistry.revokeAll(app)
+        if (!isSafeFolderUnlocked()) onSafeFolderSessionEnded()
         activateStale(sec.id)
         persist()
         revealInTree(sec.path)
         return
       }
       unlockedSafeTabIds.clear()
-      com.droid.wayfinder.data.SafeFolderDragGrantRegistry.revokeAll(app)
+      safeFolderReturnPaths.clear()
+      onSafeFolderSessionEnded()
       if (!secondaryWindow && picker == null && registeredWindowId != 0) {
         com.droid.wayfinder.data.TabTransferRegistry.notifyPrimaryWindowClosing(registeredWindowId)
       }
@@ -3456,6 +3476,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     clearTabLoadTracking(id)
     cancelSearchIfForTabs(listOf(id))
     unlockedSafeTabIds.remove(id)
+    safeFolderReturnPaths.remove(id)
     val wasActive = s.activeId == id && !s.rightActive
     if (wasActive) cancelAddressAutocomplete()
     val remaining = s.tabs.filter { it.id != id }
@@ -3474,7 +3495,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       )
     }
     syncUnlockedSafeTabState()
-    if (!isSafeFolderUnlocked()) com.droid.wayfinder.data.SafeFolderDragGrantRegistry.revokeAll(app)
+    if (!isSafeFolderUnlocked()) onSafeFolderSessionEnded()
     activateStale(_state.value.activeId)
     persist()
   }
@@ -3488,6 +3509,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     closedIds.forEach {
       clearTabLoadTracking(it)
       unlockedSafeTabIds.remove(it)
+      safeFolderReturnPaths.remove(it)
     }
     cancelSearchIfForTabs(closedIds)
     val switched = s.activeId != id
@@ -3505,7 +3527,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       )
     }
     syncUnlockedSafeTabState()
-    if (!isSafeFolderUnlocked()) com.droid.wayfinder.data.SafeFolderDragGrantRegistry.revokeAll(app)
+    if (!isSafeFolderUnlocked()) onSafeFolderSessionEnded()
     activateStale(id)
     persist()
     revealInTree(keep.path)
@@ -3520,6 +3542,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     closedIds.forEach {
       clearTabLoadTracking(it)
       unlockedSafeTabIds.remove(it)
+      safeFolderReturnPaths.remove(it)
     }
     cancelSearchIfForTabs(closedIds)
     val remaining = s.tabs.subList(0, idx + 1)
@@ -3540,7 +3563,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       )
     }
     syncUnlockedSafeTabState()
-    if (!isSafeFolderUnlocked()) com.droid.wayfinder.data.SafeFolderDragGrantRegistry.revokeAll(app)
+    if (!isSafeFolderUnlocked()) onSafeFolderSessionEnded()
     activateStale(nextActive)
     persist()
     revealInTree(_state.value.active.path)
@@ -4709,7 +4732,8 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           ) {
             throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_file_cannot_be_opened))
           }
-          isEncryptedZipEntry = repo.zip.hasEncryptedEntry(path)
+          isEncryptedZipEntry =
+            repo.zip.hasEncryptedEntry(path) || isUnderEncryptedZipStaging(archiveOuter)
           if (repo.zip.needsPassword(path)) {
             val split = FsPath.zipSplit(path)
             throw ZipPasswordRequiredException(
@@ -8195,6 +8219,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         ops.duplicate(paths, report)
       },
       involvedPaths = paths,
+      trackForSafeLock = FsPath.isSafe(t.path) || paths.any { FsPath.isSafe(it) },
     ) { out ->
       if (!FsPath.isSafe(t.path) && out.none { FsPath.isSafe(it) }) {
         record(Undo.Created(out))
@@ -8331,6 +8356,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         ops.compress(sources, FsPath.child(dir, fileName), options, report)
       },
       involvedPaths = sources + dir,
+      trackForSafeLock = FsPath.isSafe(dir) || sources.any { FsPath.isSafe(it) },
     ) { zip ->
       if (!FsPath.isSafe(zip) && !FsPath.isSafe(dir)) {
         record(Undo.Created(listOf(zip)))
@@ -8618,16 +8644,25 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
   }
 
+  fun markSensitiveSystemClipboardWritten() {
+    sensitiveSafeClipboardWritten = true
+  }
+
   fun copyPathToClipboard() {
     cancelPendingSystemClipboardSync()
     val s = _state.value
-    val p =
-      selectionPaths()
-        .ifEmpty { listOf(tab.path) }
-        .map { raw ->
-          if (FsPath.isSafe(raw)) s.displayPath(raw, "/") else raw
-        }
-    emit(UiEvent.CopyText(p.joinToString("\n"), str(com.droid.wayfinder.R.string.copy_label_path)))
+    val rawPaths = selectionPaths().ifEmpty { listOf(tab.path) }
+    val isSensitive = rawPaths.any { FsPath.isSafe(it) }
+    val p = rawPaths.map { raw ->
+      if (FsPath.isSafe(raw)) s.displayPath(raw, "/") else raw
+    }
+    emit(
+      UiEvent.CopyText(
+        p.joinToString("\n"),
+        str(com.droid.wayfinder.R.string.copy_label_path),
+        sensitive = isSensitive,
+      ),
+    )
   }
 
   fun showProperties() {
@@ -8888,7 +8923,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
   fun copyValue(text: String, what: String) {
     cancelPendingSystemClipboardSync()
-    emit(UiEvent.CopyText(text, what))
+    val s = _state.value
+    val isSensitive =
+      (s.dialog as? Dialog.Properties)?.entries?.any { FsPath.isSafe(it.path) } == true ||
+        FsPath.isSafe(tab.path)
+    emit(UiEvent.CopyText(text, what, sensitive = isSensitive))
   }
 
   /**
@@ -12063,7 +12102,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     val p = picker ?: return
     if (p.mode != com.droid.wayfinder.data.PickerMode.CreateDocument) return
     val dir = tab.path
-    if (FsPath.isReadOnly(dir) || trash.isInTrash(dir) || isLexicalUnsafeLocalMutationTarget(dir)) {
+    if (
+      FsPath.isReadOnly(dir) ||
+        FsPath.isSafe(dir) ||
+        trash.isInTrash(dir) ||
+        isLexicalUnsafeLocalMutationTarget(dir)
+    ) {
       toast(str(com.droid.wayfinder.R.string.toast_cannot_save_here))
       return
     }
@@ -12405,6 +12449,14 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       if (inside) return root
     }
     return null
+  }
+
+  internal fun isUnderEncryptedZipStaging(path: String?): Boolean {
+    if (path.isNullOrBlank()) return false
+    val outer = FsPath.zipSplit(path)?.first ?: path
+    if (!FsPath.isLocalFile(outer)) return false
+    val encRoot = FsPath.normalize(File(app.cacheDir, "zip-open/enc").path)
+    return FsPath.isWithin(encRoot, FsPath.normalize(outer))
   }
 
   internal fun isStagedViewArchiveZip(path: String): Boolean =

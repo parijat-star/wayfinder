@@ -134,6 +134,18 @@ class CollectionWidgetStore(context: Context) {
     if (remapped != current) saveDirHintsMap(remapped)
   }
 
+  /** Removes cached directory/file hints whose path matches or sits beneath any root in [roots]. */
+  fun removePathsWithin(roots: Collection<String>): Boolean {
+    val normRoots = roots.map { FsPath.normalize(it) }.filter { it.isNotBlank() }
+    if (normRoots.isEmpty()) return false
+    val current = loadEntryIsDirHints()
+    if (current.isEmpty()) return false
+    val kept = current.filterKeys { k -> normRoots.none { root -> FsPath.isWithin(root, k) } }
+    if (kept.size == current.size) return false
+    saveDirHintsMap(kept)
+    return true
+  }
+
   private fun saveDirHintsMap(map: Map<String, Boolean>) {
     val serialized =
       map.entries.joinToString("\n") { (p, isDir) ->

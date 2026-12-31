@@ -159,6 +159,7 @@ internal fun BrowserViewModel.nonSafeFallbackPath(t: TabState?): String {
  */
 internal fun BrowserViewModel.onTabLeavingSafeFolderIfNeeded(tabId: Long, newPath: String) {
   if (FsPath.isSafe(newPath)) return
+  safeFolderReturnPaths.remove(tabId)
   val removed = synchronized(unlockedSafeTabIds) { unlockedSafeTabIds.remove(tabId) }
   val hadReason = tabId in _state.value.safeFolderLockReasons
   if (hadReason) {
@@ -192,7 +193,7 @@ internal fun BrowserViewModel.revokeSecondarySafeTabIfClosed() {
   }
 }
 
-private fun BrowserViewModel.onSafeFolderSessionEnded() {
+internal fun BrowserViewModel.onSafeFolderSessionEnded() {
   cancelSafeFolderIdleTimer()
   cancelActiveSafeSessionOps()
   SafeFolderDragGrantRegistry.revokeAll(appContext)
@@ -202,6 +203,17 @@ private fun BrowserViewModel.onSafeFolderSessionEnded() {
 }
 
 private fun BrowserViewModel.scrubSafeClipboardPaths() {
+  if (sensitiveSafeClipboardWritten) {
+    sensitiveSafeClipboardWritten = false
+    runCatching {
+      val cm = appContext.getSystemService(android.content.ClipboardManager::class.java)
+      if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+        cm?.clearPrimaryClip()
+      } else {
+        cm?.setPrimaryClip(android.content.ClipData.newPlainText("", ""))
+      }
+    }
+  }
   _state.update { s ->
     val clip = s.clipboard ?: return@update s
     if (clip.paths.none { FsPath.isSafe(it) }) return@update s
@@ -237,13 +249,34 @@ private fun BrowserViewModel.scrubLockedSafeTabs(
   targetIds: Set<Long>? = null,
   reason: SafeFolderLockReason = SafeFolderLockReason.Manual,
 ) {
+  val curState = _state.value
+  val affectedIds = buildList {
+    for (t in curState.tabs) {
+      if ((targetIds == null || t.id in targetIds) && FsPath.isSafe(t.path)) add(t.id)
+    }
+    curState.secondary?.let { sec ->
+      if ((targetIds == null || sec.id in targetIds) && FsPath.isSafe(sec.path)) add(sec.id)
+    }
+  }
+  for (id in affectedIds) {
+    clearTabLoadTracking(id)
+  }
+  if (affectedIds.isNotEmpty()) {
+    cancelSearchIfForTabs(affectedIds)
+  }
   _state.update { s ->
     val updatedReasons = LinkedHashMap(s.safeFolderLockReasons)
     fun scrubTab(t: TabState): TabState {
       val shouldScrub = (targetIds == null || t.id in targetIds) && FsPath.isSafe(t.path)
       if (!shouldScrub) return t
+      if (t.path != FsPath.SAFE_ROOT) {
+        safeFolderReturnPaths[t.id] = t.path
+      }
       updatedReasons[t.id] = reason
       return t.copy(
+        path = FsPath.SAFE_ROOT,
+        back = t.back.filterNot { FsPath.isSafe(it) },
+        forward = t.forward.filterNot { FsPath.isSafe(it) },
         entries = emptyList(),
         selection = emptySet(),
         focused = null,
@@ -290,9 +323,17 @@ fun BrowserViewModel.openSafeFolder(
     navigateUnlockedSafeTab(normTarget, tabId)
     return
   }
+  val effectiveTarget =
+    if (
+      !inNewTab && normTarget == FsPath.SAFE_ROOT && curTab != null && FsPath.isSafe(curTab.path)
+    ) {
+      safeFolderReturnPaths[tabId]?.takeIf { FsPath.isSafe(it) } ?: FsPath.SAFE_ROOT
+    } else {
+      normTarget
+    }
   val purpose =
     SafeAuthPurpose.OpenSafeFolder(
-      targetSafePath = normTarget,
+      targetSafePath = effectiveTarget,
       tabId = tabId,
       inNewTab = inNewTab,
     )
@@ -346,6 +387,7 @@ fun BrowserViewModel.lockSafeFolder(
  * in-flight Safe Folder dialogs.
  */
 fun BrowserViewModel.onSafeFolderAppStopped() {
+  safeFolderDialogGen.incrementAndGet()
   if (_state.value.safeFolderDialog != null && pendingSafeDeviceCredentialPurpose == null) {
     dismissSafeFolderDialog(restoreSettings = false)
   }
@@ -366,11 +408,16 @@ fun BrowserViewModel.requestChangeSafeFolderLock() {
   val lockType = safeFolderAuth.configuredLockType()
   rememberSettingsIfOpenForSafeDialog()
   if (lockType == null) {
+    val unavailable = safeFolderAuth.isStorageUnavailable()
     showSafeFolderDialog(
       SafeFolderDialog.ChangeLock(
         currentLockType = SafeLockType.Pin,
-        error = str(R.string.safe_folder_err_corrupted),
-        storageCorrupted = true,
+        error =
+          str(
+            if (unavailable) R.string.safe_folder_err_storage_unavailable
+            else R.string.safe_folder_err_corrupted,
+          ),
+        storageCorrupted = !unavailable,
       ),
     )
     return
@@ -387,7 +434,7 @@ fun BrowserViewModel.requestResetSafeFolder() {
   rememberSettingsIfOpenForSafeDialog()
   val configured = safeFolderAuth.isConfigured()
   val lockType = safeFolderAuth.configuredLockType()
-  val corrupted = configured && lockType == null
+  val corrupted = configured && lockType == null && !safeFolderAuth.isStorageUnavailable()
   showSafeFolderDialog(
     SafeFolderDialog.ResetConfirm(
       lockType = lockType,
@@ -587,6 +634,7 @@ fun BrowserViewModel.setShowSafeFolderInSidebar(
 }
 
 fun BrowserViewModel.dismissSafeFolderDialog(restoreSettings: Boolean = true) {
+  safeFolderDialogGen.incrementAndGet()
   pendingSafeDeviceCredentialPurpose = null
   val pendingCallback = pendingSafeImportCallback
   pendingSafeImportCallback = null
@@ -611,6 +659,7 @@ private fun BrowserViewModel.rememberSettingsIfOpenForSafeDialog() {
 }
 
 private fun BrowserViewModel.showSafeFolderDialog(d: SafeFolderDialog) {
+  safeFolderDialogGen.incrementAndGet()
   cancelAddressAutocomplete()
   _state.update {
     it.copy(
@@ -630,12 +679,17 @@ private fun BrowserViewModel.promptSafeFolderAuthOrSetup(purpose: SafeAuthPurpos
   }
   val lockType = safeFolderAuth.configuredLockType()
   if (lockType == null) {
+    val unavailable = safeFolderAuth.isStorageUnavailable()
     showSafeFolderDialog(
       SafeFolderDialog.Authenticate(
         purpose = purpose,
         lockType = SafeLockType.Pin,
-        error = str(R.string.safe_folder_err_corrupted),
-        storageCorrupted = true,
+        error =
+          str(
+            if (unavailable) R.string.safe_folder_err_storage_unavailable
+            else R.string.safe_folder_err_corrupted,
+          ),
+        storageCorrupted = !unavailable,
       ),
     )
     return
@@ -689,6 +743,7 @@ fun BrowserViewModel.submitSafeFolderSetup(
     }
     return
   }
+  val expectedGen = safeFolderDialogGen.get()
   _state.update { s ->
     val cur = s.safeFolderDialog as? SafeFolderDialog.Setup ?: return@update s
     s.copy(safeFolderDialog = cur.copy(error = null, verifying = true))
@@ -702,6 +757,15 @@ fun BrowserViewModel.submitSafeFolderSetup(
           safeFolderAuth.setup(type, secret, confirmation)
         }
       }
+    if (
+      safeFolderDialogGen.get() != expectedGen ||
+        _state.value.safeFolderDialog !is SafeFolderDialog.Setup
+    ) {
+      if (created) {
+        _state.update { it.copy(safeFolderConfigured = true) }
+      }
+      return@launch
+    }
     if (!created) {
       _state.update { s ->
         val cur = s.safeFolderDialog as? SafeFolderDialog.Setup ?: return@update s
@@ -740,12 +804,19 @@ fun BrowserViewModel.submitSafeFolderSetup(
 fun BrowserViewModel.submitSafeFolderAuth(secret: String) {
   val authDialog = _state.value.safeFolderDialog as? SafeFolderDialog.Authenticate ?: return
   if (authDialog.verifying || secret.isEmpty()) return
+  val expectedGen = safeFolderDialogGen.get()
   _state.update { s ->
     val cur = s.safeFolderDialog as? SafeFolderDialog.Authenticate ?: return@update s
     s.copy(safeFolderDialog = cur.copy(error = null, verifying = true))
   }
   viewModelScope.launch {
     val result = withContext(Dispatchers.Default) { safeFolderAuth.verify(secret) }
+    if (
+      safeFolderDialogGen.get() != expectedGen ||
+        _state.value.safeFolderDialog !is SafeFolderDialog.Authenticate
+    ) {
+      return@launch
+    }
     when (result) {
       SafeVerifyResult.Verified -> {
         val purpose = authDialog.purpose
@@ -855,6 +926,7 @@ fun BrowserViewModel.submitSafeFolderChangeLock(
     }
     return
   }
+  val expectedGen = safeFolderDialogGen.get()
   _state.update { s ->
     val cur = s.safeFolderDialog as? SafeFolderDialog.ChangeLock ?: return@update s
     s.copy(safeFolderDialog = cur.copy(error = null, verifying = true))
@@ -864,6 +936,15 @@ fun BrowserViewModel.submitSafeFolderChangeLock(
       withContext(Dispatchers.Default) {
         safeFolderAuth.changeLock(currentSecret, newType, newSecret, confirmation)
       }
+    if (
+      safeFolderDialogGen.get() != expectedGen ||
+        _state.value.safeFolderDialog !is SafeFolderDialog.ChangeLock
+    ) {
+      if (result == SafeVerifyResult.Verified) {
+        lockSafeFolder(showToast = false, reason = SafeFolderLockReason.Manual)
+      }
+      return@launch
+    }
     when (result) {
       SafeVerifyResult.Verified -> {
         val backSection = returnToSettingsAfterSafeDialog
@@ -993,12 +1074,19 @@ fun BrowserViewModel.confirmResetSafeFolder(
     }
     return
   }
+  val expectedGen = safeFolderDialogGen.get()
   _state.update { s ->
     val cur = s.safeFolderDialog as? SafeFolderDialog.ResetConfirm ?: return@update s
     s.copy(safeFolderDialog = cur.copy(error = null, verifying = true))
   }
   viewModelScope.launch {
     val result = withContext(Dispatchers.Default) { safeFolderAuth.verify(secret) }
+    if (
+      safeFolderDialogGen.get() != expectedGen ||
+        _state.value.safeFolderDialog !is SafeFolderDialog.ResetConfirm
+    ) {
+      return@launch
+    }
     when (result) {
       SafeVerifyResult.Verified -> executeAuthenticatedSafeFolderReset()
       is SafeVerifyResult.CooldownActive -> {
@@ -1091,6 +1179,7 @@ private fun BrowserViewModel.executeAuthenticatedSafeFolderReset() {
   // On permanent reset, evict any open Safe Folder tabs back to a valid folder since the vault &
   // lock are wiped.
   synchronized(unlockedSafeTabIds) { unlockedSafeTabIds.clear() }
+  safeFolderReturnPaths.clear()
   onSafeFolderSessionEnded()
   val reloadIds = ArrayList<Long>()
   _state.update { s ->
@@ -1174,6 +1263,7 @@ private fun BrowserViewModel.fulfillAuthenticatedSafePurpose(
       } else {
         val targetTabId =
           purpose.tabId?.takeIf { _state.value.tabById(it) != null } ?: _state.value.active.id
+        safeFolderReturnPaths.remove(targetTabId)
         synchronized(unlockedSafeTabIds) { unlockedSafeTabIds.add(targetTabId) }
         _state.update { s -> s.copy(safeFolderLockReasons = s.safeFolderLockReasons - targetTabId) }
         navigateUnlockedSafeTab(purpose.targetSafePath, targetTabId)
@@ -1348,7 +1438,14 @@ private fun BrowserViewModel.executeAuthenticatedMoveToSafeFolder(
                 leftoverSet.none { it == normOrig || FsPath.isWithin(normOrig, it) }
               }
           if (cleanedOriginals.isNotEmpty()) {
-            onPathsMovedToSafeFolder(cleanedOriginals)
+            val cleanedDescendants =
+              err.moved
+                .flatMap { it.movedLocalDescendantPaths }
+                .filter { desc ->
+                  val normDesc = FsPath.normalize(desc)
+                  leftoverSet.none { it == normDesc || FsPath.isWithin(normDesc, it) }
+                }
+            onPathsMovedToSafeFolder(cleanedOriginals, cleanedDescendants)
           }
         }
         when {
@@ -1371,7 +1468,8 @@ private fun BrowserViewModel.executeAuthenticatedMoveToSafeFolder(
           toast(icuStr(R.string.toast_copied_to_safe_folder_plural, moved.size))
         } else {
           val originals = moved.map { it.originalPath }
-          onPathsMovedToSafeFolder(originals)
+          val descendants = moved.flatMap { it.movedLocalDescendantPaths }
+          onPathsMovedToSafeFolder(originals, descendants)
           if (moved.any { it.hasSkippedNewOrModifiedFiles }) {
             toast(str(R.string.toast_moved_skipped_new_files))
           } else {
@@ -1385,6 +1483,7 @@ private fun BrowserViewModel.executeAuthenticatedMoveToSafeFolder(
 
 private data class SafeImportOutcome(
   val movedOriginals: List<String>,
+  val movedLocalDescendants: List<String> = emptyList(),
   val copiedCount: Int,
   val leftoverOriginals: List<String>,
   val failureCount: Int,
@@ -1408,6 +1507,7 @@ private fun BrowserViewModel.executeAuthenticatedImportToSafeFolder(
     work = { report ->
       try {
         val movedOriginals = ArrayList<String>()
+        val movedLocalDescendants = ArrayList<String>()
         val leftoverOriginals = ArrayList<String>()
         var copiedCount = 0
         var failureCount = 0
@@ -1432,6 +1532,7 @@ private fun BrowserViewModel.executeAuthenticatedImportToSafeFolder(
               copiedCount += res.size
             } else {
               movedOriginals += res.map { it.originalPath }
+              movedLocalDescendants += res.flatMap { it.movedLocalDescendantPaths }
             }
           } catch (partial: SafeFolderPartialMoveException) {
             if (copyOnly) {
@@ -1444,6 +1545,13 @@ private fun BrowserViewModel.executeAuthenticatedImportToSafeFolder(
                   .filter { orig ->
                     val normOrig = FsPath.normalize(orig)
                     leftoverSet.none { it == normOrig || FsPath.isWithin(normOrig, it) }
+                  }
+              movedLocalDescendants +=
+                partial.moved
+                  .flatMap { it.movedLocalDescendantPaths }
+                  .filter { desc ->
+                    val normDesc = FsPath.normalize(desc)
+                    leftoverSet.none { it == normDesc || FsPath.isWithin(normDesc, it) }
                   }
             }
             leftoverOriginals += partial.leftoverOriginals
@@ -1461,6 +1569,7 @@ private fun BrowserViewModel.executeAuthenticatedImportToSafeFolder(
 
         SafeImportOutcome(
           movedOriginals = movedOriginals,
+          movedLocalDescendants = movedLocalDescendants,
           copiedCount = copiedCount,
           leftoverOriginals = leftoverOriginals,
           failureCount = failureCount,
@@ -1471,7 +1580,7 @@ private fun BrowserViewModel.executeAuthenticatedImportToSafeFolder(
     },
     after = { outcome ->
       if (outcome.movedOriginals.isNotEmpty()) {
-        onPathsMovedToSafeFolder(outcome.movedOriginals)
+        onPathsMovedToSafeFolder(outcome.movedOriginals, outcome.movedLocalDescendants)
       }
       val totalSucceeded = outcome.movedOriginals.size + outcome.copiedCount
       when {
@@ -1537,7 +1646,7 @@ internal fun BrowserViewModel.handleCrossWindowSafeDragOut(
     safePaths = validPaths,
     explicitDestDir = File(dest),
     copyOnly = copy,
-    trackForSafeLock = false,
+    trackForSafeLock = true,
   )
 }
 
@@ -1635,9 +1744,15 @@ private fun <T> BrowserViewModel.runSafeFolderTransferOp(
  * `CollectionWidget` & `ShortcutWidget` stores, `clipboard`, `undo`/`redo`, `previewMetaCache`,
  * `cacheDir/thumbs`, and `OutboundDragResolver`) whenever paths move into Safe Folder.
  */
-internal fun BrowserViewModel.onPathsMovedToSafeFolder(originalPaths: List<String>) {
+internal fun BrowserViewModel.onPathsMovedToSafeFolder(
+  originalPaths: List<String>,
+  descendantPaths: List<String> = emptyList(),
+) {
   val normalized = originalPaths.map { FsPath.normalize(it) }.filter { it.isNotBlank() }.distinct()
   if (normalized.isEmpty()) return
+  val mediaAndThumbPaths =
+    (normalized + descendantPaths.map { FsPath.normalize(it) }.filter { it.isNotBlank() })
+      .distinct()
 
   fun isMovedPath(candidate: String): Boolean {
     val normCand = FsPath.normalize(candidate)
@@ -1649,6 +1764,7 @@ internal fun BrowserViewModel.onPathsMovedToSafeFolder(originalPaths: List<Strin
   purgePathsFromUndoAndPreviewCaches(normalized)
 
   SharedUi.updateMarks { it.removePathsWithin(normalized) }
+  SharedUi.notifyRecentFolderRootsPruned(normalized)
   pruneDeletedPins(normalized)
 
   _state.update { s ->
@@ -1678,12 +1794,12 @@ internal fun BrowserViewModel.onPathsMovedToSafeFolder(originalPaths: List<Strin
     )
   }
 
-  scanLocalMediaPaths(normalized)
+  scanLocalMediaPaths(mediaAndThumbPaths)
 
   viewModelScope.launch(Dispatchers.IO) {
     val thumbsDir = File(appContext.cacheDir, BrowserViewModel.THUMBS_DIR)
     if (thumbsDir.isDirectory) {
-      val aliasPrefixes = normalized.map { BrowserViewModel.thumbCacheKey(it) }.toSet()
+      val aliasPrefixes = mediaAndThumbPaths.map { BrowserViewModel.thumbCacheKey(it) }.toSet()
       thumbsDir.listFiles()?.forEach { f ->
         val base = f.name.substringBefore('.')
         if (base in aliasPrefixes) {
@@ -1692,9 +1808,8 @@ internal fun BrowserViewModel.onPathsMovedToSafeFolder(originalPaths: List<Strin
       }
     }
     runCatching {
-      val zeroPairs = normalized.map { it to "" }
-      CollectionWidgetStore(appContext).remapEntryIsDirHints(zeroPairs)
-      ShortcutWidgetStore(appContext).remapPaths(zeroPairs)
+      CollectionWidgetStore(appContext).removePathsWithin(normalized)
+      ShortcutWidgetStore(appContext).removePathsWithin(normalized)
     }
     shortcutSyncMutex.withLock {
       runCatching { AppShortcutSync.disablePinnedShortcutsForPaths(appContext, normalized) }

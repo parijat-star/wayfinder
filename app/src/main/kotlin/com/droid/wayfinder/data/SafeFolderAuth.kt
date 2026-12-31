@@ -115,10 +115,10 @@ class SafeFolderAuth(
     const val MIN_PASSWORD_LENGTH = 4
     const val MAX_PASSWORD_LENGTH = 128
     /**
-     * Minimum floor for offline AES-256 backup ZIP passwords (user choice above 4 chars; 12+
-     * recommended).
+     * Minimum length for offline WinZip AE-2 (1,000 PBKDF2-SHA1 iterations) backup ZIP passwords;
+     * 12+ recommended.
      */
-    const val MIN_EXPORT_PASSWORD_LENGTH = 4
+    const val MIN_EXPORT_PASSWORD_LENGTH = 8
     /** Recommended password length for offline encrypted backup ZIPs stored in public Downloads. */
     const val RECOMMENDED_EXPORT_PASSWORD_LENGTH = 12
 
@@ -136,6 +136,7 @@ class SafeFolderAuth(
     // Legacy v1 PBKDF2-HMAC-SHA256 default (kept for backward compatibility & auto-migration).
     const val DEFAULT_PBKDF2_ITERATIONS = 600_000
     private const val MIN_ALLOWED_ITERATIONS = 1_000
+    private const val MAX_ALLOWED_PBKDF2_ITERATIONS = 2_000_000
     private const val SALT_BYTES = 32
     private const val HASH_BITS = 256
     private const val HASH_BYTES = HASH_BITS / 8
@@ -151,6 +152,9 @@ class SafeFolderAuth(
     private const val COOLDOWN_TIER_6_BASE_MS = 14_400_000L // 4h at 30+, doubling per 5 up to 24h
     private const val MAX_COOLDOWN_MS = 86_400_000L // 24h cap per attempt
     private const val COOLDOWN_CHECKPOINT_STEP_MS = 5_000L
+    private const val COOLDOWN_CLEAR_WINDOW_MS =
+      86_400_000L // 24h window for device-lock cooldown clears
+    const val MAX_COOLDOWN_CLEARS_PER_24H = 1
 
     @VisibleForTesting internal var testCipherOverride: TokenCipher? = null
 
@@ -158,8 +162,22 @@ class SafeFolderAuth(
 
     @VisibleForTesting internal var testArgon2MemoryKiBOverride: Int? = null
 
+    internal sealed interface DecryptOutcome {
+      data class Plain(val text: String) : DecryptOutcome
+
+      data object PermanentCorrupted : DecryptOutcome
+
+      data object TransientUnavailable : DecryptOutcome
+    }
+
+    internal interface DetailedTokenCipher : TokenCipher {
+      fun decryptDetailed(encoded: String): DecryptOutcome
+
+      fun deleteKey() {}
+    }
+
     fun defaultCipher(): TokenCipher =
-      object : TokenCipher {
+      object : DetailedTokenCipher {
         private val keystore = CachedKeystoreTokenCipher(KEYSTORE_ALIAS)
 
         override fun encrypt(plain: String): String? =
@@ -167,6 +185,28 @@ class SafeFolderAuth(
 
         override fun decrypt(encoded: String): String? =
           (testCipherOverride ?: keystore).decrypt(encoded)
+
+        override fun decryptDetailed(encoded: String): DecryptOutcome {
+          val override = testCipherOverride
+          if (override != null) {
+            return if (override is DetailedTokenCipher) {
+              override.decryptDetailed(encoded)
+            } else {
+              override.decrypt(encoded)?.let(DecryptOutcome::Plain)
+                ?: DecryptOutcome.PermanentCorrupted
+            }
+          }
+          return keystore.decryptDetailed(encoded)
+        }
+
+        override fun deleteKey() {
+          val override = testCipherOverride
+          if (override is DetailedTokenCipher) {
+            override.deleteKey()
+          } else if (override == null) {
+            keystore.deleteKey()
+          }
+        }
       }
 
     /**
@@ -174,7 +214,7 @@ class SafeFolderAuth(
      * Folder credential avoids redundant `KeyStore.load(null)` + `getKey()` Binder IPCs while still
      * invalidating and retrying once if the handle becomes stale.
      */
-    private class CachedKeystoreTokenCipher(private val alias: String) : TokenCipher {
+    private class CachedKeystoreTokenCipher(private val alias: String) : DetailedTokenCipher {
       @Volatile private var cachedKey: SecretKey? = null
       private val keyLock = Any()
 
@@ -204,9 +244,20 @@ class SafeFolderAuth(
               .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
               .setKeySize(256)
               .setRandomizedEncryptionRequired(true)
+              .setUnlockedDeviceRequired(true)
               .build(),
           )
           return gen.generateKey().also { cachedKey = it }
+        }
+      }
+
+      override fun deleteKey() {
+        synchronized(keyLock) {
+          cachedKey = null
+          runCatching {
+            val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            if (ks.containsAlias(alias)) ks.deleteEntry(alias)
+          }
         }
       }
 
@@ -219,14 +270,42 @@ class SafeFolderAuth(
         }
         .getOrNull()
 
-      override fun decrypt(encoded: String): String? = runCatching {
-        decryptWithKey(loadOrCreateKey(forceReload = false), encoded)
-      }
-        .recoverCatching {
-          cachedKey = null
-          decryptWithKey(loadOrCreateKey(forceReload = true), encoded)
+      override fun decrypt(encoded: String): String? =
+        (decryptDetailed(encoded) as? DecryptOutcome.Plain)?.text
+
+      override fun decryptDetailed(encoded: String): DecryptOutcome {
+        val first = runCatching { decryptWithKey(loadOrCreateKey(forceReload = false), encoded) }
+        if (first.isSuccess) {
+          return first.getOrNull()?.let(DecryptOutcome::Plain) ?: DecryptOutcome.PermanentCorrupted
         }
-        .getOrNull()
+        cachedKey = null
+        val second = runCatching { decryptWithKey(loadOrCreateKey(forceReload = true), encoded) }
+        if (second.isSuccess) {
+          return second.getOrNull()?.let(DecryptOutcome::Plain) ?: DecryptOutcome.PermanentCorrupted
+        }
+        val err = second.exceptionOrNull()
+        return classifyDecryptError(err)
+      }
+
+      private fun classifyDecryptError(err: Throwable?): DecryptOutcome {
+        var cur: Throwable? = err
+        var depth = 0
+        while (cur != null && depth++ < 8) {
+          when (cur) {
+            is android.security.keystore.UserNotAuthenticatedException ->
+              return DecryptOutcome.TransientUnavailable
+            is android.security.keystore.KeyPermanentlyInvalidatedException,
+            is javax.crypto.AEADBadTagException,
+            is javax.crypto.BadPaddingException,
+            is javax.crypto.IllegalBlockSizeException,
+            is java.security.UnrecoverableKeyException,
+            is IllegalArgumentException -> return DecryptOutcome.PermanentCorrupted
+            is java.security.InvalidKeyException -> return DecryptOutcome.PermanentCorrupted
+          }
+          cur = cur.cause
+        }
+        return DecryptOutcome.TransientUnavailable
+      }
 
       private fun encryptWithKey(key: SecretKey, plain: String): String {
         val c = Cipher.getInstance("AES/GCM/NoPadding")
@@ -256,15 +335,15 @@ class SafeFolderAuth(
         secret.all { it in '0'..'9' }
 
     /**
-     * Validates an offline encrypted backup password (minimum floor [MIN_EXPORT_PASSWORD_LENGTH] =
-     * 4 characters; [RECOMMENDED_EXPORT_PASSWORD_LENGTH] = 12+ characters is surfaced as an
-     * advisory recommendation and strength rating rather than a hard block).
+     * Validates an offline encrypted backup password (minimum [MIN_EXPORT_PASSWORD_LENGTH] = 8
+     * characters because WinZip AE-2 mandates 1,000 PBKDF2-HMAC-SHA1 iterations;
+     * [RECOMMENDED_EXPORT_PASSWORD_LENGTH] = 12+ characters is surfaced as a strength advisory).
      */
     fun validateExportPassword(
       password: String,
       confirmation: String? = null,
     ): SafeCredentialValidation {
-      if (password.length < MIN_EXPORT_PASSWORD_LENGTH) {
+      if (password.isBlank() || password.length < MIN_EXPORT_PASSWORD_LENGTH) {
         return SafeCredentialValidation.TooShort(MIN_EXPORT_PASSWORD_LENGTH)
       }
       if (password.length > MAX_PASSWORD_LENGTH) {
@@ -312,7 +391,7 @@ class SafeFolderAuth(
             return SafeCredentialValidation.TooLong(MAX_PIN_LENGTH)
         }
         SafeLockType.Password -> {
-          if (secret.length < MIN_PASSWORD_LENGTH)
+          if (secret.isBlank() || secret.length < MIN_PASSWORD_LENGTH)
             return SafeCredentialValidation.TooShort(MIN_PASSWORD_LENGTH)
           if (secret.length > MAX_PASSWORD_LENGTH)
             return SafeCredentialValidation.TooLong(MAX_PASSWORD_LENGTH)
@@ -370,17 +449,37 @@ class SafeFolderAuth(
     val cooldownStartedEpochMs: Long,
     val cooldownStartedElapsedMs: Long,
     val bootCount: Int = -1,
+    val cooldownClearWindowStartEpochMs: Long = 0L,
+    val cooldownClearsInWindow: Int = 0,
   )
+
+  private sealed interface RecordReadResult {
+    data object Missing : RecordReadResult
+
+    data class Ok(val record: StoredAuthRecord) : RecordReadResult
+
+    data object Corrupted : RecordReadResult
+
+    data object Unavailable : RecordReadResult
+  }
 
   @Synchronized fun isConfigured(): Boolean = prefs.contains(KEY_RECORD)
 
-  @Synchronized fun isCorrupted(): Boolean = prefs.contains(KEY_RECORD) && readRecord() == null
+  @Synchronized
+  fun isCorrupted(): Boolean =
+    prefs.contains(KEY_RECORD) && readRecordDetailed() is RecordReadResult.Corrupted
 
-  @Synchronized fun configuredLockType(): SafeLockType? = readRecord()?.lockType
+  @Synchronized
+  fun isStorageUnavailable(): Boolean =
+    prefs.contains(KEY_RECORD) && readRecordDetailed() is RecordReadResult.Unavailable
+
+  @Synchronized
+  fun configuredLockType(): SafeLockType? =
+    (readRecordDetailed() as? RecordReadResult.Ok)?.record?.lockType
 
   @Synchronized
   fun remainingCooldownMs(): Long {
-    val rec = readRecord() ?: return 0L
+    val rec = (readRecordDetailed() as? RecordReadResult.Ok)?.record ?: return 0L
     return computeRemainingCooldownMs(rec)
   }
 
@@ -416,19 +515,31 @@ class SafeFolderAuth(
 
   /**
    * Clears an active brute-force lockout cooldown after the device owner proves their Android
-   * device screen lock (N5). NEVER unlocks Safe Folder or modifies the Safe Folder PIN/password.
+   * device screen lock (N5). NEVER unlocks Safe Folder, NEVER modifies the Safe Folder
+   * PIN/password, preserves the escalating [StoredAuthRecord.failedAttempts] counter, and allows at
+   * most [MAX_COOLDOWN_CLEARS_PER_24H] clear per 24-hour window so device-lock auth cannot be
+   * cycled to brute-force a short PIN.
    */
   @Synchronized
   fun clearCooldownAfterDeviceAuth(): Boolean {
-    val rec = readRecord() ?: return false
-    if (rec.cooldownDurationMs == 0L && rec.failedAttempts == 0) return true
+    val rec = (readRecordDetailed() as? RecordReadResult.Ok)?.record ?: return false
+    if (rec.cooldownDurationMs == 0L) return true
+    val now = nowEpochMs()
+    val windowActive =
+      rec.cooldownClearWindowStartEpochMs > 0L &&
+        now >= rec.cooldownClearWindowStartEpochMs &&
+        (now - rec.cooldownClearWindowStartEpochMs) < COOLDOWN_CLEAR_WINDOW_MS
+    val usedInWindow = if (windowActive) rec.cooldownClearsInWindow else 0
+    if (usedInWindow >= MAX_COOLDOWN_CLEARS_PER_24H) return false
+    val nextWindowStart = if (windowActive) rec.cooldownClearWindowStartEpochMs else now
     return persistRecord(
       rec.copy(
-        failedAttempts = 0,
         cooldownDurationMs = 0L,
         cooldownStartedEpochMs = 0L,
         cooldownStartedElapsedMs = 0L,
         bootCount = -1,
+        cooldownClearWindowStartEpochMs = nextWindowStart,
+        cooldownClearsInWindow = usedInWindow + 1,
       ),
     )
   }
@@ -436,7 +547,13 @@ class SafeFolderAuth(
   @Synchronized
   fun verify(secret: String): SafeVerifyResult {
     if (!prefs.contains(KEY_RECORD)) return SafeVerifyResult.NotConfigured
-    val rec = readRecord() ?: return SafeVerifyResult.StorageCorrupted
+    val rec =
+      when (val read = readRecordDetailed()) {
+        RecordReadResult.Missing -> return SafeVerifyResult.NotConfigured
+        RecordReadResult.Corrupted -> return SafeVerifyResult.StorageCorrupted
+        RecordReadResult.Unavailable -> return SafeVerifyResult.StorageUnavailable
+        is RecordReadResult.Ok -> read.record
+      }
 
     val activeCooldown = computeRemainingCooldownMs(rec)
     if (activeCooldown > 0L) {
@@ -498,6 +615,8 @@ class SafeFolderAuth(
               cooldownStartedEpochMs = 0L,
               cooldownStartedElapsedMs = 0L,
               bootCount = -1,
+              cooldownClearWindowStartEpochMs = 0L,
+              cooldownClearsInWindow = 0,
             )
           }
         if (!persistRecord(cleared)) {
@@ -540,6 +659,7 @@ class SafeFolderAuth(
   @Synchronized
   fun reset() {
     prefs.edit().clear().commit()
+    (cipher as? DetailedTokenCipher)?.deleteKey()
   }
 
   private fun effectiveArgon2Params(): Triple<Int, Int, Int> {
@@ -675,7 +795,8 @@ class SafeFolderAuth(
   }
 
   @VisibleForTesting
-  internal fun isUsingArgon2idForTesting(): Boolean = readRecord()?.kdf == KdfAlgorithm.Argon2id
+  internal fun isUsingArgon2idForTesting(): Boolean =
+    (readRecordDetailed() as? RecordReadResult.Ok)?.record?.kdf == KdfAlgorithm.Argon2id
 
   private fun persistRecord(rec: StoredAuthRecord): Boolean {
     val json =
@@ -697,23 +818,35 @@ class SafeFolderAuth(
           put("cdEpoch", rec.cooldownStartedEpochMs)
           put("cdElapsed", rec.cooldownStartedElapsedMs)
           put("boot", rec.bootCount)
+          put("cdClrWin", rec.cooldownClearWindowStartEpochMs)
+          put("cdClrCnt", rec.cooldownClearsInWindow)
         }
         .toString()
     val encrypted = cipher.encrypt(json) ?: return false
     return prefs.edit().putString(KEY_RECORD, encrypted).commit()
   }
 
-  private fun readRecord(): StoredAuthRecord? {
-    val encoded = prefs.getString(KEY_RECORD, null) ?: return null
-    val plain = cipher.decrypt(encoded) ?: return null
-    return runCatching {
+  private fun readRecordDetailed(): RecordReadResult {
+    val encoded = prefs.getString(KEY_RECORD, null) ?: return RecordReadResult.Missing
+    val plain =
+      if (cipher is DetailedTokenCipher) {
+        when (val dec = cipher.decryptDetailed(encoded)) {
+          is DecryptOutcome.Plain -> dec.text
+          DecryptOutcome.PermanentCorrupted -> return RecordReadResult.Corrupted
+          DecryptOutcome.TransientUnavailable -> return RecordReadResult.Unavailable
+        }
+      } else {
+        cipher.decrypt(encoded) ?: return RecordReadResult.Corrupted
+      }
+    val parsed = runCatching {
       val obj = JSONObject(plain)
       val version = obj.optInt("v", 0)
       val type =
-        SafeLockType.entries.firstOrNull { it.name == obj.optString("type") } ?: return null
+        SafeLockType.entries.firstOrNull { it.name == obj.optString("type") }
+          ?: return@runCatching null
       val salt = Base64.decode(obj.optString("salt", ""), Base64.NO_WRAP)
       val hash = Base64.decode(obj.optString("hash", ""), Base64.NO_WRAP)
-      if (salt.size < 16 || hash.size != HASH_BYTES) return null
+      if (salt.size < 16 || hash.size != HASH_BYTES) return@runCatching null
 
       val kdf: KdfAlgorithm
       val iter: Int
@@ -723,7 +856,8 @@ class SafeFolderAuth(
         RECORD_VERSION_PBKDF2 -> {
           kdf = KdfAlgorithm.Pbkdf2HmacSha256
           iter = obj.optInt("iter", 0)
-          if (iter < MIN_ALLOWED_ITERATIONS) return null
+          if (iter !in MIN_ALLOWED_ITERATIONS..MAX_ALLOWED_PBKDF2_ITERATIONS)
+            return@runCatching null
           memKiB = 0
           par = 1
         }
@@ -732,11 +866,14 @@ class SafeFolderAuth(
           iter = obj.optInt("iter", 0)
           memKiB = obj.optInt("memKiB", 0)
           par = obj.optInt("par", 0)
-          if (iter !in MIN_ALLOWED_ARGON2_ITERATIONS..MAX_ALLOWED_ARGON2_ITERATIONS) return null
-          if (memKiB !in MIN_ALLOWED_ARGON2_MEMORY_KIB..MAX_ALLOWED_ARGON2_MEMORY_KIB) return null
-          if (par !in MIN_ALLOWED_ARGON2_PARALLELISM..MAX_ALLOWED_ARGON2_PARALLELISM) return null
+          if (iter !in MIN_ALLOWED_ARGON2_ITERATIONS..MAX_ALLOWED_ARGON2_ITERATIONS)
+            return@runCatching null
+          if (memKiB !in MIN_ALLOWED_ARGON2_MEMORY_KIB..MAX_ALLOWED_ARGON2_MEMORY_KIB)
+            return@runCatching null
+          if (par !in MIN_ALLOWED_ARGON2_PARALLELISM..MAX_ALLOWED_ARGON2_PARALLELISM)
+            return@runCatching null
         }
-        else -> return null
+        else -> return@runCatching null
       }
 
       StoredAuthRecord(
@@ -752,8 +889,11 @@ class SafeFolderAuth(
         cooldownStartedEpochMs = obj.optLong("cdEpoch", 0L).coerceAtLeast(0L),
         cooldownStartedElapsedMs = obj.optLong("cdElapsed", 0L).coerceAtLeast(0L),
         bootCount = obj.optInt("boot", -1),
+        cooldownClearWindowStartEpochMs = obj.optLong("cdClrWin", 0L).coerceAtLeast(0L),
+        cooldownClearsInWindow = obj.optInt("cdClrCnt", 0).coerceAtLeast(0),
       )
     }
       .getOrNull()
+    return if (parsed != null) RecordReadResult.Ok(parsed) else RecordReadResult.Corrupted
   }
 }

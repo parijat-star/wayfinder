@@ -280,21 +280,96 @@ class SafeFolderAuthTest {
   }
 
   @Test
-  fun exportPasswordEnforcesFourCharFloorAndRatesShortPasswordsWeak() {
+  fun exportPasswordEnforcesEightCharMinimumRejectsWhitespaceAndRatesShortPasswordsWeak() {
     assertEquals(
       SafeCredentialValidation.TooShort(SafeFolderAuth.MIN_EXPORT_PASSWORD_LENGTH),
-      SafeFolderAuth.validateExportPassword("abc", "abc"),
+      SafeFolderAuth.validateExportPassword("1234567", "1234567"),
+    )
+    assertEquals(
+      SafeCredentialValidation.TooShort(SafeFolderAuth.MIN_EXPORT_PASSWORD_LENGTH),
+      SafeFolderAuth.validateExportPassword("        ", "        "),
     )
     assertEquals(
       SafeCredentialValidation.ConfirmationMismatch,
-      SafeFolderAuth.validateExportPassword("abcd", "abce"),
+      SafeFolderAuth.validateExportPassword("12345678", "12345679"),
     )
     assertEquals(
       SafeCredentialValidation.Valid,
-      SafeFolderAuth.validateExportPassword("abcd", "abcd"),
+      SafeFolderAuth.validateExportPassword("12345678", "12345678"),
     )
-    assertEquals(0, SafeFolderAuth.exportPasswordStrength("abcd"))
+    assertEquals(0, SafeFolderAuth.exportPasswordStrength("12345678"))
     assertEquals(0, SafeFolderAuth.exportPasswordStrength("short123456"))
     assertTrue(SafeFolderAuth.exportPasswordStrength("CorrectHorse99!") >= 2)
+    // Whitespace-only Safe Folder passwords must also be rejected.
+    assertEquals(
+      SafeCredentialValidation.TooShort(SafeFolderAuth.MIN_PASSWORD_LENGTH),
+      SafeFolderAuth.validateNewCredential(SafeLockType.Password, "    ", "    "),
+    )
+  }
+
+  @Test
+  fun clearCooldownPreservesEscalatingFailuresAndCapsPer24hWindow() {
+    val ctx = ApplicationProvider.getApplicationContext<Context>()
+    ctx
+      .getSharedPreferences(SafeFolderAuth.PREFS_NAME, Context.MODE_PRIVATE)
+      .edit()
+      .clear()
+      .commit()
+    var epoch = 1_700_000_000_000L
+    var elapsed = 10_000L
+    val auth =
+      SafeFolderAuth(
+        context = ctx,
+        cipher =
+          object : TokenCipher {
+            override fun encrypt(plain: String): String = plain
+
+            override fun decrypt(encoded: String): String = encoded
+          },
+        iterations = 1_000,
+        nowEpochMs = { epoch },
+        nowElapsedMs = { elapsed },
+        bootCountProvider = { 1 },
+      )
+    assertTrue(auth.setup(SafeLockType.Pin, "1357", "1357"))
+    repeat(5) { auth.verify("0000") }
+    assertEquals(30_000L, auth.remainingCooldownMs())
+
+    // First device-lock cooldown clear succeeds, keeping failedAttempts at 5 (so 5 more failures
+    // hit 60s tier, NOT 30s).
+    assertTrue(auth.clearCooldownAfterDeviceAuth())
+    assertEquals(0L, auth.remainingCooldownMs())
+    repeat(5) { auth.verify("0000") }
+    assertEquals(60_000L, auth.remainingCooldownMs())
+
+    // Second cooldown clear within the same 24h window MUST be rejected!
+    assertFalse(
+      "Second cooldown clear inside 24h must be rate-limited",
+      auth.clearCooldownAfterDeviceAuth(),
+    )
+    assertEquals(60_000L, auth.remainingCooldownMs())
+
+    // Transient cipher failure must yield StorageUnavailable (NEVER StorageCorrupted /
+    // isCorrupted).
+    val transientAuth =
+      SafeFolderAuth(
+        context = ctx,
+        cipher =
+          object : SafeFolderAuth.Companion.DetailedTokenCipher {
+            override fun encrypt(plain: String): String? = null
+
+            override fun decrypt(encoded: String): String? = null
+
+            override fun decryptDetailed(encoded: String): SafeFolderAuth.Companion.DecryptOutcome =
+              SafeFolderAuth.Companion.DecryptOutcome.TransientUnavailable
+          },
+        iterations = 1_000,
+      )
+    assertFalse(
+      "Transient keystore outage must not mark auth corrupted",
+      transientAuth.isCorrupted(),
+    )
+    assertTrue(transientAuth.isStorageUnavailable())
+    assertEquals(SafeVerifyResult.StorageUnavailable, transientAuth.verify("1357"))
   }
 }

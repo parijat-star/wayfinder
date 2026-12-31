@@ -545,9 +545,15 @@ fun AppRoot(vm: BrowserViewModel) {
             is UiEvent.OpenFile -> openWithSystem(ctx, e.path, e.chooser, e.uri)
             is UiEvent.Share -> shareFiles(ctx, e.paths, e.uris)
             is UiEvent.CopyText -> {
-              ctx
-                .getSystemService(ClipboardManager::class.java)
-                .setPrimaryClip(ClipData.newPlainText(e.what, e.text))
+              val clip = ClipData.newPlainText(e.what, e.text)
+              if (e.sensitive) {
+                clip.description.extras =
+                  android.os.PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                  }
+              }
+              ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+              if (e.sensitive) vm.markSensitiveSystemClipboardWritten()
               toasts.show(currentResources.getString(R.string.toast_copied_what, e.what))
             }
             is UiEvent.NewWindow ->

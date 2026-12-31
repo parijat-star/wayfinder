@@ -746,7 +746,20 @@ class FileOperations(
                   onProgress(state)
                 }
               }
-              for (s in sources) add(s, FsPath.name(s), 0)
+              val usedTopNames = HashSet<String>()
+              for (s in sources) {
+                val rawName = FsPath.name(s).ifEmpty { "item" }
+                var candidate = rawName
+                if (!usedTopNames.add(candidate.lowercase())) {
+                  val dot = rawName.lastIndexOf('.')
+                  val base = if (dot > 0) rawName.substring(0, dot) else rawName
+                  val ext = if (dot > 0) rawName.substring(dot) else ""
+                  var n = 2
+                  while (!usedTopNames.add("$base ($n)$ext".lowercase())) n++
+                  candidate = "$base ($n)$ext"
+                }
+                add(s, candidate, 0)
+              }
               zip.finish()
             } catch (t: Throwable) {
               (rawZip as? AbortableOutputStream)?.abort()

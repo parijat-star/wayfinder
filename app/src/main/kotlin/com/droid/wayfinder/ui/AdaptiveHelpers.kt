@@ -276,7 +276,11 @@ internal fun Modifier.externalWindowDropBridge(
           if (sameWinState != null && sameWinState.windowId == windowDragId) return false
           @Suppress("UNCHECKED_CAST")
           val localPaths = sameWinState?.paths ?: (de.localState as? List<String>)
-          if (!localPaths.isNullOrEmpty()) {
+          val isCrossWindowSafeDrag =
+            !localPaths.isNullOrEmpty() &&
+              localPaths.any { FsPath.isSafe(it) } &&
+              sameWinState?.windowId != windowDragId
+          if (!localPaths.isNullOrEmpty() && !isCrossWindowSafeDrag) {
             val copy = copyHeld || (sameWinState?.initialCopyMode ?: false)
             if (
               targetDest !in localPaths &&
@@ -1042,9 +1046,14 @@ internal fun startSystemFileDrag(
       authorizedSafeOut = safeFolderUnlocked && paths.any { FsPath.isSafe(it) },
     )
   WayfinderFileDragRegistry.attachSessionId(payload.clipData, sessionId)
+  val containsSafe = paths.any { FsPath.isSafe(it) }
   val flags =
     payload.dragFlags().let {
-      if (it == 0) View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_OPAQUE else it
+      when {
+        it != 0 -> it
+        containsSafe && !safeFolderUnlocked -> View.DRAG_FLAG_OPAQUE
+        else -> View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_OPAQUE
+      }
     }
   val started = runCatching {
     view.startDragAndDrop(

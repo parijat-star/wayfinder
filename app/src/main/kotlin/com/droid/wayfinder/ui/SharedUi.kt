@@ -11,8 +11,11 @@ import com.droid.wayfinder.data.SidebarModule
 import com.droid.wayfinder.data.SidebarVisibility
 import com.droid.wayfinder.data.TagIndex
 import com.droid.wayfinder.data.ThemeMode
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.updateAndGet
 
@@ -38,6 +41,7 @@ object SharedUi {
   private val _booklightSearchEnabled = MutableStateFlow(false)
   private val _booklightStatus = MutableStateFlow(BooklightStatusSnapshot())
   private val booklightSyncOwners = LinkedHashSet<String>()
+  private val _prunedRecentFolderRoots = MutableSharedFlow<List<String>>(extraBufferCapacity = 8)
   val marks: StateFlow<Marks> = _marks.asStateFlow()
   val theme: StateFlow<ThemeMode> = _theme.asStateFlow()
   val hideStatusBar: StateFlow<Boolean> = _hideStatusBar.asStateFlow()
@@ -45,6 +49,7 @@ object SharedUi {
   val rootAccess: StateFlow<Boolean> = _rootAccess.asStateFlow()
   val booklightSearchEnabled: StateFlow<Boolean> = _booklightSearchEnabled.asStateFlow()
   val booklightStatus: StateFlow<BooklightStatusSnapshot> = _booklightStatus.asStateFlow()
+  val prunedRecentFolderRoots: SharedFlow<List<String>> = _prunedRecentFolderRoots.asSharedFlow()
 
   @Synchronized
   fun init(context: Context) {
@@ -141,5 +146,9 @@ object SharedUi {
     val current = appContext ?: return true
     val candidate = context.applicationContext ?: context
     return current === candidate
+  }
+
+  fun notifyRecentFolderRootsPruned(roots: List<String>) {
+    if (roots.isNotEmpty()) _prunedRecentFolderRoots.tryEmit(roots)
   }
 }

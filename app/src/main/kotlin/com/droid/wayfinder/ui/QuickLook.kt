@@ -867,8 +867,20 @@ private fun ImagePreview(vm: BrowserViewModel, e: FileEntry, uri: Uri, fileOverr
     remember(e.path, uri, fileOverride) {
       fileOverride ?: if (FsPath.isLocalFile(e.path)) File(e.path) else uri
     }
+  val isSafe = FsPath.isSafe(e.path)
   AsyncImage(
-    remember(model, e.modified) { ImageRequest.Builder(ctx).data(model).size(2048).build() },
+    remember(model, e.modified, isSafe) {
+      ImageRequest.Builder(ctx)
+        .data(model)
+        .size(2048)
+        .apply {
+          if (isSafe) {
+            memoryCachePolicy(coil3.request.CachePolicy.DISABLED)
+            diskCachePolicy(coil3.request.CachePolicy.DISABLED)
+          }
+        }
+        .build()
+    },
     e.name,
     Modifier.fillMaxSize().padding(8.dp),
     contentScale = ContentScale.Fit,
@@ -1066,13 +1078,22 @@ private fun TextPreview(e: FileEntry, fileOverride: File? = null) {
   val vScroll = rememberScrollState()
   val hScroll = rememberScrollState()
   Box(Modifier.fillMaxSize()) {
-    SelectionContainer(Modifier.fillMaxSize()) {
+    if (FsPath.isSafe(e.path)) {
       Text(
         numbered,
         Modifier.fillMaxSize().verticalScroll(vScroll).horizontalScroll(hScroll).padding(16.dp),
         fontFamily = FontFamily.Monospace,
         style = MaterialTheme.typography.bodyMedium,
       )
+    } else {
+      SelectionContainer(Modifier.fillMaxSize()) {
+        Text(
+          numbered,
+          Modifier.fillMaxSize().verticalScroll(vScroll).horizontalScroll(hScroll).padding(16.dp),
+          fontFamily = FontFamily.Monospace,
+          style = MaterialTheme.typography.bodyMedium,
+        )
+      }
     }
     ColumnScrollbar(vScroll, Modifier.align(Alignment.CenterEnd))
     HorizontalScrollbar(hScroll, Modifier.align(Alignment.BottomCenter), tag = "quicklook_text_h")
