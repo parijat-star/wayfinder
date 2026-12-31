@@ -1120,9 +1120,11 @@ constructor(
     }
 
     for (bin in allTrashRoots()) {
-      val wasSymlink = FileInfo.isSymlink(bin.path)
-      if (!wasSymlink && !bin.exists()) continue
-      if (!wasSymlink && bin.isDirectory) {
+      if (FileInfo.isSymlink(bin.path)) {
+        throw IOException("Refusing to empty symbolic link Trash")
+      }
+      if (!bin.exists()) continue
+      if (bin.isDirectory) {
         val children = bin.listFiles()
         if (children == null) {
           failedItems += bin.name
@@ -1149,10 +1151,10 @@ constructor(
             systemBridge?.onEmptyTrash(bin.path)
           }
         }
-      } else if (bin.exists() || wasSymlink) {
+      } else if (bin.exists()) {
         if (!FileInfo.deleteTree(bin)) {
           failedItems += bin.name
-        } else if (!wasSymlink) {
+        } else {
           systemBridge?.onEmptyTrash(bin.path)
         }
       }

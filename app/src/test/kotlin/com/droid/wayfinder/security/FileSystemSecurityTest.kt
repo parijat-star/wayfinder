@@ -486,8 +486,13 @@ class FileSystemSecurityTest {
         File(this, "drop.txt").writeText("drop")
       }
     val trashedFolder = t.moveToTrash(listOf(realFolder.path)).single()
-    val trashedDrop = File(trashedFolder.trashed, "drop.txt")
-    val trashedKeep = File(trashedFolder.trashed, "keep.txt")
+    val trashedChildren = File(trashedFolder.trashed).listFiles().orEmpty()
+    val trashedDrop = trashedChildren.single {
+      TrashManager.cleanTrashPrefix(it.name) == "drop.txt"
+    }
+    val trashedKeep = trashedChildren.single {
+      TrashManager.cleanTrashPrefix(it.name) == "keep.txt"
+    }
     t.deletePermanently(trashedDrop.path)
     assertFalse(trashedDrop.exists())
     assertTrue(trashedKeep.exists())
