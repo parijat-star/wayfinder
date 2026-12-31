@@ -7193,7 +7193,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     if (FsPath.isVirtual(entry.path) || entry.isServer || entry.isShare) return
     _state.update { it.copy(clipboard = Clipboard(listOf(entry.path), cut = false)) }
     toast(icuStr(com.droid.wayfinder.R.string.toast_clipboard_copy_plural, 1))
-    if (com.droid.wayfinder.data.ImageClipboard.isClipboardImage(entry)) {
+    if (
+      !FsPath.isSafe(entry.path) && com.droid.wayfinder.data.ImageClipboard.isClipboardImage(entry)
+    ) {
       syncImagesToSystemClipboard(listOf(entry))
     } else {
       cancelPendingSystemClipboardSync()
@@ -7214,7 +7216,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       if (cut) icuStr(com.droid.wayfinder.R.string.toast_clipboard_cut_plural, p.size)
       else icuStr(com.droid.wayfinder.R.string.toast_clipboard_copy_plural, p.size),
     )
-    if (!cut && com.droid.wayfinder.data.ImageClipboard.areAllClipboardImages(selected)) {
+    if (
+      !cut &&
+        selected.none { FsPath.isSafe(it.path) } &&
+        com.droid.wayfinder.data.ImageClipboard.areAllClipboardImages(selected)
+    ) {
       syncImagesToSystemClipboard(selected)
     } else {
       cancelPendingSystemClipboardSync()
@@ -7386,6 +7392,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   ): com.droid.wayfinder.data.ResolvedClipboardImage? {
     if (!com.droid.wayfinder.data.ImageClipboard.isClipboardImage(entry)) return null
     val path = entry.path
+    if (FsPath.isSafe(path)) return null
     var primaryUri: Uri? = null
     var fallbackFpUri: Uri? = null
 
