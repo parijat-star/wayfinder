@@ -120,6 +120,12 @@ object ArchiveMemoryBudget {
    * [ArchiveErrorKind.ARCHIVE_OUT_OF_MEMORY] if the request exceeds heap limits or times out.
    */
   fun acquire(requestedBytes: Long): Lease {
+    if (requestedBytes < 0L) {
+      throw ArchiveErrorException(
+        kind = ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT,
+        message = "Invalid archive dictionary memory request",
+      )
+    }
     val perCap = maxPerDecoderBytes()
     if (requestedBytes > perCap) {
       throw ArchiveErrorException(

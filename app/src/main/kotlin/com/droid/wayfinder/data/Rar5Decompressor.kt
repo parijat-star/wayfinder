@@ -11,6 +11,7 @@ package com.droid.wayfinder.data
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -283,12 +284,17 @@ internal class Rar5FilterBlock(
   val type: Int,
   val channels: Int = 0,
 ) {
-  fun apply(input: ByteArray, fileOffset: Long): ByteArray =
+  fun apply(
+    input: ByteArray,
+    length: Int,
+    fileOffset: Long,
+    deltaOut: ByteArray? = null,
+  ): ByteArray =
     when (type) {
-      FILTER_DELTA -> applyDelta(channels, input)
-      FILTER_E8 -> applyE8(0xE8.toByte(), input, fileOffset)
-      FILTER_E8E9 -> applyE8(0xE9.toByte(), input, fileOffset)
-      FILTER_ARM -> applyArm(input, fileOffset)
+      FILTER_DELTA -> applyDelta(channels, input, length, deltaOut)
+      FILTER_E8 -> applyE8(0xE8.toByte(), input, length, fileOffset)
+      FILTER_E8E9 -> applyE8(0xE9.toByte(), input, length, fileOffset)
+      FILTER_ARM -> applyArm(input, length, fileOffset)
       else -> throw IOException("Unsupported RAR5 post-filter ($type)")
     }
 
@@ -300,13 +306,23 @@ internal class Rar5FilterBlock(
     private const val E8_FILE_SIZE = 0x1000000
     private const val E8_FILE_MASK = E8_FILE_SIZE - 1
 
-    private fun applyDelta(channels: Int, buf: ByteArray): ByteArray {
-      val out = ByteArray(buf.size)
+    private fun applyDelta(
+      channels: Int,
+      buf: ByteArray,
+      len: Int,
+      reuseOut: ByteArray?,
+    ): ByteArray {
+      val out = if (reuseOut != null && reuseOut.size >= len) reuseOut else ByteArray(len)
       var srcIdx = 0
       for (ch in 0 until channels) {
+        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Cancelled")
         var acc = 0
         var dstIdx = ch
-        while (dstIdx < out.size) {
+        var iter = 0
+        while (dstIdx < len) {
+          if ((++iter and 0xFFFF) == 0 && Thread.currentThread().isInterrupted) {
+            throw InterruptedIOException("Cancelled")
+          }
           acc = (acc - (buf[srcIdx].toInt() and 0xFF)) and 0xFF
           srcIdx++
           out[dstIdx] = acc.toByte()
@@ -316,12 +332,23 @@ internal class Rar5FilterBlock(
       return out
     }
 
-    internal fun applyE8(secondOpcode: Byte, buf: ByteArray, startOffset: Long): ByteArray {
+    internal fun applyE8(secondOpcode: Byte, buf: ByteArray, startOffset: Long): ByteArray =
+      applyE8(secondOpcode, buf, buf.size, startOffset)
+
+    internal fun applyE8(
+      secondOpcode: Byte,
+      buf: ByteArray,
+      len: Int,
+      startOffset: Long,
+    ): ByteArray {
       var curPos = 0
       // 64-bit modular arithmetic prevents signed 32-bit overflow at file offsets >= 2 GiB.
       var off = (startOffset and E8_FILE_MASK.toLong()).toInt()
-      val leBuf = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN)
-      while (buf.size - curPos >= 5) {
+      val leBuf = ByteBuffer.wrap(buf, 0, len).order(ByteOrder.LITTLE_ENDIAN)
+      while (len - curPos >= 5) {
+        if ((curPos and 0xFFFF) == 0 && Thread.currentThread().isInterrupted) {
+          throw InterruptedIOException("Cancelled")
+        }
         val op = buf[curPos]
         curPos++
         off = (off + 1) and E8_FILE_MASK
@@ -340,9 +367,15 @@ internal class Rar5FilterBlock(
       return buf
     }
 
-    internal fun applyArm(buf: ByteArray, startOffset: Long): ByteArray {
+    internal fun applyArm(buf: ByteArray, startOffset: Long): ByteArray =
+      applyArm(buf, buf.size, startOffset)
+
+    internal fun applyArm(buf: ByteArray, len: Int, startOffset: Long): ByteArray {
       var i = 0
-      while (buf.size - i > 3) {
+      while (len - i > 3) {
+        if ((i and 0xFFFF) == 0 && Thread.currentThread().isInterrupted) {
+          throw InterruptedIOException("Cancelled")
+        }
         if (buf[i + 3] == 0xEB.toByte()) {
           var n =
             (buf[i].toInt() and 0xFF) or
@@ -376,6 +409,9 @@ internal class Rar5Decompressor {
 
   private val filters = ArrayDeque<Rar5FilterBlock>()
   private var filterScratch = ByteArray(0)
+  private var deltaScratch = ByteArray(0)
+  private var filterScratchLease: ArchiveMemoryBudget.Lease? = null
+  private var cumulativeFilterBytesForFile = 0L
   private var outChunk: ByteArray? = null
   private var outPos = 0
   private var outEnd = 0
@@ -434,6 +470,10 @@ internal class Rar5Decompressor {
     pendingCopyOff = 0
     // RAR5 post-filters are strictly scoped to the current file even inside solid blocks.
     filters.clear()
+    cumulativeFilterBytesForFile = 0L
+    if (filterScratch.size > SHRINK_THRESHOLD_BYTES || deltaScratch.size > SHRINK_THRESHOLD_BYTES) {
+      releaseFilterScratch()
+    }
 
     val targetWin = maxOf(requiredWindowSize, MIN_WINDOW_SIZE)
     if (
@@ -510,6 +550,31 @@ internal class Rar5Decompressor {
     }
   }
 
+  fun close() {
+    releaseFilterScratch()
+    window = ByteArray(0)
+    winSize = 0
+    dirtyWindowHighWater = 0
+    outChunk = null
+    filters.clear()
+  }
+
+  private fun releaseFilterScratch() {
+    filterScratch = ByteArray(0)
+    deltaScratch = ByteArray(0)
+    filterScratchLease?.close()
+    filterScratchLease = null
+  }
+
+  private fun ensureFilterScratchBudget(bytesNeeded: Long) {
+    if (bytesNeeded <= SHRINK_THRESHOLD_BYTES) return
+    val existingSize = filterScratch.size.toLong() + deltaScratch.size.toLong()
+    if (bytesNeeded > existingSize) {
+      filterScratchLease?.close()
+      filterScratchLease = ArchiveMemoryBudget.acquire(bytesNeeded)
+    }
+  }
+
   private fun allocateByteArraySafe(size: Int): ByteArray =
     try {
       ByteArray(size)
@@ -569,12 +634,9 @@ internal class Rar5Decompressor {
       }
 
       val filtered = processFiltersAtCurrentOffset()
-      if (filtered.isEmpty()) {
+      if (filtered == 0) {
         continue
       }
-      outChunk = filtered
-      outPos = 0
-      outEnd = filtered.size
       return true
     }
   }
@@ -843,16 +905,31 @@ internal class Rar5Decompressor {
     if (prev != null && blockStart < prev.blockStart) {
       throw IOException("Out-of-order RAR5 filter block")
     }
+    var stackedAtOffset = 0
+    for (i in filters.indices.reversed()) {
+      if (filters[i].blockStart == blockStart) {
+        stackedAtOffset++
+      } else {
+        break
+      }
+    }
+    if (stackedAtOffset >= MAX_STACKED_FILTERS_PER_OFFSET) {
+      throw IOException(
+        "RAR5 archive exceeds stacked filter limit at a single offset ($MAX_STACKED_FILTERS_PER_OFFSET)",
+      )
+    }
     filters.addLast(Rar5FilterBlock(blockStart, rawLength.toInt(), type, channels))
   }
 
-  private fun readExactWindowBytes(count: Int): ByteArray {
-    if (count == 0) return EMPTY_BYTES
+  private fun fillFilterScratchFromWindow(count: Int) {
+    if (count == 0) return
     if (filterScratch.size < count) {
+      ensureFilterScratchBudget(count.toLong() + deltaScratch.size.toLong())
       filterScratch = allocateByteArraySafe(count)
     }
     var copied = 0
     while (copied < count) {
+      if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Cancelled")
       if (writeIdx == readIdx) {
         fillWindow()
         if (writeIdx == readIdx) {
@@ -864,25 +941,53 @@ internal class Rar5Decompressor {
       readIdx += n
       copied += n
     }
-    return filterScratch.copyOf(count)
   }
 
-  private fun processFiltersAtCurrentOffset(): ByteArray {
+  private fun processFiltersAtCurrentOffset(): Int {
     var curFilter = filters.removeFirst()
     val filterStartOffset = curFilter.blockStart
     val fLen = curFilter.length
-    var buf = readExactWindowBytes(fLen)
+    fillFilterScratchFromWindow(fLen)
     totalEmittedForFile += fLen.toLong()
+    var activeBuf = filterScratch
+    var stackedCount = 0
     while (true) {
-      buf = curFilter.apply(buf, filterStartOffset)
-      val next = filters.firstOrNull() ?: return buf
-      if (next.blockStart != filterStartOffset) {
-        if (next.blockStart < totalEmittedForFile) {
+      if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Cancelled")
+      if (++stackedCount > MAX_STACKED_FILTERS_PER_OFFSET) {
+        throw IOException(
+          "RAR5 archive exceeds stacked filter limit at a single offset ($MAX_STACKED_FILTERS_PER_OFFSET)",
+        )
+      }
+      cumulativeFilterBytesForFile += fLen.toLong()
+      if (cumulativeFilterBytesForFile > MAX_CUMULATIVE_FILTER_BYTES_PER_ENTRY) {
+        throw IOException("RAR5 archive exceeds cumulative filter byte limit")
+      }
+      val targetDeltaBuf =
+        if (curFilter.type == Rar5FilterBlock.FILTER_DELTA && fLen > 0) {
+          if (activeBuf === filterScratch) {
+            if (deltaScratch.size < fLen) {
+              ensureFilterScratchBudget(filterScratch.size.toLong() + fLen.toLong())
+              deltaScratch = allocateByteArraySafe(fLen)
+            }
+            deltaScratch
+          } else {
+            filterScratch
+          }
+        } else {
+          null
+        }
+      activeBuf = curFilter.apply(activeBuf, fLen, filterStartOffset, targetDeltaBuf)
+      val next = filters.firstOrNull()
+      if (next == null || next.blockStart != filterStartOffset) {
+        if (next != null && next.blockStart < totalEmittedForFile) {
           throw IOException("Overlapping RAR5 filter blocks")
         }
-        return buf
+        outChunk = activeBuf
+        outPos = 0
+        outEnd = fLen
+        return fLen
       }
-      if (next.length != buf.size) {
+      if (next.length != fLen) {
         throw IOException("Mismatched stacked RAR5 filter block lengths")
       }
       curFilter = filters.removeFirst()
@@ -897,6 +1002,8 @@ internal class Rar5Decompressor {
     private const val SHRINK_THRESHOLD_BYTES = 4 shl 20
     private const val MAX_FILTER_BLOCK_BYTES = 16 shl 20 // 16 MiB
     private const val MAX_QUEUED_FILTERS = 8192
+    private const val MAX_STACKED_FILTERS_PER_OFFSET = 16
+    private const val MAX_CUMULATIVE_FILTER_BYTES_PER_ENTRY = 256L shl 20
 
     private const val MAIN_SIZE = 306
     private const val OFFSET_SIZE_V5 = 64

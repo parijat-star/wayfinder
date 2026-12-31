@@ -236,7 +236,9 @@ internal object Rar4VmFilters {
     val stdType: StdFilter,
     val rawCode: ByteArray,
     val staticData: ByteArray,
-  )
+  ) {
+    internal var cachedDecoded: Pair<List<VmCmd>, ByteArray>? = null
+  }
 
   class QueuedFilter(
     val program: FilterProgram,
@@ -264,7 +266,12 @@ internal object Rar4VmFilters {
   /**
    * Executes [filter] over [data] (length = `filter.blockLength`) and returns transformed bytes.
    */
-  fun execute(filter: QueuedFilter, data: ByteArray): ByteArray {
+  fun execute(
+    filter: QueuedFilter,
+    data: ByteArray,
+    vmMemScratch: ByteArray? = null,
+    cumulativeOpBudget: LongArray? = null,
+  ): ByteArray {
     return when (filter.program.stdType) {
       StdFilter.E8 -> applyE8(data, filter.initR[6], includeE9 = false)
       StdFilter.E8E9 -> applyE8(data, filter.initR[6], includeE9 = true)
@@ -273,7 +280,7 @@ internal object Rar4VmFilters {
       StdFilter.RGB -> applyRgb(data, filter.initR[0], filter.initR[1])
       StdFilter.AUDIO -> applyAudio(data, filter.initR[0])
       StdFilter.UPCASE -> applyUpcase(data)
-      StdFilter.NONE -> executeCustomVm(filter, data)
+      StdFilter.NONE -> executeCustomVm(filter, data, vmMemScratch, cumulativeOpBudget)
     }
   }
 
@@ -528,9 +535,9 @@ internal object Rar4VmFilters {
     }
   }
 
-  private class VmOperand(var type: Int = 0, var data: Int = 0, var base: Int = 0)
+  internal class VmOperand(var type: Int = 0, var data: Int = 0, var base: Int = 0)
 
-  private class VmCmd(
+  internal class VmCmd(
     val op: Int,
     val byteMode: Boolean,
     val op1: VmOperand,
@@ -704,11 +711,26 @@ internal object Rar4VmFilters {
     return cmds to staticData
   }
 
-  private fun executeCustomVm(filter: QueuedFilter, data: ByteArray): ByteArray {
+  private fun executeCustomVm(
+    filter: QueuedFilter,
+    data: ByteArray,
+    vmMemScratch: ByteArray?,
+    cumulativeOpBudget: LongArray?,
+  ): ByteArray {
     if (data.size > VM_GLOBAL_ADDR) throw IOException("RAR3 VM input block exceeds 240 KiB limit")
-    val (cmds, decodedStatic) = decodeVmProgram(filter.program.rawCode)
+    val (cmds, decodedStatic) =
+      filter.program.cachedDecoded
+        ?: decodeVmProgram(filter.program.rawCode).also {
+          filter.program.cachedDecoded = it
+        }
     val staticData = if (decodedStatic.isNotEmpty()) decodedStatic else filter.program.staticData
-    val mem = ByteArray(VM_MEM_SIZE + 4)
+    val mem =
+      if (vmMemScratch != null && vmMemScratch.size >= VM_MEM_SIZE + 4) {
+        vmMemScratch.fill(0, 0, VM_MEM_SIZE + 4)
+        vmMemScratch
+      } else {
+        ByteArray(VM_MEM_SIZE + 4)
+      }
     System.arraycopy(data, 0, mem, 0, data.size)
 
     val r = IntArray(8)
@@ -792,6 +814,12 @@ internal object Rar4VmFilters {
     while (ip in cmds.indices) {
       if (++steps > MAX_VM_OPS)
         throw IOException("RAR3 VM filter exceeded step budget ($MAX_VM_OPS)")
+      if (cumulativeOpBudget != null && --cumulativeOpBudget[0] < 0L) {
+        throw IOException("RAR3 archive exceeded cumulative VM step budget")
+      }
+      if ((steps and 0xFFF) == 0 && Thread.currentThread().isInterrupted) {
+        throw InterruptedIOException("Cancelled")
+      }
       val cmd = cmds[ip++]
       val bm = cmd.byteMode
       when (cmd.op) {
@@ -986,6 +1014,12 @@ internal class Rar4Decompressor {
     private const val MAX_WIN_MASK = MAX_WIN_SIZE - 1
     private const val MAX_FILTERS = 1024
     private const val MAX_FILTER_BLOCK_BYTES = 0x3C000 // 240 KiB RarVM limit
+    private const val MAX_STACKED_FILTERS_PER_OFFSET = 16
+    private const val MAX_CONSECUTIVE_EMPTY_FILTERS = 64
+    private const val MAX_CUMULATIVE_VM_OPS_PER_ENTRY = 20_000_000L
+    private const val MAX_CUMULATIVE_FILTER_BYTES_PER_ENTRY = 256L shl 20
+    private const val MAX_RETAINED_VM_MEMORY_BYTES =
+      4 shl 20 // 4 MiB total retained filter bytecode + globals
 
     // RAR 2.9/3.x table sizes
     private const val NC29 = 299
@@ -1135,6 +1169,9 @@ internal class Rar4Decompressor {
   private val oldFilterLengths = ArrayList<Int>()
   private val filterExecCounts = ArrayList<Int>()
   private val filterQueue = ArrayDeque<Rar4VmFilters.QueuedFilter>()
+  private var retainedVmProgramBytes = 0
+  private var retainedQueuedGlobalBytes = 0
+  private var vmMemScratch: ByteArray? = null
   private var lastFilterIndex = 0
   private var writtenFileSize = 0L
 
@@ -1186,6 +1223,11 @@ internal class Rar4Decompressor {
   fun close() {
     ppmd.close()
     window = ByteArray(0)
+    vmMemScratch = null
+    filterPrograms.clear()
+    filterQueue.clear()
+    retainedVmProgramBytes = 0
+    retainedQueuedGlobalBytes = 0
     dirtyHighWater = 0
   }
 
@@ -1247,6 +1289,8 @@ internal class Rar4Decompressor {
     oldFilterLengths.clear()
     filterExecCounts.clear()
     filterQueue.clear()
+    retainedVmProgramBytes = 0
+    retainedQueuedGlobalBytes = 0
     lastFilterIndex = 0
     audioBlock20 = false
     channels20 = 1
@@ -1280,6 +1324,7 @@ internal class Rar4Decompressor {
       // Solid continuation resets per-file filter queue and file offset counter, keeping window &
       // tables.
       filterQueue.clear()
+      retainedQueuedGlobalBytes = 0
       filterExecCounts.fill(0)
     }
     writtenFileSize = 0L
@@ -1475,6 +1520,7 @@ internal class Rar4Decompressor {
         filterPrograms.clear()
         oldFilterLengths.clear()
         filterExecCounts.clear()
+        retainedVmProgramBytes = 0
         filtPos = 0
       } else {
         filtPos = rawPos - 1
@@ -1482,7 +1528,7 @@ internal class Rar4Decompressor {
     } else {
       filtPos = lastFilterIndex
     }
-    if (filtPos < 0 || filtPos > filterPrograms.size || filtPos > MAX_FILTERS) {
+    if (filtPos < 0 || filtPos > filterPrograms.size || filtPos >= MAX_FILTERS) {
       throw IOException("Invalid RAR3 VM filter index ($filtPos)")
     }
     lastFilterIndex = filtPos
@@ -1491,6 +1537,20 @@ internal class Rar4Decompressor {
     var blockStart = fc.readVmUInt32()
     if ((firstByte and 0x40) != 0) blockStart += 258
     val blockStartAbs = unpWrittenTotal + (blockStart.toLong() and 0xFFFFFFFFL)
+
+    var stackedAtOffset = 0
+    for (i in filterQueue.indices.reversed()) {
+      if (filterQueue[i].blockStartAbs == blockStartAbs) {
+        stackedAtOffset++
+      } else if (filterQueue[i].blockStartAbs < blockStartAbs) {
+        break
+      }
+    }
+    if (stackedAtOffset >= MAX_STACKED_FILTERS_PER_OFFSET) {
+      throw IOException(
+        "RAR3 archive exceeds stacked VM filter limit at a single offset ($MAX_STACKED_FILTERS_PER_OFFSET)",
+      )
+    }
 
     val blockLength =
       if ((firstByte and 0x20) != 0) {
@@ -1530,10 +1590,17 @@ internal class Rar4Decompressor {
       if (vmCodeSize <= 0 || vmCodeSize >= 0x10000) {
         throw IOException("Invalid RAR3 VM code size ($vmCodeSize)")
       }
+      if (
+        retainedVmProgramBytes.toLong() + retainedQueuedGlobalBytes.toLong() + vmCodeSize.toLong() >
+          MAX_RETAINED_VM_MEMORY_BYTES
+      ) {
+        throw IOException("RAR3 archive exceeds retained VM filter memory budget")
+      }
       val vmCode = ByteArray(vmCodeSize) { fc.readBits(8).toByte() }
       val stdType = Rar4VmFilters.identifyStdFilter(vmCode)
       program = Rar4VmFilters.FilterProgram(stdType, vmCode, ByteArray(0))
       filterPrograms.add(program)
+      retainedVmProgramBytes += vmCodeSize
     } else {
       program = filterPrograms[filtPos]
     }
@@ -1547,10 +1614,19 @@ internal class Rar4Decompressor {
         ) {
           throw IOException("Invalid RAR3 VM global data size ($dataSize)")
         }
-        val g = ByteArray(Rar4VmFilters.VM_FIXED_GLOBAL_SIZE + dataSize)
+        val totalGlobal = Rar4VmFilters.VM_FIXED_GLOBAL_SIZE + dataSize
+        if (
+          retainedVmProgramBytes.toLong() +
+            retainedQueuedGlobalBytes.toLong() +
+            totalGlobal.toLong() > MAX_RETAINED_VM_MEMORY_BYTES
+        ) {
+          throw IOException("RAR3 archive exceeds retained VM filter memory budget")
+        }
+        val g = ByteArray(totalGlobal)
         for (i in 0 until dataSize) {
           g[Rar4VmFilters.VM_FIXED_GLOBAL_SIZE + i] = fc.readBits(8).toByte()
         }
+        retainedQueuedGlobalBytes += totalGlobal
         g
       } else {
         ByteArray(0)
@@ -1580,6 +1656,28 @@ internal class Rar4Decompressor {
     private var pendingLen = 0
     private var eof = false
     private var tablesInitialized = false
+    private val vmOpBudget = LongArray(1) { MAX_CUMULATIVE_VM_OPS_PER_ENTRY }
+    private var cumulativeFilterBytes = 0L
+
+    private fun popQueuedFilter(): Rar4VmFilters.QueuedFilter {
+      val f = filterQueue.removeFirst()
+      retainedQueuedGlobalBytes = (retainedQueuedGlobalBytes - f.globalData.size).coerceAtLeast(0)
+      return f
+    }
+
+    private fun ensureVmMemScratch(): ByteArray {
+      val existing = vmMemScratch
+      if (existing != null) return existing
+      return try {
+        ByteArray(Rar4VmFilters.VM_MEM_SIZE + 4).also { vmMemScratch = it }
+      } catch (e: OutOfMemoryError) {
+        throw ArchiveErrorException(
+          kind = ArchiveErrorKind.ARCHIVE_OUT_OF_MEMORY,
+          message = "Not enough memory for RAR3 VM filter",
+          cause = e,
+        )
+      }
+    }
 
     private fun ensureTablesInitialized() {
       if (!tablesInitialized) {
@@ -1610,10 +1708,11 @@ internal class Rar4Decompressor {
         if (pendingLen > 0) {
           val take =
             minOf(
-              len - copied,
-              pendingLen,
-              (unpackedSize - emittedForFile).toInt().coerceAtLeast(1),
-            )
+                (len - copied).toLong(),
+                pendingLen.toLong(),
+                (unpackedSize - emittedForFile).coerceAtLeast(1L),
+              )
+              .toInt()
           System.arraycopy(pendingOut!!, pendingOff, b, off + copied, take)
           pendingOff += take
           pendingLen -= take
@@ -1634,7 +1733,7 @@ internal class Rar4Decompressor {
       if (readLastTablesDone || eof) return
       readLastTablesDone = true
       if (!br.isAtEof()) {
-        runCatching {
+        try {
           if (inPpmdMode) {
             val ch = ppmd.decodeChar { br.readAlignedByte() }
             if (ch == ppmd.escChar) {
@@ -1655,78 +1754,110 @@ internal class Rar4Decompressor {
               readTables29(br)
             }
           }
+        } catch (_: Exception) {
+          // Best-effort trailing table/EOF marker consumption for solid boundaries.
         }
       }
     }
 
     private fun produceChunk(): Boolean {
-      if (emittedForFile >= unpackedSize) return false
-      ensureTablesInitialized()
-      val targetAhead = minOf(unpackedSize - emittedForFile, 32768L)
-      while (!eof && (unpWrittenTotal - readAbs) < targetAhead) {
-        if (filterQueue.isNotEmpty() && readAbs == filterQueue.first().blockStartAbs) {
-          break
-        }
-        decodeStep29()
-      }
-
-      // Drop any stale filters before readAbs and execute filters starting exactly at readAbs.
-      while (filterQueue.isNotEmpty() && filterQueue.first().blockStartAbs < readAbs) {
-        filterQueue.removeFirst()
-      }
-      val firstFilter = filterQueue.firstOrNull()
-      if (firstFilter != null && firstFilter.blockStartAbs == readAbs) {
-        // Decode until the full filter block is in the sliding window.
-        val needEnd = firstFilter.blockStartAbs + firstFilter.blockLength.toLong()
-        while (!eof && unpWrittenTotal < needEnd) {
+      var consecutiveEmptyFilters = 0
+      while (true) {
+        if (emittedForFile >= unpackedSize) return false
+        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Cancelled")
+        ensureTablesInitialized()
+        val targetAhead = minOf(unpackedSize - emittedForFile, 32768L)
+        while (!eof && (unpWrittenTotal - readAbs) < targetAhead) {
+          if (filterQueue.isNotEmpty() && readAbs == filterQueue.first().blockStartAbs) {
+            break
+          }
           decodeStep29()
         }
-        if (unpWrittenTotal < needEnd) {
-          throw IOException("Truncated RAR3 stream inside VM filter block")
+
+        // Drop any stale filters before readAbs and execute filters starting exactly at readAbs.
+        while (filterQueue.isNotEmpty() && filterQueue.first().blockStartAbs < readAbs) {
+          popQueuedFilter()
         }
-        filterQueue.removeFirst()
-        val blockBytes = ByteArray(firstFilter.blockLength)
+        val firstFilter = filterQueue.firstOrNull()
+        if (firstFilter != null && firstFilter.blockStartAbs == readAbs) {
+          // Decode until the full filter block is in the sliding window.
+          val needEnd = firstFilter.blockStartAbs + firstFilter.blockLength.toLong()
+          while (!eof && unpWrittenTotal < needEnd) {
+            decodeStep29()
+          }
+          if (unpWrittenTotal < needEnd) {
+            throw IOException("Truncated RAR3 stream inside VM filter block")
+          }
+          popQueuedFilter()
+          cumulativeFilterBytes += firstFilter.blockLength.toLong()
+          if (cumulativeFilterBytes > MAX_CUMULATIVE_FILTER_BYTES_PER_ENTRY) {
+            throw IOException("RAR3 archive exceeded cumulative VM filter byte limit")
+          }
+          val blockBytes = ByteArray(firstFilter.blockLength)
+          val startWin = (winPos - (unpWrittenTotal - readAbs).toInt()) and winMask
+          for (i in blockBytes.indices) {
+            blockBytes[i] = window[(startWin + i) and winMask]
+          }
+          firstFilter.initR[6] = writtenFileSize.toInt()
+          val scratch =
+            if (firstFilter.program.stdType == Rar4VmFilters.StdFilter.NONE) ensureVmMemScratch()
+            else null
+          var transformed = Rar4VmFilters.execute(firstFilter, blockBytes, scratch, vmOpBudget)
+          // Support multiple filters chained at the same blockStartAbs and blockLength.
+          var stackedCount = 1
+          while (
+            filterQueue.isNotEmpty() &&
+              filterQueue.first().blockStartAbs == firstFilter.blockStartAbs &&
+              filterQueue.first().blockLength == transformed.size
+          ) {
+            if (++stackedCount > MAX_STACKED_FILTERS_PER_OFFSET) {
+              throw IOException(
+                "RAR3 archive exceeds stacked VM filter limit at a single offset ($MAX_STACKED_FILTERS_PER_OFFSET)",
+              )
+            }
+            if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Cancelled")
+            val chained = popQueuedFilter()
+            cumulativeFilterBytes += chained.blockLength.toLong()
+            if (cumulativeFilterBytes > MAX_CUMULATIVE_FILTER_BYTES_PER_ENTRY) {
+              throw IOException("RAR3 archive exceeded cumulative VM filter byte limit")
+            }
+            chained.initR[6] = writtenFileSize.toInt()
+            val chainedScratch =
+              if (chained.program.stdType == Rar4VmFilters.StdFilter.NONE) ensureVmMemScratch()
+              else null
+            transformed = Rar4VmFilters.execute(chained, transformed, chainedScratch, vmOpBudget)
+          }
+          readAbs += firstFilter.blockLength.toLong()
+          pendingOut = transformed
+          pendingOff = 0
+          pendingLen = transformed.size
+          if (pendingLen > 0) return true
+          if (++consecutiveEmptyFilters > MAX_CONSECUTIVE_EMPTY_FILTERS) {
+            throw IOException("RAR3 archive exceeded consecutive empty VM filter limit")
+          }
+          continue
+        }
+
+        if (unpWrittenTotal == readAbs) return false
+
+        var availLong = unpWrittenTotal - readAbs
+        if (firstFilter != null && firstFilter.blockStartAbs > readAbs) {
+          availLong = minOf(availLong, firstFilter.blockStartAbs - readAbs)
+        }
+        availLong = minOf(availLong, (unpackedSize - emittedForFile).coerceAtMost(65536L))
+        val avail = availLong.toInt()
+        if (avail <= 0) return false
+        val out = ByteArray(avail)
         val startWin = (winPos - (unpWrittenTotal - readAbs).toInt()) and winMask
-        for (i in blockBytes.indices) {
-          blockBytes[i] = window[(startWin + i) and winMask]
+        for (i in 0 until avail) {
+          out[i] = window[(startWin + i) and winMask]
         }
-        firstFilter.initR[6] = writtenFileSize.toInt()
-        var transformed = Rar4VmFilters.execute(firstFilter, blockBytes)
-        // Support multiple filters chained at the same blockStartAbs and blockLength.
-        while (
-          filterQueue.isNotEmpty() &&
-            filterQueue.first().blockStartAbs == firstFilter.blockStartAbs &&
-            filterQueue.first().blockLength == transformed.size
-        ) {
-          val chained = filterQueue.removeFirst()
-          chained.initR[6] = writtenFileSize.toInt()
-          transformed = Rar4VmFilters.execute(chained, transformed)
-        }
-        readAbs += firstFilter.blockLength.toLong()
-        pendingOut = transformed
+        readAbs += avail.toLong()
+        pendingOut = out
         pendingOff = 0
-        pendingLen = transformed.size
-        return pendingLen > 0 || produceChunk()
+        pendingLen = avail
+        return true
       }
-
-      if (unpWrittenTotal == readAbs) return false
-
-      var avail = (unpWrittenTotal - readAbs).toInt()
-      if (firstFilter != null && firstFilter.blockStartAbs > readAbs) {
-        avail = minOf(avail, (firstFilter.blockStartAbs - readAbs).toInt())
-      }
-      avail = minOf(avail, (unpackedSize - emittedForFile).toInt().coerceAtMost(65536))
-      if (avail <= 0) return false
-      val out = ByteArray(avail)
-      val startWin = (winPos - (unpWrittenTotal - readAbs).toInt()) and winMask
-      for (i in 0 until avail) {
-        out[i] = window[(startWin + i) and winMask]
-      }
-      readAbs += avail.toLong()
-      pendingOut = out
-      pendingOff = 0
-      pendingLen = avail
-      return true
     }
 
     private fun decodeStep29() {
@@ -2064,10 +2195,11 @@ internal class Rar4Decompressor {
         }
         val avail =
           minOf(
-            (unpWrittenTotal - readAbs).toInt(),
-            len - copied,
-            (unpackedSize - emittedForFile).toInt().coerceAtMost(65536),
-          )
+              unpWrittenTotal - readAbs,
+              (len - copied).toLong(),
+              (unpackedSize - emittedForFile).coerceAtMost(65536L),
+            )
+            .toInt()
         if (avail <= 0) break
         val startWin = (winPos - (unpWrittenTotal - readAbs).toInt()) and winMask
         for (i in 0 until avail) {

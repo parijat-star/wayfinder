@@ -5,6 +5,7 @@ package com.droid.wayfinder.security
 
 import com.droid.wayfinder.data.ArchiveErrorException
 import com.droid.wayfinder.data.ArchiveErrorKind
+import com.droid.wayfinder.data.ArchiveMemoryBudget
 import com.droid.wayfinder.data.ExtractLimits
 import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FileOperations
@@ -12,10 +13,12 @@ import com.droid.wayfinder.data.FileRepository
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.LocalFileSystem
 import com.droid.wayfinder.data.Rar4Archive
+import com.droid.wayfinder.data.Rar4PpmdDecoder
 import com.droid.wayfinder.data.Rar4TestBuilder
 import com.droid.wayfinder.data.Rar5Archive
 import com.droid.wayfinder.data.Rar5TestBuilder
 import com.droid.wayfinder.data.SevenZSupport
+import com.droid.wayfinder.data.SingleStreamKind
 import com.droid.wayfinder.data.WinZipAesCtrCipher
 import com.droid.wayfinder.data.ZipCrypto
 import com.droid.wayfinder.data.ZipFileSystem
@@ -144,12 +147,16 @@ class ArchiveFormatsFuzzTest {
 
   @Test
   fun sevenZAesCyclesCpuBombAndRar5KdfAndDictionaryBombsFailFast() {
-    // 1. Craft a valid-CRC 7z header carrying a 7zAES coder descriptor with numCyclesPower = 60
-    // (2^60 SHA-256 rounds)
+    // 1. Craft a structurally valid-CRC 7z EncodedHeader carrying a 7zAES coder with numCyclesPower
+    // = 60 (2^60 SHA-256 rounds)
     val fakeNextHeader =
       byteArrayOf(
         0x17, // kEncodedHeader
-        0x0B, // kUnpackInfo
+        0x07, // kUnpackInfo
+        0x0B, // kFolder
+        0x01, // numFolders = 1
+        0x00, // external = 0
+        0x01, // numCoders = 1
         0x24,
         0x06,
         0xF1.toByte(),
@@ -158,6 +165,8 @@ class ArchiveFormatsFuzzTest {
         0x02, // propsSize = 2
         60.toByte(), // numCyclesPower = 60 (CPU DoS bomb!)
         0x00,
+        0x00, // kEnd (UnpackInfo)
+        0x00, // kEnd (StreamsInfo)
       )
     val nextCrc = CRC32().apply { update(fakeNextHeader) }.value.toInt()
     val startBody =
@@ -905,6 +914,256 @@ class ArchiveFormatsFuzzTest {
         }
       }
     }
+
+  @Test
+  fun sevenZHeaderHardeningBlocksDuplicateFoldersSubstreamOverflowAndMultiCoderDictBomb() {
+    fun wrapSevenZHeader(nextHeader: ByteArray): File {
+      val out = java.io.ByteArrayOutputStream()
+      val nextCrc = CRC32().apply { update(nextHeader) }.value.toInt()
+      val startBody =
+        ByteBuffer.allocate(20)
+          .order(ByteOrder.LITTLE_ENDIAN)
+          .putLong(0L)
+          .putLong(nextHeader.size.toLong())
+          .putInt(nextCrc)
+          .array()
+      val startCrc = CRC32().apply { update(startBody) }.value.toInt()
+      out.write(byteArrayOf(0x37, 0x7A, 0xBC.toByte(), 0xAF.toByte(), 0x27, 0x1C, 0x00, 0x04))
+      out.write(ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(startCrc).array())
+      out.write(startBody)
+      out.write(nextHeader)
+      return File.createTempFile("hardened-7z-", ".7z", tmpRoot).apply {
+        writeBytes(out.toByteArray())
+      }
+    }
+
+    // 1. Multi-folder substream explosion (4 folders * 200,000 substreams = 800,000 > MAX_ENTRIES)
+    // must throw IOException, not OOM
+    val substreamBombHdr =
+      java.io
+        .ByteArrayOutputStream()
+        .apply {
+          write(0x01) // NID_HEADER
+          write(0x04) // NID_MAIN_STREAMS_INFO
+          write(0x07) // NID_UNPACK_INFO
+          write(0x0B) // NID_FOLDER
+          SevenZSupport.writeSevenZUint64(this, 4L)
+          write(0x00) // external = 0
+          repeat(4) {
+            SevenZSupport.writeSevenZUint64(this, 1L) // 1 coder (COPY)
+            write(0x01) // idSize = 1
+            write(0x00) // COPY
+          }
+          write(0x00) // end UnpackInfo
+          write(0x08) // NID_SUB_STREAMS_INFO
+          write(0x0D) // NID_NUM_UNPACK_STREAM
+          repeat(4) { SevenZSupport.writeSevenZUint64(this, 200_000L) }
+          write(0x0A) // NID_CRC
+          write(0x01) // allDefined = 1
+          write(0x00) // end SubStreamsInfo
+          write(0x00) // end MainStreamsInfo
+          write(0x00) // end Header
+        }
+        .toByteArray()
+    val substreamBombFile = wrapSevenZHeader(substreamBombHdr)
+    try {
+      SevenZSupport.probeEncryption(substreamBombFile)
+      fail("Expected IOException for 7z substream explosion")
+    } catch (_: IOException) {
+      // Expected
+    }
+
+    // 2. Duplicate NID_FOLDER in UnpackInfo must be rejected
+    val dupFolderHdr =
+      java.io
+        .ByteArrayOutputStream()
+        .apply {
+          write(0x01) // NID_HEADER
+          write(0x04) // NID_MAIN_STREAMS_INFO
+          write(0x07) // NID_UNPACK_INFO
+          repeat(2) {
+            write(0x0B) // NID_FOLDER
+            SevenZSupport.writeSevenZUint64(this, 1L)
+            write(0x00)
+            SevenZSupport.writeSevenZUint64(this, 1L)
+            write(0x01)
+            write(0x00)
+          }
+          write(0x00)
+          write(0x00)
+          write(0x00)
+        }
+        .toByteArray()
+    try {
+      SevenZSupport.probeEncryption(wrapSevenZHeader(dupFolderHdr))
+      fail("Expected IOException for duplicate NID_FOLDER")
+    } catch (_: IOException) {
+      // Expected
+    }
+
+    // 3. Multi-coder folder chaining 5 x 64 MiB LZMA2 coders (= 320 MiB > 128 MiB cap) must fail
+    // with ARCHIVE_DICTIONARY_LIMIT
+    val multiCoderHdr =
+      java.io
+        .ByteArrayOutputStream()
+        .apply {
+          write(0x01) // NID_HEADER
+          write(0x04) // NID_MAIN_STREAMS_INFO
+          write(0x07) // NID_UNPACK_INFO
+          write(0x0B) // NID_FOLDER
+          SevenZSupport.writeSevenZUint64(this, 1L)
+          write(0x00) // external = 0
+          SevenZSupport.writeSevenZUint64(this, 5L) // 5 coders
+          repeat(5) {
+            write(0x21) // idSize = 1, hasAttrs = true
+            write(0x21) // LZMA2
+            SevenZSupport.writeSevenZUint64(this, 1L)
+            write(30) // LZMA2 dict prop 30 => 2 << 25 = 64 MiB
+          }
+          // 4 bind pairs chaining 0->1->2->3->4
+          for (i in 0 until 4) {
+            SevenZSupport.writeSevenZUint64(this, (i + 1).toLong())
+            SevenZSupport.writeSevenZUint64(this, i.toLong())
+          }
+          write(0x00) // end UnpackInfo
+          write(0x00) // end MainStreamsInfo
+          write(0x00) // end Header
+        }
+        .toByteArray()
+    try {
+      SevenZSupport.probeEncryption(wrapSevenZHeader(multiCoderHdr))
+      fail(
+        "Expected ArchiveErrorException(ARCHIVE_DICTIONARY_LIMIT) for cumulative multi-coder dict bomb",
+      )
+    } catch (e: ArchiveErrorException) {
+      assertEquals(ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT, e.kind)
+    }
+  }
+
+  @Test
+  fun archiveBudgetRejectsNegativeAndConcatenatedGzipAndTarSelfHardlinkWork() = runBlocking {
+    // 1. Negative memory budget request rejected instead of coerced to 1 MiB
+    try {
+      ArchiveMemoryBudget.acquire(-1L)
+      fail("Expected ArchiveErrorException for negative memory budget request")
+    } catch (e: ArchiveErrorException) {
+      assertEquals(ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT, e.kind)
+    }
+
+    // 2. Concatenated GZIP stream decodes all members cleanly
+    val member1 =
+      java.io
+        .ByteArrayOutputStream()
+        .also { baos ->
+          java.util.zip.GZIPOutputStream(baos).use { it.write("Hello ".toByteArray()) }
+        }
+        .toByteArray()
+    val member2 =
+      java.io
+        .ByteArrayOutputStream()
+        .also { baos ->
+          java.util.zip.GZIPOutputStream(baos).use { it.write("World!".toByteArray()) }
+        }
+        .toByteArray()
+    val concatGz = member1 + member2
+    val decoded =
+      ZipFileSystem.openSingleCompressedStream(
+          rawInput = concatGz.inputStream(),
+          kind = SingleStreamKind.GZIP,
+          archiveName = "concat.txt.gz",
+        )
+        .use { it.readBytes().toString(Charsets.UTF_8) }
+    assertEquals("Hello World!", decoded)
+
+    // 3. TAR self-hardlink (a.txt -> a.txt) and dot-only archive basename ("...zip") extract
+    // cleanly
+    val selfLinkTar = File(tmpRoot, "...tar")
+    org.apache.commons.compress.archivers.tar
+      .TarArchiveOutputStream(selfLinkTar.outputStream())
+      .use { tos ->
+        val payload = "keep-me".toByteArray()
+        val fileEntry =
+          org.apache.commons.compress.archivers.tar.TarArchiveEntry("a.txt").apply {
+            size = payload.size.toLong()
+          }
+        tos.putArchiveEntry(fileEntry)
+        tos.write(payload)
+        tos.closeArchiveEntry()
+
+        val selfLink =
+          org.apache.commons.compress.archivers.tar
+            .TarArchiveEntry(
+              "a.txt",
+              org.apache.commons.compress.archivers.tar.TarConstants.LF_LINK,
+            )
+            .apply {
+              linkName = "a.txt"
+            }
+        tos.putArchiveEntry(selfLink)
+        tos.closeArchiveEntry()
+      }
+    val destDir = File(tmpRoot, "self-link-out").apply { mkdirs() }
+    val extractedRoot = ops.extract(selfLinkTar.path, destDir.path, {})
+    assertTrue(
+      "Sanitized extraction root must stay inside destDir",
+      File(extractedRoot).canonicalPath.startsWith(destDir.canonicalPath + File.separator),
+    )
+    assertEquals("keep-me", File(extractedRoot, "a.txt").readText())
+
+    // 4. Standalone RAR5 named clip1.rar next to unrelated clip2.rar must NOT sum clip2.rar in
+    // totalVolumeBytes
+    val clip1Bytes =
+      Rar5TestBuilder.RAR5_SIGNATURE +
+        Rar5TestBuilder.buildMainArchiveBlock() +
+        Rar5TestBuilder.buildEndBlock()
+    val clip1 = File(tmpRoot, "clip1.rar").apply { writeBytes(clip1Bytes) }
+    File(tmpRoot, "clip2.rar").apply { writeBytes(ByteArray(4096) { 0x5A }) }
+    assertEquals(clip1.length(), Rar5Archive.totalVolumeBytes(clip1))
+
+    // 5. RAR5 KDF ceiling lowered to 2^20: lg2Count = 21 fails fast with ARCHIVE_KDF_LIMIT
+    val kdf21Payload =
+      ByteArrayOutputStreamWithVint()
+        .apply {
+          write(Rar5TestBuilder.encodeVint(0L))
+          write(Rar5TestBuilder.encodeVint(0L))
+          write(byteArrayOf(21))
+          write(ByteArray(16))
+        }
+        .toByteArray()
+    val kdf21Rar =
+      File(tmpRoot, "kdf21.rar").apply {
+        writeBytes(
+          Rar5TestBuilder.RAR5_SIGNATURE +
+            Rar5TestBuilder.buildRawBlock(type = 4, flags = 0L, body = kdf21Payload) +
+            Rar5TestBuilder.buildMainArchiveBlock() +
+            Rar5TestBuilder.buildEndBlock(),
+        )
+      }
+    try {
+      Rar5Archive.verifyPassword(kdf21Rar, kdf21Rar.path, "pw")
+      fail("Expected ArchiveErrorException(ARCHIVE_KDF_LIMIT) for lg2Count = 21")
+    } catch (e: ArchiveErrorException) {
+      assertEquals(ArchiveErrorKind.ARCHIVE_KDF_LIMIT, e.kind)
+    }
+
+    // 6. Truncated RAR4 PPMd stream fails cleanly with EOFException/IOException instead of looping
+    // past EOF
+    val ppmd = Rar4PpmdDecoder()
+    val truncatedBytes = byteArrayOf(0x60, 0x00, 0x01, 0x12, 0x34, 0x56, 0x78)
+    var idx = 0
+    val reader = { if (idx < truncatedBytes.size) (truncatedBytes[idx++].toInt() and 0xFF) else -1 }
+    try {
+      ppmd.decodeInit(reader(), reader)
+      repeat(500) {
+        ppmd.decodeChar(reader)
+      }
+      fail("Expected IOException/EOFException on truncated RAR4 PPMd stream")
+    } catch (_: IOException) {
+      // Expected
+    } finally {
+      ppmd.close()
+    }
+  }
 
   private class ByteArrayOutputStreamWithVint {
     private val out = java.io.ByteArrayOutputStream()

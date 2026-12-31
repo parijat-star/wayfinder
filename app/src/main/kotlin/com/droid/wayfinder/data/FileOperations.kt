@@ -827,14 +827,14 @@ class FileOperations(
           if (norm == self || (selfStage != null && norm == selfStage)) return
           val fs = repo.fs(path)
           val st = fs.stat(path) ?: return
-          if (st.isLink) return
+          if (isSymlinkSource(path, st)) return
           if (options.excludeHidden && isHiddenEntry(path, st)) return
           if (st.isDir) {
             if (depth >= FsPath.MAX_DEPTH) throw IOException("Folders are nested too deeply")
             SevenZSupport.putDirectory(szOut, entryName, st.modified)
             for (c in fs.list(path)) {
               if (!FsPath.isSafeName(c.name)) continue
-              if (c.isLink) continue
+              if (isSymlinkSource(c.path, c)) continue
               if (options.excludeHidden && (c.isHidden || c.name.startsWith("."))) continue
               add(c.path, "$entryName/${c.name}", depth + 1)
             }
@@ -877,14 +877,12 @@ class FileOperations(
             File(targetFile.parentFile!!, buildTempSiblingName("wf-7z-fin", targetFile.name))
           try {
             Files.copy(stageFile.toPath(), sibling.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            touchedArchiveTarget = true
             Files.move(sibling.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
             committedLocal = true
           } finally {
             if (!committedLocal) runCatching { sibling.delete() }
           }
         } else {
-          touchedArchiveTarget = true
           Files.move(stageFile.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
           committedLocal = true
         }
@@ -948,7 +946,7 @@ class FileOperations(
                   if (FsPath.normalize(path) == self) return
                   val fs = repo.fs(path)
                   val st = fs.stat(path) ?: return
-                  if (st.isLink) return
+                  if (isSymlinkSource(path, st)) return
                   if (options.excludeHidden && isHiddenEntry(path, st)) return
                   if (st.isDir) {
                     if (depth >= FsPath.MAX_DEPTH)
@@ -963,7 +961,7 @@ class FileOperations(
                     tarOut.closeArchiveEntry()
                     for (c in fs.list(path)) {
                       if (!FsPath.isSafeName(c.name)) continue
-                      if (c.isLink) continue
+                      if (isSymlinkSource(c.path, c)) continue
                       if (options.excludeHidden && (c.isHidden || c.name.startsWith("."))) continue
                       add(c.path, "$entryName/${c.name}", depth + 1)
                     }
@@ -1138,7 +1136,8 @@ class FileOperations(
       )
     }
     val summary = ExtractSummary()
-    val base = ArchiveFormats.stripArchiveExtension(archiveName)
+    val base =
+      FileInfo.sanitizeFileName(ArchiveFormats.stripArchiveExtension(archiveName), "archive")
     val containerKind = ArchiveFormats.containerKindOf(archiveName) ?: ArchiveContainerKind.ZIP
     val useLocalStage = FsPath.isLocal(destDir) && FileRepository.localTestOverride == null
     val workDir =
@@ -1825,9 +1824,11 @@ class FileOperations(
       probe.headerEncrypted ||
         (effectivePw != null && repo.zip.isPasswordVerified(archivePath, remoteStamp))
 
-    val lease = ArchiveMemoryBudget.acquire(probe.maxEstimatedFolderDictBytes)
+    var lease: ArchiveMemoryBudget.Lease? = null
     try {
-      SevenZSupport.openSevenZ(file, archivePath, effectivePw).use { sz ->
+      SevenZSupport.openSevenZWithEstimate(file, archivePath, effectivePw).use { opened ->
+        val sz = opened.file
+        lease = ArchiveMemoryBudget.acquire(opened.maxEstimatedDictBytes)
         val buf = ByteArray(128 * 1024)
         var e = sz.nextEntry
         while (e != null) {
@@ -1884,6 +1885,18 @@ class FileOperations(
                       try {
                         sz.read(buf)
                       } catch (t: Throwable) {
+                        if (
+                          t is org.tukaani.xz.MemoryLimitException ||
+                            t is org.apache.commons.compress.MemoryLimitException
+                        ) {
+                          val capMb = ArchiveMemoryBudget.maxPerDecoderKb() / 1024
+                          throw ArchiveErrorException(
+                            kind = ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT,
+                            message = "7z dictionary exceeds $capMb MB memory safety limit",
+                            detail = capMb.toString(),
+                            cause = t,
+                          )
+                        }
                         if (t is OutOfMemoryError) {
                           throw ArchiveErrorException(
                             kind = ArchiveErrorKind.ARCHIVE_OUT_OF_MEMORY,
@@ -1951,7 +1964,7 @@ class FileOperations(
     } catch (pwErr: ZipPasswordRequiredException) {
       throw pwErr.withArchiveFallback(isFallbackPw)
     } finally {
-      lease.close()
+      lease?.close()
     }
   }
 
@@ -1977,7 +1990,7 @@ class FileOperations(
     val seenLowerFiles = HashSet<String>()
     val seenLowerDirs = HashSet<String>()
     val extractedFilePaths = HashMap<String, String>()
-    val pendingCopies = ArrayList<Pair<String, String>>()
+    val pendingCopies = ArrayList<Triple<String, String, String>>()
 
     val pwLookup =
       if (password == null) {
@@ -1987,15 +2000,18 @@ class FileOperations(
     val isFallbackPw = pwLookup?.isArchiveFallback == true
 
     var budgetLease: ArchiveMemoryBudget.Lease? = null
+    var rar5Decompressor: Rar5Decompressor? = null
     var rar4Decompressor: Rar4Decompressor? = null
+    var parsedCatalog: Rar5Archive.ParsedCatalog? = null
     try {
       val catalog =
         Rar5Archive.parseCatalog(
-          rawFile = file,
-          archivePath = archivePath,
-          password = effectivePw,
-          deriveFileKeys = true,
-        )
+            rawFile = file,
+            archivePath = archivePath,
+            password = effectivePw,
+            deriveFileKeys = true,
+          )
+          .also { parsedCatalog = it }
       val maxWin =
         catalog.entries
           .filter {
@@ -2014,7 +2030,7 @@ class FileOperations(
       if (maxWin > 0L) {
         budgetLease = ArchiveMemoryBudget.acquire(maxWin)
       }
-      val rar5Decompressor = if (catalog.isRar4) null else Rar5Decompressor()
+      if (!catalog.isRar4) rar5Decompressor = Rar5Decompressor()
       if (catalog.isRar4) rar4Decompressor = Rar4Decompressor()
       fun openEntry(e: Rar5Archive.LogicalEntry, verifyChecksum: Boolean): java.io.InputStream =
         if (catalog.isRar4) {
@@ -2099,7 +2115,7 @@ class FileOperations(
             extractedFilePaths[rawRel] = target
             onProgress(state.copy(current = rel.substringAfterLast('/')))
           } else {
-            pendingCopies += (target to e.redirectCopyTarget)
+            pendingCopies += Triple(rawRel, target, e.redirectCopyTarget)
           }
         } else {
           FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
@@ -2135,30 +2151,45 @@ class FileOperations(
           onProgress(state)
         }
       }
-      for ((dstTarget, targetRel) in pendingCopies) {
-        check()
-        val srcOnDisk = extractedFilePaths[targetRel]
-        if (srcOnDisk != null) {
-          written =
-            copyExtractedHardLink(
-              fs,
-              srcOnDisk,
-              dstTarget,
-              outCanonical,
-              total,
-              limits,
-              written,
-              buf,
-            )
-        } else {
-          summary.skippedLinks++
+      var remainingCopies = pendingCopies.toList()
+      repeat(4) {
+        if (remainingCopies.isEmpty()) return@repeat
+        val nextRound = mutableListOf<Triple<String, String, String>>()
+        var progressed = false
+        for ((dstRawRel, dstTarget, targetRel) in remainingCopies) {
+          check()
+          val srcOnDisk = extractedFilePaths[targetRel]
+          if (srcOnDisk != null) {
+            if (FsPath.normalize(srcOnDisk) != FsPath.normalize(dstTarget)) {
+              written =
+                copyExtractedHardLink(
+                  fs,
+                  srcOnDisk,
+                  dstTarget,
+                  outCanonical,
+                  total,
+                  limits,
+                  written,
+                  buf,
+                )
+            }
+            extractedFilePaths[dstRawRel] = dstTarget
+            progressed = true
+          } else {
+            nextRound += Triple(dstRawRel, dstTarget, targetRel)
+          }
         }
+        remainingCopies = nextRound
+        if (!progressed) return@repeat
       }
+      summary.skippedLinks += remainingCopies.size
     } catch (pwErr: ZipPasswordRequiredException) {
       throw pwErr.withArchiveFallback(isFallbackPw)
     } finally {
+      rar5Decompressor?.close()
       rar4Decompressor?.close()
       budgetLease?.close()
+      parsedCatalog?.wipeSecrets()
     }
   }
 
@@ -2227,20 +2258,24 @@ class FileOperations(
                   ) {
                     throw IOException("Unsafe path in archive: ${e.name}")
                   }
-                  FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
-                  if (overwrite) runCatching { fs.delete(target) }
-                  else checkLocalExtractFileTarget(target, rel, localKernelCheck)
-                  written =
-                    copyExtractedHardLink(
-                      fs,
-                      srcOnDisk,
-                      target,
-                      outCanonical,
-                      total,
-                      limits,
-                      written,
-                      buf,
-                    )
+                  if (FsPath.normalize(srcOnDisk) != FsPath.normalize(target)) {
+                    FsPath.parent(target)?.let {
+                      ensureExtractDir(outDir, it, rel, localKernelCheck)
+                    }
+                    if (overwrite) runCatching { fs.delete(target) }
+                    else checkLocalExtractFileTarget(target, rel, localKernelCheck)
+                    written =
+                      copyExtractedHardLink(
+                        fs,
+                        srcOnDisk,
+                        target,
+                        outCanonical,
+                        total,
+                        limits,
+                        written,
+                        buf,
+                      )
+                  }
                   extractedFilePaths[rawRel] = target
                 } else {
                   summary.skippedLinks++

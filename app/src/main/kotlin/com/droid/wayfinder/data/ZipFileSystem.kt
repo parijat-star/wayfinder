@@ -10,7 +10,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
-import java.util.zip.GZIPInputStream
+import org.apache.commons.compress.MemoryLimitException as CommonsMemoryLimitException
 import org.apache.commons.compress.archivers.ar.ArArchiveEntry
 import org.apache.commons.compress.archivers.ar.ArArchiveInputStream
 import org.apache.commons.compress.archivers.cpio.CpioArchiveEntry
@@ -20,6 +20,7 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import org.apache.commons.compress.compressors.lz4.FramedLZ4CompressorInputStream
 import org.apache.commons.compress.compressors.z.ZCompressorInputStream
 import org.tukaani.xz.MemoryLimitException
@@ -889,32 +890,58 @@ class ZipFileSystem : FileSystem {
     val probe = SevenZSupport.probeEncryption(f)
     val pwVerified =
       probe.headerEncrypted || (pwLookup?.password != null && isPasswordVerified(archive))
-    val sz =
+    val opened =
       try {
-        SevenZSupport.openSevenZ(f, archive, pwLookup?.password)
+        SevenZSupport.openSevenZWithEstimate(f, archive, pwLookup?.password)
       } catch (e: ZipPasswordRequiredException) {
         if (e.wrongPassword) clearPassword(archive, inner)
         throw e.withArchiveFallback(isFallbackPw)
       }
+    val sz = opened.file
     val entry: SevenZArchiveEntry =
       try {
         var matchByOrdinal: SevenZArchiveEntry? = null
+        var matchByOrdinalIdx = -1
         var matchByName: SevenZArchiveEntry? = null
+        var matchByNameIdx = -1
+        val sizesByOrdinal = ArrayList<Long>()
         var ord = 0L
         for (cand in sz.entries) {
           val cur = ord++
+          sizesByOrdinal += cand.size.coerceAtLeast(0L)
           if (!SevenZSupport.isSafeEntry(cand) || cand.isDirectory) continue
           if (targetOrdinal != null && cur == targetOrdinal) {
             matchByOrdinal = cand
+            matchByOrdinalIdx = cur.toInt()
             break
           }
           if (matchByName == null && cand.name == rawName) {
             matchByName = cand
+            matchByNameIdx = cur.toInt()
           }
         }
-        matchByOrdinal
-          ?: matchByName
-          ?: throw IOException("${FsPath.name(path)} is missing from the archive")
+        val resolved =
+          matchByOrdinal
+            ?: matchByName
+            ?: throw IOException("${FsPath.name(path)} is missing from the archive")
+        val resolvedIdx = if (matchByOrdinal != null) matchByOrdinalIdx else matchByNameIdx
+        val folderByOrd = opened.folderByOrdinal
+        val targetFolder = if (resolvedIdx in folderByOrd.indices) folderByOrd[resolvedIdx] else -1
+        if (targetFolder >= 0) {
+          var solidSkipBytes = 0L
+          for (i in 0 until resolvedIdx) {
+            if (folderByOrd[i] == targetFolder) {
+              val prevSize = sizesByOrdinal[i]
+              if (prevSize > SevenZSupport.MAX_SOLID_SKIP_BYTES - solidSkipBytes) {
+                throw IOException(
+                  "Solid 7z block exceeds ${SevenZSupport.MAX_SOLID_SKIP_BYTES shr 20} MB random-access preview limit — extract the archive first",
+                )
+              }
+              solidSkipBytes += prevSize
+            }
+          }
+        }
+        resolved
       } catch (t: Throwable) {
         runCatching { sz.close() }
         throw t
@@ -929,16 +956,17 @@ class ZipFileSystem : FileSystem {
           passwordSupplied = pwLookup?.password != null,
           targetInnerPath = inner,
           passwordVerified = pwVerified,
-          estimatedDictBytes = probe.maxEstimatedFolderDictBytes,
+          estimatedDictBytes = opened.maxEstimatedDictBytes,
         )
       } catch (e: ZipPasswordRequiredException) {
         runCatching { sz.close() }
         if (e.wrongPassword) clearPassword(archive, inner)
         throw e.withArchiveFallback(isFallbackPw)
-      } catch (e: Exception) {
+      } catch (t: Throwable) {
         runCatching { sz.close() }
-        throw if (e is IOException) e
-        else IOException("Can't read ${FsPath.name(path)}: ${e.message}", e)
+        if (t is Error) throw t
+        throw if (t is IOException) t
+        else IOException("Can't read ${FsPath.name(path)}: ${t.message}", t)
       }
 
     val bounded =
@@ -1186,6 +1214,56 @@ class ZipFileSystem : FileSystem {
 
     fun isGz(f: File): Boolean = ArchiveFormats.tarCompressionOf(f.name) == TarCompression.GZIP
 
+    private fun wrapBudgetedDecompressorStream(
+      stream: InputStream,
+      lease: ArchiveMemoryBudget.Lease,
+      memKb: Int,
+      label: String,
+    ): InputStream =
+      object : FilterInputStream(stream) {
+        private fun translateReadError(t: Throwable): Nothing {
+          when (t) {
+            is MemoryLimitException,
+            is CommonsMemoryLimitException ->
+              throw ArchiveErrorException(
+                kind = ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT,
+                message = "$label dictionary exceeds ${memKb / 1024} MB safety limit",
+                detail = "${memKb / 1024}",
+                cause = t,
+              )
+            is OutOfMemoryError ->
+              throw ArchiveErrorException(
+                kind = ArchiveErrorKind.ARCHIVE_OUT_OF_MEMORY,
+                message = "Not enough memory to open this archive",
+                cause = t,
+              )
+            else -> throw t
+          }
+        }
+
+        override fun read(): Int =
+          try {
+            super.read()
+          } catch (t: Throwable) {
+            translateReadError(t)
+          }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int =
+          try {
+            super.read(b, off, len)
+          } catch (t: Throwable) {
+            translateReadError(t)
+          }
+
+        override fun close() {
+          try {
+            super.close()
+          } finally {
+            lease.close()
+          }
+        }
+      }
+
     /**
      * Wraps [rawInput] in the outer decompressor matching [archiveName]'s tarball compression,
      * closing [rawInput] on failure.
@@ -1193,13 +1271,25 @@ class ZipFileSystem : FileSystem {
     fun wrapTarDecompressor(rawInput: InputStream, archiveName: String): InputStream {
       val buffered = rawInput.buffered(64 * 1024)
       val memKb = ArchiveMemoryBudget.maxPerDecoderKb()
+      var lease: ArchiveMemoryBudget.Lease? = null
+      var transferredLease = false
       return try {
         when (ArchiveFormats.tarCompressionOf(archiveName)) {
-          TarCompression.GZIP -> GZIPInputStream(buffered)
+          TarCompression.GZIP -> GzipCompressorInputStream(buffered, true)
           TarCompression.BZIP2 -> BZip2CompressorInputStream(buffered, true)
-          TarCompression.XZ -> XZInputStream(buffered, memKb)
+          TarCompression.XZ -> {
+            val l = ArchiveMemoryBudget.acquire(8L shl 20).also { lease = it }
+            val xz = XZInputStream(buffered, memKb)
+            transferredLease = true
+            wrapBudgetedDecompressorStream(xz, l, memKb, "XZ")
+          }
           TarCompression.LZ4 -> FramedLZ4CompressorInputStream(buffered, true)
-          TarCompression.UNIX_Z -> ZCompressorInputStream(buffered, memKb)
+          TarCompression.UNIX_Z -> {
+            val l = ArchiveMemoryBudget.acquire(1L shl 20).also { lease = it }
+            val z = ZCompressorInputStream(buffered, memKb)
+            transferredLease = true
+            wrapBudgetedDecompressorStream(z, l, memKb, "Unix compress")
+          }
           TarCompression.NONE,
           null -> buffered
         }
@@ -1208,6 +1298,14 @@ class ZipFileSystem : FileSystem {
         throw ArchiveErrorException(
           kind = ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT,
           message = "XZ dictionary exceeds ${memKb / 1024} MB safety limit",
+          detail = "${memKb / 1024}",
+          cause = e,
+        )
+      } catch (e: CommonsMemoryLimitException) {
+        runCatching { buffered.close() }
+        throw ArchiveErrorException(
+          kind = ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT,
+          message = "Archive dictionary exceeds ${memKb / 1024} MB safety limit",
           detail = "${memKb / 1024}",
           cause = e,
         )
@@ -1221,6 +1319,8 @@ class ZipFileSystem : FileSystem {
       } catch (t: Throwable) {
         runCatching { buffered.close() }
         throw t
+      } finally {
+        if (!transferredLease) lease?.close()
       }
     }
 
@@ -1238,12 +1338,19 @@ class ZipFileSystem : FileSystem {
       val buffered = rawInput.buffered(64 * 1024)
       val memKb = ArchiveMemoryBudget.maxPerDecoderKb()
       var decomp: InputStream? = null
+      var lease: ArchiveMemoryBudget.Lease? = null
+      var transferredLease = false
       return try {
         decomp =
           when (kind) {
-            SingleStreamKind.GZIP -> GZIPInputStream(buffered)
+            SingleStreamKind.GZIP -> GzipCompressorInputStream(buffered, true)
             SingleStreamKind.BZIP2 -> BZip2CompressorInputStream(buffered, true)
-            SingleStreamKind.XZ -> XZInputStream(buffered, memKb)
+            SingleStreamKind.XZ -> {
+              val l = ArchiveMemoryBudget.acquire(8L shl 20).also { lease = it }
+              val xz = XZInputStream(buffered, memKb)
+              transferredLease = true
+              wrapBudgetedDecompressorStream(xz, l, memKb, "XZ")
+            }
             SingleStreamKind.LZ4 -> FramedLZ4CompressorInputStream(buffered, true)
           }
         if (limits != null) {
@@ -1266,6 +1373,15 @@ class ZipFileSystem : FileSystem {
           detail = "${memKb / 1024}",
           cause = e,
         )
+      } catch (e: CommonsMemoryLimitException) {
+        runCatching { decomp?.close() }
+        runCatching { buffered.close() }
+        throw ArchiveErrorException(
+          kind = ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT,
+          message = "Compressed stream dictionary exceeds ${memKb / 1024} MB safety limit",
+          detail = "${memKb / 1024}",
+          cause = e,
+        )
       } catch (e: OutOfMemoryError) {
         runCatching { decomp?.close() }
         runCatching { buffered.close() }
@@ -1278,6 +1394,8 @@ class ZipFileSystem : FileSystem {
         runCatching { decomp?.close() }
         runCatching { buffered.close() }
         throw t
+      } finally {
+        if (!transferredLease) lease?.close()
       }
     }
 

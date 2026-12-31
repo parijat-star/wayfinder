@@ -48,11 +48,20 @@ object Rar5Archive {
    */
   const val MAX_DICTIONARY_BYTES: Long = 128L shl 20
 
-  /** Hard ceiling on RAR5 PBKDF2-HMAC-SHA256 exponent (`2^24`, matching RAR5 spec maximum). */
-  const val MAX_KDF_LG2_COUNT: Int = 24
+  /**
+   * Hard ceiling on RAR5 PBKDF2-HMAC-SHA256 exponent (`2^20` = 1,048,576 iterations, 32× WinRAR
+   * default `15`).
+   */
+  const val MAX_KDF_LG2_COUNT: Int = 20
 
   /** Hard cap on distinct PBKDF2 derivations per archive parse to block multi-salt KDF CPU DoS. */
   const val MAX_KDF_DERIVATIONS_PER_PARSE: Int = 8
+
+  /**
+   * Hard cap on cumulative PBKDF2 iterations across distinct salts in a single parse (`2^21` =
+   * 2,097,152).
+   */
+  const val MAX_CUMULATIVE_KDF_ITERATIONS: Long = 1L shl 21
 
   // Block header types
   private const val BLOCK_ARC = 1
@@ -120,7 +129,12 @@ object Rar5Archive {
     val packedSize: Long,
     val aesKey: ByteArray?,
     val aesIv: ByteArray?,
-  )
+  ) {
+    fun wipeSecrets() {
+      aesKey?.fill(0)
+      aesIv?.fill(0)
+    }
+  }
 
   internal class EntryEncryptionSpec(
     val kdfLg2Count: Int,
@@ -163,6 +177,11 @@ object Rar5Archive {
   ) {
     val totalPackedSize: Long
       get() = segments.sumOf { it.packedSize }
+
+    fun wipeSecrets() {
+      hashKey?.fill(0)
+      segments.forEach { it.wipeSecrets() }
+    }
   }
 
   internal class ParsedCatalog(
@@ -171,7 +190,11 @@ object Rar5Archive {
     val archiveSolid: Boolean,
     val multiVolume: Boolean,
     val isRar4: Boolean = false,
-  )
+  ) {
+    fun wipeSecrets() {
+      entries.forEach { it.wipeSecrets() }
+    }
+  }
 
   internal class DerivedKeys(
     val aesKey: ByteArray,
@@ -216,6 +239,17 @@ object Rar5Archive {
       }
     }
 
+  internal fun canonicalArchiveKey(archivePath: String, resolvedFirstVolume: File? = null): String {
+    if (!FsPath.isLocal(archivePath)) return FsPath.normalize(archivePath)
+    val target =
+      resolvedFirstVolume
+        ?: run {
+          val f = File(archivePath)
+          if (FileInfo.isRegularFileNoFollow(f.path) || f.isFile) resolveFirstVolumeFile(f) else f
+        }
+    return runCatching { target.canonicalPath }.getOrDefault(FsPath.normalize(target.path))
+  }
+
   /** Wipes cached derived RAR4 & RAR5 keys for [archivePath] (or all archives when null). */
   fun clearDerivedKeys(archivePath: String? = null) {
     Rar4Archive.clearDerivedKeys(archivePath)
@@ -226,10 +260,11 @@ object Rar5Archive {
         return
       }
       val norm = FsPath.normalize(archivePath)
+      val canonical = canonicalArchiveKey(archivePath)
       val iter = sessionKeyCache.entries.iterator()
       while (iter.hasNext()) {
         val e = iter.next()
-        if (e.key.archiveKey == norm) {
+        if (e.key.archiveKey == norm || e.key.archiveKey == canonical) {
           e.value.wipe()
           iter.remove()
         }
@@ -242,6 +277,7 @@ object Rar5Archive {
 
     private val slots = ArrayList<Slot>(4)
     private var distinctDerivations = 0
+    private var cumulativeIterations = 0L
     private val pwHashHex: String =
       if (passwordUtf8 != null) {
         MessageDigest.getInstance("SHA-256").digest(passwordUtf8).joinToString("") {
@@ -281,14 +317,19 @@ object Rar5Archive {
               slots.add(0, Slot(lg2Count, salt.copyOf(), fromSession))
             }
           ?: run {
-            if (++distinctDerivations > MAX_KDF_DERIVATIONS_PER_PARSE) {
+            val iterCount = 1L shl lg2Count
+            if (
+              ++distinctDerivations > MAX_KDF_DERIVATIONS_PER_PARSE ||
+                cumulativeIterations > MAX_CUMULATIVE_KDF_ITERATIONS - iterCount
+            ) {
               throw ArchiveErrorException(
                 kind = ArchiveErrorKind.ARCHIVE_KDF_LIMIT,
-                message = "RAR5 archive requires too many distinct key derivations",
+                message = "RAR5 archive requires too many encryption key derivations",
                 detail = distinctDerivations.toString(),
               )
             }
-            calcKeys50(passwordUtf8, salt, 1 shl lg2Count).also { derived ->
+            cumulativeIterations += iterCount
+            calcKeys50(passwordUtf8, salt, iterCount.toInt()).also { derived ->
               if (slots.size >= 4) slots.removeAt(slots.lastIndex).keys.wipe()
               slots.add(0, Slot(lg2Count, salt.copyOf(), derived))
               synchronized(sessionKeyCache) {
@@ -488,14 +529,16 @@ object Rar5Archive {
         val firstCand = File(parent, prefix + "1".padStart(width, '0') + suffix)
         val zeroCand = File(parent, prefix + "0".padStart(width, '0') + suffix)
         when {
-          firstCand.isFile -> firstCand
-          zeroCand.isFile -> zeroCand
+          FileInfo.isRegularFileNoFollow(firstCand.path) -> firstCand
+          FileInfo.isRegularFileNoFollow(zeroCand.path) -> zeroCand
           else -> null
         }
       }
         ?: OLD_R_EXT_REGEX.matchEntire(name)?.let { m ->
           val stem = m.groupValues[1]
-          listOf(".rar", ".RAR").map { File(parent, stem + it) }.firstOrNull { it.isFile }
+          listOf(".rar", ".RAR")
+            .map { File(parent, stem + it) }
+            .firstOrNull { FileInfo.isRegularFileNoFollow(it.path) }
         }
     if (candidate == null || candidate == file) return file
     return if (shouldRedirectToCandidateVolumeOne(file, candidate)) candidate else file
@@ -612,22 +655,23 @@ object Rar5Archive {
 
   private fun locateNextVolume(currentFile: File, preferOldNaming: Boolean): Pair<File, Boolean> {
     val parent =
-      currentFile.parentFile ?: throw IOException("Missing next volume after ${currentFile.name}")
+      currentFile.parentFile
+        ?: throw IOException("Missing next RAR volume after ${currentFile.name}")
     if (!preferOldNaming && currentFile.name.any { it.isDigit() }) {
       val newName = nextNewVolumeName(currentFile.name)
       val newCand = File(parent, newName)
-      if (newCand.isFile) return newCand to false
+      if (FileInfo.isRegularFileNoFollow(newCand.path)) return newCand to false
       val oldName = nextOldVolumeName(currentFile.name)
       val oldCand = File(parent, oldName)
-      if (oldCand.isFile) return oldCand to true
+      if (FileInfo.isRegularFileNoFollow(oldCand.path)) return oldCand to true
       throw IOException("Missing next RAR volume ($newName)")
     } else {
       val oldName = nextOldVolumeName(currentFile.name)
       val oldCand = File(parent, oldName)
-      if (oldCand.isFile) return oldCand to true
+      if (FileInfo.isRegularFileNoFollow(oldCand.path)) return oldCand to true
       val newName = nextNewVolumeName(currentFile.name)
       val newCand = File(parent, newName)
-      if (newCand.isFile) return newCand to false
+      if (FileInfo.isRegularFileNoFollow(newCand.path)) return newCand to false
       throw IOException("Missing next RAR volume ($oldName)")
     }
   }
@@ -942,9 +986,10 @@ object Rar5Archive {
     }
 
     val pwBytes = password?.toByteArray(Charsets.UTF_8)
-    val keyCache = KeyCache(FsPath.normalize(archivePath), pwBytes)
+    val keyCache = KeyCache(canonicalArchiveKey(archivePath, firstVolume), pwBytes)
     val entries = ArrayList<LogicalEntry>()
     var splitPending: PartialEntryState? = null
+    var succeeded = false
 
     var curVolume = firstVolume
     var volIndex = 0
@@ -964,106 +1009,113 @@ object Rar5Archive {
           val headerStart = findRar5HeaderStart(raf, curVolume.name, allowSfxScan = volIndex == 0)
           raf.seek(headerStart)
           var volumeBlockKey: ByteArray? = null
-          var headerPwAuthenticated = false
+          try {
+            var headerPwAuthenticated = false
 
-          var firstHdr = readBlockHeader(raf, null, archivePath, pwBytes != null)
-          val volHasEncHeader = firstHdr.type == BLOCK_ENCRYPT
-          if (volIndex == 0) {
-            headerEncrypted = volHasEncHeader
-          } else if (volHasEncHeader != headerEncrypted) {
-            throw IOException(
-              "Inconsistent encryption state across RAR5 volumes (${curVolume.name})",
-            )
-          }
-
-          if (volHasEncHeader) {
-            if (pwBytes == null) {
-              throw ZipPasswordRequiredException(archivePath, wrongPassword = false)
-            }
-            val (key, checkOk) =
-              parseArchiveEncryptionBlock(firstHdr.body, pwBytes, keyCache, archivePath)
-            volumeBlockKey = key
-            headerPwAuthenticated = checkOk
-            firstHdr =
-              readBlockHeader(
-                raf = raf,
-                headerBlockKey = volumeBlockKey,
-                archivePath = archivePath,
-                passwordSupplied = true,
-                headerPwAuthenticated = headerPwAuthenticated,
-              )
-            // Decrypting BLOCK_ARC with a matching 32-bit header CRC also confirms the header key.
-            headerPwAuthenticated = true
-          }
-          if (firstHdr.type != BLOCK_ARC) {
-            throw IOException("Missing RAR5 main archive header in ${curVolume.name}")
-          }
-          val arcFlags = firstHdr.body.readVint()
-          val isMulti = (arcFlags and ARC_MULTIVOL) != 0L
-          val declaredVolNum =
-            if ((arcFlags and ARC_VOLNUM) != 0L) firstHdr.body.readVint().toInt() else 0
-          if (volIndex == 0) {
-            archiveMultiVol = isMulti
-            archiveSolid = (arcFlags and ARC_SOLID) != 0L
-            if (isMulti && declaredVolNum != 0) {
+            var firstHdr = readBlockHeader(raf, null, archivePath, pwBytes != null)
+            val volHasEncHeader = firstHdr.type == BLOCK_ENCRYPT
+            if (volIndex == 0) {
+              headerEncrypted = volHasEncHeader
+            } else if (volHasEncHeader != headerEncrypted) {
               throw IOException(
-                "Please open the first volume (part 1) of this multi-part RAR archive (${curVolume.name} is part ${declaredVolNum + 1})",
+                "Inconsistent encryption state across RAR5 volumes (${curVolume.name})",
               )
             }
-          } else if (declaredVolNum != volIndex) {
-            throw IOException(
-              "Out-of-sequence RAR5 volume ${curVolume.name} (expected part ${volIndex + 1}, got ${declaredVolNum + 1})",
-            )
-          }
-          skipPayload(raf, firstHdr)
 
-          while (raf.filePointer < raf.length()) {
-            val hdr =
-              readBlockHeader(
-                raf = raf,
-                headerBlockKey = volumeBlockKey,
-                archivePath = archivePath,
-                passwordSupplied = pwBytes != null,
-                headerPwAuthenticated = headerPwAuthenticated,
+            if (volHasEncHeader) {
+              if (pwBytes == null) {
+                throw ZipPasswordRequiredException(archivePath, wrongPassword = false)
+              }
+              val (key, checkOk) =
+                parseArchiveEncryptionBlock(firstHdr.body, pwBytes, keyCache, archivePath)
+              volumeBlockKey = key
+              headerPwAuthenticated = checkOk
+              firstHdr =
+                readBlockHeader(
+                  raf = raf,
+                  headerBlockKey = volumeBlockKey,
+                  archivePath = archivePath,
+                  passwordSupplied = true,
+                  headerPwAuthenticated = headerPwAuthenticated,
+                )
+              // Decrypting BLOCK_ARC with a matching 32-bit header CRC also confirms the header
+              // key.
+              headerPwAuthenticated = true
+            }
+            if (firstHdr.type != BLOCK_ARC) {
+              throw IOException("Missing RAR5 main archive header in ${curVolume.name}")
+            }
+            val arcFlags = firstHdr.body.readVint()
+            val isMulti = (arcFlags and ARC_MULTIVOL) != 0L
+            val declaredVolNum =
+              if ((arcFlags and ARC_VOLNUM) != 0L) firstHdr.body.readVint().toInt() else 0
+            if (volIndex == 0) {
+              archiveMultiVol = isMulti
+              archiveSolid = (arcFlags and ARC_SOLID) != 0L
+              if (isMulti && declaredVolNum != 0) {
+                throw IOException(
+                  "Please open the first volume (part 1) of this multi-part RAR archive (${curVolume.name} is part ${declaredVolNum + 1})",
+                )
+              }
+            } else if (declaredVolNum != volIndex) {
+              throw IOException(
+                "Out-of-sequence RAR5 volume ${curVolume.name} (expected part ${volIndex + 1}, got ${declaredVolNum + 1})",
               )
-            when (hdr.type) {
-              BLOCK_FILE -> {
-                splitPending =
-                  processFileBlock(
-                    hdr = hdr,
-                    volumeFile = curVolume,
-                    headerEncrypted = headerEncrypted,
-                    headerPwAuthenticated = headerPwAuthenticated,
-                    archiveSolid = archiveSolid,
-                    pwBytes = pwBytes,
-                    deriveFileKeys = deriveFileKeys,
-                    targetKeyInnerPath = targetKeyInnerPath,
-                    keyCache = keyCache,
-                    archivePath = archivePath,
-                    splitPending = splitPending,
-                    completed = entries,
-                  )
-                if (
-                  entries.size > ZipFileSystem.MAX_ENTRIES ||
-                    ++totalEntriesSeen > ZipFileSystem.MAX_ENTRIES * 2
-                ) {
-                  throw IOException("This archive has too many entries to browse (${entries.size})")
+            }
+            skipPayload(raf, firstHdr)
+
+            while (raf.filePointer < raf.length()) {
+              val hdr =
+                readBlockHeader(
+                  raf = raf,
+                  headerBlockKey = volumeBlockKey,
+                  archivePath = archivePath,
+                  passwordSupplied = pwBytes != null,
+                  headerPwAuthenticated = headerPwAuthenticated,
+                )
+              when (hdr.type) {
+                BLOCK_FILE -> {
+                  splitPending =
+                    processFileBlock(
+                      hdr = hdr,
+                      volumeFile = curVolume,
+                      headerEncrypted = headerEncrypted,
+                      headerPwAuthenticated = headerPwAuthenticated,
+                      archiveSolid = archiveSolid,
+                      pwBytes = pwBytes,
+                      deriveFileKeys = deriveFileKeys,
+                      targetKeyInnerPath = targetKeyInnerPath,
+                      keyCache = keyCache,
+                      archivePath = archivePath,
+                      splitPending = splitPending,
+                      completed = entries,
+                    )
+                  if (
+                    entries.size > ZipFileSystem.MAX_ENTRIES ||
+                      ++totalEntriesSeen > ZipFileSystem.MAX_ENTRIES * 2
+                  ) {
+                    throw IOException(
+                      "This archive has too many entries to browse (${entries.size})",
+                    )
+                  }
+                  skipPayload(raf, hdr)
                 }
-                skipPayload(raf, hdr)
-              }
-              BLOCK_END -> {
-                val endFlags = if (hdr.body.remaining > 0) hdr.body.readVint() else 0L
-                advanceToNextVolume = archiveMultiVol && (endFlags and END_NOT_LAST) != 0L
-                break
-              }
-              BLOCK_SERVICE -> skipPayload(raf, hdr)
-              else -> {
-                if ((hdr.flags and HFL_SKIP_IF_UNKNOWN) == 0L && hdr.type > 5) {
-                  throw IOException("Unsupported RAR5 block type (${hdr.type})")
+                BLOCK_END -> {
+                  val endFlags = if (hdr.body.remaining > 0) hdr.body.readVint() else 0L
+                  advanceToNextVolume = archiveMultiVol && (endFlags and END_NOT_LAST) != 0L
+                  break
                 }
-                skipPayload(raf, hdr)
+                BLOCK_SERVICE -> skipPayload(raf, hdr)
+                else -> {
+                  if ((hdr.flags and HFL_SKIP_IF_UNKNOWN) == 0L && hdr.type > 5) {
+                    throw IOException("Unsupported RAR5 block type (${hdr.type})")
+                  }
+                  skipPayload(raf, hdr)
+                }
               }
             }
+          } finally {
+            volumeBlockKey?.fill(0)
           }
         }
 
@@ -1092,10 +1144,18 @@ object Rar5Archive {
           keylessCatalogCache[cacheKey] = result
         }
       }
+      succeeded = true
       return result
     } finally {
       pwBytes?.fill(0)
       keyCache.wipe()
+      if (!succeeded) {
+        entries.forEach { it.wipeSecrets() }
+        splitPending?.let { p ->
+          p.hashKey?.fill(0)
+          p.segments.forEach { it.wipeSecrets() }
+        }
+      }
     }
   }
 
@@ -1943,42 +2003,46 @@ object Rar5Archive {
         deriveFileKeys = true,
         targetKeyInnerPath = targetInnerPath,
       )
-    val targetPrefix = targetInnerPath?.let { "$it/" }
-    val candidates =
-      cat.entries.filter { e ->
-        e.isSafe &&
-          e.safePath != null &&
-          !e.isDir &&
-          e.redirectCopyTarget == null &&
-          e.isEncrypted &&
-          (targetInnerPath == null ||
-            e.safePath == targetInnerPath ||
-            (targetPrefix != null && e.safePath.startsWith(targetPrefix)))
-      }
-    val chosen =
-      candidates.firstOrNull { !it.isSolid && it.unpackedSize in 0..MAX_VERIFY_DECRYPT_BYTES }
-        ?: candidates.firstOrNull { !it.isSolid }
-        ?: candidates.firstOrNull()
-        ?: return
+    try {
+      val targetPrefix = targetInnerPath?.let { "$it/" }
+      val candidates =
+        cat.entries.filter { e ->
+          e.isSafe &&
+            e.safePath != null &&
+            !e.isDir &&
+            e.redirectCopyTarget == null &&
+            e.isEncrypted &&
+            (targetInnerPath == null ||
+              e.safePath == targetInnerPath ||
+              (targetPrefix != null && e.safePath.startsWith(targetPrefix)))
+        }
+      val chosen =
+        candidates.firstOrNull { !it.isSolid && it.unpackedSize in 0..MAX_VERIFY_DECRYPT_BYTES }
+          ?: candidates.firstOrNull { !it.isSolid }
+          ?: candidates.firstOrNull()
+          ?: return
 
-    // If header CRC or PwCheck already authenticated the password, avoid costly solid replay on
-    // large files.
-    val hasPwCheck = chosen.passwordAuthenticated || cat.headerEncrypted
-    if (hasPwCheck && (chosen.isSolid || chosen.unpackedSize > MAX_VERIFY_DECRYPT_BYTES)) {
-      return
-    }
-    openSingleEntry(file, archivePath, chosen.safePath!!, password).use { inp ->
-      val buf = ByteArray(16 * 1024)
-      var read = 0L
-      val cap =
-        if (chosen.unpackedSize in 0..MAX_VERIFY_DECRYPT_BYTES) Long.MAX_VALUE
-        else MAX_VERIFY_DECRYPT_BYTES
-      while (read < cap) {
-        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Cancelled")
-        val n = inp.read(buf, 0, minOf(buf.size.toLong(), cap - read).toInt())
-        if (n < 0) break
-        read += n
+      // If header CRC or PwCheck already authenticated the password, avoid costly solid replay on
+      // large files.
+      val hasPwCheck = chosen.passwordAuthenticated || cat.headerEncrypted
+      if (hasPwCheck && (chosen.isSolid || chosen.unpackedSize > MAX_VERIFY_DECRYPT_BYTES)) {
+        return
       }
+      openSingleEntry(file, archivePath, chosen.safePath!!, password).use { inp ->
+        val buf = ByteArray(16 * 1024)
+        var read = 0L
+        val cap =
+          if (chosen.unpackedSize in 0..MAX_VERIFY_DECRYPT_BYTES) Long.MAX_VALUE
+          else MAX_VERIFY_DECRYPT_BYTES
+        while (read < cap) {
+          if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Cancelled")
+          val n = inp.read(buf, 0, minOf(buf.size.toLong(), cap - read).toInt())
+          if (n < 0) break
+          read += n
+        }
+      }
+    } finally {
+      cat.wipeSecrets()
     }
   }
 
@@ -2024,46 +2088,37 @@ object Rar5Archive {
     // If redirect jumped to a different encrypted file, ensure keys for the resolved target are
     // derived.
     val resolvedCat =
-      if (
-        resolvedPath != innerSafePath &&
-          target.encSpecFirst != null &&
-          target.segments.firstOrNull()?.aesKey == null
-      ) {
-        parseCatalog(
-          file,
-          archivePath,
-          password,
-          deriveFileKeys = true,
-          targetKeyInnerPath = resolvedPath,
-        )
-      } else {
-        cat
+      try {
+        if (
+          resolvedPath != innerSafePath &&
+            target.encSpecFirst != null &&
+            target.segments.firstOrNull()?.aesKey == null
+        ) {
+          parseCatalog(
+            file,
+            archivePath,
+            password,
+            deriveFileKeys = true,
+            targetKeyInnerPath = resolvedPath,
+          )
+        } else {
+          cat
+        }
+      } catch (t: Throwable) {
+        cat.wipeSecrets()
+        throw t
       }
+    if (resolvedCat !== cat) cat.wipeSecrets()
     val finalIdx =
       resolvedCat.entries.indexOfFirst { it.isSafe && !it.isDir && it.safePath == resolvedPath }
     val finalTarget = resolvedCat.entries[finalIdx]
 
+    var transferredOwnership = false
+    var lease: ArchiveMemoryBudget.Lease? = null
     val decompressor = Rar5Decompressor()
-    val maxWinNeeded =
-      if (finalTarget.method == 0) 0L
-      else {
-        val w =
-          if (
-            !finalTarget.isSolid &&
-              !finalTarget.unknownUnpackedSize &&
-              finalTarget.windowSize > finalTarget.unpackedSize
-          ) {
-            finalTarget.unpackedSize
-          } else {
-            finalTarget.windowSize
-          }
-        maxOf(w, 256L shl 10)
-      }
-    val lease = if (maxWinNeeded > 0L) ArchiveMemoryBudget.acquire(maxWinNeeded) else null
-    var transferredLease = false
     try {
+      var startIdx = finalIdx
       if (finalTarget.isSolid && finalTarget.method != 0) {
-        var startIdx = finalIdx
         var skipBytes = 0L
         while (startIdx > 0) {
           val cur = resolvedCat.entries[startIdx]
@@ -2071,15 +2126,47 @@ object Rar5Archive {
           startIdx--
           val prev = resolvedCat.entries[startIdx]
           if (!prev.isDir && prev.method != 0 && prev.redirectCopyTarget == null) {
-            skipBytes += prev.unpackedSize.coerceAtLeast(0L)
-            if (skipBytes > MAX_SOLID_SKIP_BYTES) {
+            val declared = prev.unpackedSize.coerceAtLeast(0L)
+            if (!prev.unknownUnpackedSize && declared > MAX_SOLID_SKIP_BYTES - skipBytes) {
               throw IOException(
                 "Solid RAR5 block exceeds ${MAX_SOLID_SKIP_BYTES shr 20} MB random-access preview limit — extract the archive first",
               )
             }
+            if (!prev.unknownUnpackedSize) skipBytes += declared
           }
         }
+      }
+
+      fun effectiveWindowFor(e: LogicalEntry): Long {
+        if (e.isDir || e.method == 0 || e.redirectCopyTarget != null) return 0L
+        val w =
+          if (!e.isSolid && !e.unknownUnpackedSize && e.windowSize > e.unpackedSize) {
+            e.unpackedSize
+          } else {
+            e.windowSize
+          }
+        return maxOf(w, 256L shl 10)
+      }
+
+      var maxWinNeeded = 0L
+      for (idx in startIdx..finalIdx) {
+        val w = effectiveWindowFor(resolvedCat.entries[idx])
+        if (w > maxWinNeeded) maxWinNeeded = w
+      }
+      val perCap = minOf(MAX_DICTIONARY_BYTES, ArchiveMemoryBudget.maxPerDecoderBytes())
+      if (maxWinNeeded > perCap) {
+        throw ArchiveErrorException(
+          kind = ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT,
+          message =
+            "RAR5 dictionary requires ${maxWinNeeded ushr 20} MB (limit ${perCap ushr 20} MB)",
+          detail = "${perCap ushr 20}",
+        )
+      }
+      lease = if (maxWinNeeded > 0L) ArchiveMemoryBudget.acquire(maxWinNeeded) else null
+
+      if (finalTarget.isSolid && finalTarget.method != 0) {
         val discard = ByteArray(64 * 1024)
+        var actualSkipped = 0L
         for (idx in startIdx until finalIdx) {
           val pre = resolvedCat.entries[idx]
           if (pre.isDir || pre.method == 0 || pre.redirectCopyTarget != null) continue
@@ -2094,7 +2181,14 @@ object Rar5Archive {
             .use { preStream ->
               while (true) {
                 if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Cancelled")
-                if (preStream.read(discard) < 0) break
+                val n = preStream.read(discard)
+                if (n < 0) break
+                actualSkipped += n
+                if (actualSkipped > MAX_SOLID_SKIP_BYTES) {
+                  throw IOException(
+                    "Solid RAR5 block exceeds ${MAX_SOLID_SKIP_BYTES shr 20} MB random-access preview limit — extract the archive first",
+                  )
+                }
               }
             }
         }
@@ -2109,21 +2203,52 @@ object Rar5Archive {
           verifyChecksum = true,
           existingBudgetLease = lease,
         )
-      if (lease == null) return stream
-      transferredLease = true
+      transferredOwnership = true
       return object : FilterInputStream(stream) {
         override fun close() {
           try {
             super.close()
           } finally {
-            lease.close()
+            decompressor.close()
+            lease?.close()
+            resolvedCat.wipeSecrets()
           }
         }
       }
     } finally {
-      if (!transferredLease) lease?.close()
+      if (!transferredOwnership) {
+        decompressor.close()
+        lease?.close()
+        resolvedCat.wipeSecrets()
+      }
     }
   }
+
+  private enum class VolumeMultiState {
+    SINGLE,
+    PLAIN_MULTIVOL,
+    HEADER_ENCRYPTED,
+  }
+
+  private fun inspectMultiVolumeState(file: File): VolumeMultiState =
+    try {
+      RandomAccessFile(file, "r").use { raf ->
+        val start = findRar5HeaderStart(raf, file.name, allowSfxScan = true)
+        raf.seek(start)
+        val hdr = readBlockHeader(raf, null, file.path, passwordSupplied = false)
+        when (hdr.type) {
+          BLOCK_ARC -> {
+            val arcFlags = hdr.body.readVint()
+            if ((arcFlags and ARC_MULTIVOL) != 0L) VolumeMultiState.PLAIN_MULTIVOL
+            else VolumeMultiState.SINGLE
+          }
+          BLOCK_ENCRYPT -> VolumeMultiState.HEADER_ENCRYPTED
+          else -> VolumeMultiState.SINGLE
+        }
+      }
+    } catch (_: Exception) {
+      VolumeMultiState.SINGLE
+    }
 
   /** Total byte size across all resolved volumes of [rawFile]. */
   fun totalVolumeBytes(rawFile: File): Long {
@@ -2132,13 +2257,17 @@ object Rar5Archive {
     }
     val first = resolveFirstVolumeFile(rawFile)
     var total = first.length().coerceAtLeast(0L)
+    val multiState = inspectMultiVolumeState(first)
+    if (multiState == VolumeMultiState.SINGLE) return total
     var cur = first
     var preferOld = false
     var count = 1
     while (count < MAX_VOLUMES) {
       val nextPair = runCatching { locateNextVolume(cur, preferOld) }.getOrNull() ?: break
       val nextFile = nextPair.first
-      if (nextFile == cur || !nextFile.isFile) break
+      if (nextFile == cur || !FileInfo.isRegularFileNoFollow(nextFile.path)) break
+      if (multiState == VolumeMultiState.HEADER_ENCRYPTED && !isHeaderEncryptedRar5Volume(nextFile))
+        break
       total =
         if (Long.MAX_VALUE - total < nextFile.length()) Long.MAX_VALUE
         else total + nextFile.length()

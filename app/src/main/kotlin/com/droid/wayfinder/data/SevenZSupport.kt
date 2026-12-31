@@ -5,6 +5,7 @@ package com.droid.wayfinder.data
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.EOFException
 import java.io.File
 import java.io.FilterInputStream
@@ -54,6 +55,24 @@ object SevenZSupport {
 
   /** Hard ceiling on raw 7z `NextHeader` metadata size (32 MiB). */
   private const val MAX_HEADER_BYTES: Long = 32L shl 20
+
+  /**
+   * Hard ceiling on preceding solid-folder bytes skipped during random-access preview/read (256
+   * MiB).
+   */
+  const val MAX_SOLID_SKIP_BYTES: Long = 256L shl 20
+
+  /**
+   * Opened [SevenZFile] bundled with post-decrypt header inspection metadata so `-mhe=on` archives
+   * lease their true folder dictionary budget and enforce solid-folder random-access skip limits.
+   */
+  class OpenedSevenZ(
+    val file: SevenZFile,
+    val maxEstimatedDictBytes: Long,
+    val folderByOrdinal: IntArray,
+  ) : Closeable {
+    override fun close() = file.close()
+  }
 
   /**
    * Hard ceiling on `7zAES` SHA-256 key-stretching exponent (`2^22` = 4,194,304 iterations;
@@ -243,6 +262,13 @@ object SevenZSupport {
       }
 
       fun readBitSet(count: Int): BooleanArray {
+        if (count < 0 || count > ZipFileSystem.MAX_ENTRIES) {
+          throw IOException("Invalid 7z bitset length ($count)")
+        }
+        val bytesNeeded = (count.toLong() + 7L) / 8L
+        if (bytesNeeded > remaining.toLong()) {
+          throw EOFException("Truncated 7z bitset ($count bits)")
+        }
         val bits = BooleanArray(count)
         var mask = 0
         var cur = 0
@@ -258,6 +284,9 @@ object SevenZSupport {
       }
 
       fun readAllOrBitSet(count: Int): BooleanArray {
+        if (count < 0 || count > ZipFileSystem.MAX_ENTRIES) {
+          throw IOException("Invalid 7z bitset length ($count)")
+        }
         val allDefined = readByte()
         return if (allDefined != 0) BooleanArray(count) { true } else readBitSet(count)
       }
@@ -267,6 +296,7 @@ object SevenZSupport {
       val headerEncrypted: Boolean,
       val encryptedOrdinals: Set<Int>,
       val maxEstimatedDictBytes: Long,
+      val folderByOrdinal: IntArray = IntArray(0),
     )
 
     fun inspect(
@@ -274,7 +304,9 @@ object SevenZSupport {
       archivePath: String,
       password: String?,
       nextHeader: ByteArray,
+      maxMemBytes: Long = ArchiveMemoryBudget.maxPerDecoderBytes(),
     ): InspectionResult {
+      val effectiveMaxMem = minOf(maxMemBytes, ArchiveMemoryBudget.maxPerDecoderBytes())
       if (nextHeader.isEmpty()) {
         return InspectionResult(
           headerEncrypted = false,
@@ -284,7 +316,7 @@ object SevenZSupport {
       }
       val firstNid = nextHeader[0].toInt() and 0xFF
       if (firstNid == NID_HEADER) {
-        return parsePlainHeader(nextHeader, headerEncrypted = false)
+        return parsePlainHeader(nextHeader, headerEncrypted = false, maxMemBytes = effectiveMaxMem)
       }
       if (firstNid != NID_ENCODED_HEADER) {
         return InspectionResult(
@@ -304,7 +336,7 @@ object SevenZSupport {
         } catch (e: IOException) {
           throw e
         }
-      validateFolders(encStreams.folders)
+      validateFolders(encStreams.folders, effectiveMaxMem)
 
       val headerFolder =
         encStreams.folders.firstOrNull()
@@ -326,12 +358,20 @@ object SevenZSupport {
       // validate EVERY inner folder coder before SevenZFile ever opens!
       val plainHeader =
         try {
-          decodeEncodedHeaderFolder(file, encStreams, headerFolder, password)
+          decodeEncodedHeaderFolder(file, encStreams, headerFolder, password, effectiveMaxMem)
         } catch (e: ArchiveErrorException) {
           throw e
         } catch (e: ZipPasswordRequiredException) {
           throw e
-        } catch (e: Throwable) {
+        } catch (e: OutOfMemoryError) {
+          throw ArchiveErrorException(
+            kind = ArchiveErrorKind.ARCHIVE_OUT_OF_MEMORY,
+            message = "Not enough memory to open this archive",
+            cause = e,
+          )
+        } catch (e: Error) {
+          throw e
+        } catch (e: Exception) {
           if (headerEncrypted) {
             throw ZipPasswordRequiredException(
                 archivePath = archivePath,
@@ -348,12 +388,17 @@ object SevenZSupport {
         }
         throw IOException("Corrupted 7z decoded metadata header")
       }
-      return parsePlainHeader(plainHeader, headerEncrypted = headerEncrypted)
+      return parsePlainHeader(
+        plainHeader,
+        headerEncrypted = headerEncrypted,
+        maxMemBytes = effectiveMaxMem,
+      )
     }
 
     private fun parsePlainHeader(
       plainHeader: ByteArray,
       headerEncrypted: Boolean,
+      maxMemBytes: Long,
     ): InspectionResult {
       val c = ByteCursor(plainHeader)
       if (c.readByte() != NID_HEADER) {
@@ -363,6 +408,7 @@ object SevenZSupport {
       var maxDict = 4L shl 20
       var folderHasAes = BooleanArray(0)
       val encryptedOrdinals = HashSet<Int>()
+      var folderByOrdinal = IntArray(0)
 
       while (c.remaining > 0) {
         val nid = c.readByte()
@@ -378,12 +424,12 @@ object SevenZSupport {
           }
           NID_ADDITIONAL_STREAMS_INFO -> {
             val add = parseStreamsInfo(c)
-            val (_, addDict) = validateFolders(add.folders)
+            val (_, addDict) = validateFolders(add.folders, maxMemBytes)
             if (addDict > maxDict) maxDict = addDict
           }
           NID_MAIN_STREAMS_INFO -> {
             val ms = parseStreamsInfo(c)
-            val (aesFlags, dict) = validateFolders(ms.folders)
+            val (aesFlags, dict) = validateFolders(ms.folders, maxMemBytes)
             folderHasAes = aesFlags
             if (dict > maxDict) maxDict = dict
             mainStreams = ms
@@ -409,7 +455,8 @@ object SevenZSupport {
               }
             }
             val ms = mainStreams
-            if (ms != null && folderHasAes.any { it }) {
+            if (ms != null) {
+              val foldersMap = IntArray(numFiles) { -1 }
               val subCounts = ms.numUnpackStreamsInFolders
               var curFolder = 0
               var remInFolder = if (subCounts.isNotEmpty()) subCounts[0] else 0
@@ -419,11 +466,15 @@ object SevenZSupport {
                   curFolder++
                   remInFolder = if (curFolder < subCounts.size) subCounts[curFolder] else 0
                 }
-                if (curFolder < folderHasAes.size && folderHasAes[curFolder]) {
-                  encryptedOrdinals += entryIdx
+                if (curFolder < subCounts.size) {
+                  foldersMap[entryIdx] = curFolder
+                  if (curFolder < folderHasAes.size && folderHasAes[curFolder]) {
+                    encryptedOrdinals += entryIdx
+                  }
                 }
                 remInFolder--
               }
+              folderByOrdinal = foldersMap
             }
           }
           else -> break
@@ -432,7 +483,8 @@ object SevenZSupport {
       return InspectionResult(
         headerEncrypted = headerEncrypted,
         encryptedOrdinals = encryptedOrdinals,
-        maxEstimatedDictBytes = maxDict.coerceAtMost(ArchiveMemoryBudget.maxPerDecoderBytes()),
+        maxEstimatedDictBytes = maxDict.coerceAtMost(maxMemBytes),
+        folderByOrdinal = folderByOrdinal,
       )
     }
 
@@ -470,11 +522,14 @@ object SevenZSupport {
 
       if (nid == NID_UNPACK_INFO) {
         val parsedFolders = ArrayList<ParsedFolder>()
+        var sawFolders = false
         while (true) {
           val sub = c.readByte()
           when (sub) {
             NID_END -> break
             NID_FOLDER -> {
+              if (sawFolders) throw IOException("Duplicate 7z folder block")
+              sawFolders = true
               val numFoldersLong = c.readUint64()
               if (numFoldersLong < 0L || numFoldersLong > MAX_PARSED_FOLDERS) {
                 throw IOException("Invalid 7z folder count ($numFoldersLong)")
@@ -515,10 +570,15 @@ object SevenZSupport {
           when (sub) {
             NID_END -> break
             NID_NUM_UNPACK_STREAM -> {
+              var totalSubstreams = 0L
               for (i in folders.indices) {
                 val cnt = c.readUint64()
                 if (cnt < 0L || cnt > ZipFileSystem.MAX_ENTRIES.toLong()) {
                   throw IOException("Invalid 7z substream count ($cnt)")
+                }
+                totalSubstreams += cnt
+                if (totalSubstreams > ZipFileSystem.MAX_ENTRIES.toLong()) {
+                  throw IOException("This 7z archive has too many substreams ($totalSubstreams)")
                 }
                 numUnpackStreams[i] = cnt.toInt()
               }
@@ -532,13 +592,16 @@ object SevenZSupport {
               }
             }
             NID_CRC -> {
-              var numDigests = 0
+              var numDigests = 0L
               for (i in folders.indices) {
                 if (numUnpackStreams[i] != 1 || !folders[i].hasCrc) {
-                  numDigests += numUnpackStreams[i]
+                  numDigests += numUnpackStreams[i].toLong()
+                  if (numDigests > ZipFileSystem.MAX_ENTRIES.toLong()) {
+                    throw IOException("This 7z archive has too many CRC digests ($numDigests)")
+                  }
                 }
               }
-              val defined = c.readAllOrBitSet(numDigests)
+              val defined = c.readAllOrBitSet(numDigests.toInt())
               for (d in defined) if (d) c.readUint32Le()
             }
             else -> throw IOException("Unexpected 7z SubStreamsInfo NID ($sub)")
@@ -612,13 +675,37 @@ object SevenZSupport {
       return ParsedFolder(coders, bindPairs, packedIndices, totalOut.toInt())
     }
 
-    private fun validateFolders(folders: List<ParsedFolder>): Pair<BooleanArray, Long> {
+    private fun estimateCoderMemoryBytes(coder: ParsedCoder): Long =
+      when {
+        coder.id.contentEquals(LZMA2_CODER_ID) -> {
+          val props = coder.props
+          if (props != null && props.isNotEmpty()) estimateLzma2DictBytes(props[0].toInt() and 0xFF)
+          else 4L shl 20
+        }
+        coder.id.contentEquals(LZMA_CODER_ID) -> {
+          val props = coder.props
+          if (props != null && props.size >= 5) {
+            ByteBuffer.wrap(props, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+          } else {
+            4L shl 20
+          }
+        }
+        coder.id.contentEquals(BZIP2_CODER_ID) -> 4L shl 20
+        coder.id.contentEquals(DEFLATE_CODER_ID) || coder.id.contentEquals(AES_CODER_ID) ->
+          64L shl 10
+        else -> 0L
+      }
+
+    private fun validateFolders(
+      folders: List<ParsedFolder>,
+      maxAllowedDict: Long = ArchiveMemoryBudget.maxPerDecoderBytes(),
+    ): Pair<BooleanArray, Long> {
       val folderHasAes = BooleanArray(folders.size)
       var maxDictBytes = 4L shl 20
-      val maxAllowedDict = ArchiveMemoryBudget.maxPerDecoderBytes()
 
       for (fIdx in folders.indices) {
         val folder = folders[fIdx]
+        var folderMemBytes = 0L
         for (coder in folder.coders) {
           if (coder.numIn != 1L || coder.numOut != 1L || coder.id.contentEquals(BCJ2_CODER_ID)) {
             throw ArchiveErrorException(
@@ -652,22 +739,24 @@ object SevenZSupport {
               message = "This 7z archive uses $label compression, which isn't supported yet",
               detail = label,
             )
-          } else if (
-            coder.id.contentEquals(LZMA2_CODER_ID) &&
-              coder.props != null &&
-              coder.props.isNotEmpty()
-          ) {
-            val d = estimateLzma2DictBytes(coder.props[0].toInt() and 0xFF)
-            if (d > maxDictBytes) maxDictBytes = d
-          } else if (
-            coder.id.contentEquals(LZMA_CODER_ID) && coder.props != null && coder.props.size >= 5
-          ) {
-            val d =
-              ByteBuffer.wrap(coder.props, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and
-                0xFFFFFFFFL
-            if (d > maxDictBytes) maxDictBytes = d
+          }
+          val coderMem = estimateCoderMemoryBytes(coder)
+          folderMemBytes =
+            if (Long.MAX_VALUE - folderMemBytes < coderMem) {
+              Long.MAX_VALUE
+            } else {
+              folderMemBytes + coderMem
+            }
+          if (folderMemBytes > maxAllowedDict) {
+            throw ArchiveErrorException(
+              kind = ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT,
+              message =
+                "7z folder dictionary requires ${(folderMemBytes + (1L shl 20) - 1L) ushr 20} MB (limit ${maxAllowedDict ushr 20} MB)",
+              detail = "${maxAllowedDict ushr 20}",
+            )
           }
         }
+        if (folderMemBytes > maxDictBytes) maxDictBytes = folderMemBytes
       }
       return folderHasAes to maxDictBytes.coerceAtMost(maxAllowedDict)
     }
@@ -677,6 +766,7 @@ object SevenZSupport {
       streams: ParsedStreamsInfo,
       folder: ParsedFolder,
       password: String?,
+      maxMemBytes: Long = ArchiveMemoryBudget.maxPerDecoderBytes(),
     ): ByteArray {
       if (streams.packSizes.isEmpty() || folder.packedIndices.size != 1) {
         throw IOException("Unsupported 7z encoded header layout")
@@ -691,10 +781,17 @@ object SevenZSupport {
       ) {
         throw IOException("7z encoded header exceeds safety limit")
       }
-      val fileOff = SIGNATURE_HEADER_BYTES.toLong() + streams.packPos
-      if (fileOff < SIGNATURE_HEADER_BYTES || fileOff + packSize > file.length()) {
+      val fileLen = file.length()
+      val availableAfterSig = fileLen - SIGNATURE_HEADER_BYTES.toLong()
+      if (
+        streams.packPos < 0L ||
+          availableAfterSig < 0L ||
+          streams.packPos > availableAfterSig ||
+          packSize > availableAfterSig - streams.packPos
+      ) {
         throw IOException("Truncated 7z encoded header stream")
       }
+      val fileOff = SIGNATURE_HEADER_BYTES.toLong() + streams.packPos
       val rawPacked = ByteArray(packSize.toInt())
       RandomAccessFile(file, "r").use { raf ->
         raf.seek(fileOff)
@@ -711,32 +808,74 @@ object SevenZSupport {
       }
       if (chainOrder.isEmpty()) throw IOException("Empty 7z encoded header coder chain")
 
-      val maxMemBytes = ArchiveMemoryBudget.maxPerDecoderBytes()
-      var stream: InputStream = ByteArrayInputStream(rawPacked)
-      try {
-        for (coderIdx in chainOrder) {
-          val coder = folder.coders[coderIdx]
-          val outSize = folder.unpackSizes.getOrElse(coderIdx) { finalUnpackSize }
-          stream = wrapHeaderCoderStream(stream, coder, outSize, password, maxMemBytes)
+      var cumulativeMemBytes = 0L
+      for (coderIdx in chainOrder) {
+        val coder = folder.coders[coderIdx]
+        val outSize = folder.unpackSizes.getOrElse(coderIdx) { finalUnpackSize }
+        if (outSize < 0L || outSize > MAX_HEADER_BYTES + 16L) {
+          throw IOException("7z encoded header exceeds safety limit")
         }
-        val expected = finalUnpackSize.toInt()
-        val out = ByteArray(expected)
-        var off = 0
-        while (off < expected) {
-          val n = stream.read(out, off, expected - off)
-          if (n < 0) throw EOFException("Truncated 7z decoded header")
-          off += n
-        }
-        if (folder.hasCrc) {
-          val actualCrc = CRC32().apply { update(out) }.value
-          if (actualCrc != folder.crc) {
-            throw IOException("Corrupted 7z decoded header (CRC mismatch)")
+        val coderMem = estimateCoderMemoryBytes(coder)
+        cumulativeMemBytes =
+          if (Long.MAX_VALUE - cumulativeMemBytes < coderMem) {
+            Long.MAX_VALUE
+          } else {
+            cumulativeMemBytes + coderMem
           }
+        if (cumulativeMemBytes > maxMemBytes) {
+          throw ArchiveErrorException(
+            kind = ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT,
+            message = "7z header dictionary exceeds memory safety limit",
+            detail = "${maxMemBytes shr 20}",
+          )
         }
-        return out
-      } finally {
-        runCatching { stream.close() }
       }
+
+      ArchiveMemoryBudget.acquire(cumulativeMemBytes.coerceAtLeast(1L shl 20)).use {
+        var stream: InputStream = ByteArrayInputStream(rawPacked)
+        try {
+          for (coderIdx in chainOrder) {
+            val coder = folder.coders[coderIdx]
+            val outSize = folder.unpackSizes.getOrElse(coderIdx) { finalUnpackSize }
+            stream = wrapHeaderCoderStream(stream, coder, outSize, password, maxMemBytes)
+          }
+          val expected = finalUnpackSize.toInt()
+          val out = ByteArray(expected)
+          var off = 0
+          while (off < expected) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Cancelled")
+            val n = stream.read(out, off, expected - off)
+            if (n < 0) throw EOFException("Truncated 7z decoded header")
+            off += n
+          }
+          if (folder.hasCrc) {
+            val actualCrc = CRC32().apply { update(out) }.value
+            if (actualCrc != folder.crc) {
+              throw IOException("Corrupted 7z decoded header (CRC mismatch)")
+            }
+          }
+          return out
+        } finally {
+          runCatching { stream.close() }
+        }
+      }
+    }
+
+    private fun readBoundedHeaderBytes(input: InputStream, maxBytes: Long): ByteArray {
+      val out = ByteArrayOutputStream()
+      val buf = ByteArray(16 * 1024)
+      var total = 0L
+      while (true) {
+        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Cancelled")
+        val n = input.read(buf)
+        if (n < 0) break
+        total += n
+        if (total > maxBytes) {
+          throw IOException("7z encoded header exceeds safety limit")
+        }
+        out.write(buf, 0, n)
+      }
+      return out.toByteArray()
     }
 
     private fun wrapHeaderCoderStream(
@@ -774,7 +913,7 @@ object SevenZSupport {
               Cipher.getInstance("AES/CBC/NoPadding").apply {
                 init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
               }
-            val encBytes = input.readBytes()
+            val encBytes = readBoundedHeaderBytes(input, MAX_HEADER_BYTES + 16L)
             if (encBytes.size % 16 != 0) throw IOException("Unaligned 7zAES stream")
             val dec = if (encBytes.isEmpty()) ByteArray(0) else cipher.doFinal(encBytes)
             val len = minOf(dec.size.toLong(), unpackSize.coerceAtLeast(0L)).toInt()
@@ -812,7 +951,18 @@ object SevenZSupport {
           }
           LZMA2InputStream(input, dict.toInt().coerceAtLeast(LZMA2Options.DICT_SIZE_MIN))
         }
-        coder.id.contentEquals(DEFLATE_CODER_ID) -> InflaterInputStream(input, Inflater(true))
+        coder.id.contentEquals(DEFLATE_CODER_ID) -> {
+          val inf = Inflater(true)
+          object : InflaterInputStream(input, inf) {
+            override fun close() {
+              try {
+                super.close()
+              } finally {
+                inf.end()
+              }
+            }
+          }
+        }
         coder.id.contentEquals(BZIP2_CODER_ID) -> BZip2CompressorInputStream(input)
         else -> {
           val label = friendlyCodecName(coder.id)
@@ -966,61 +1116,7 @@ object SevenZSupport {
       if (nextCrc.value != expectedNextCrc) {
         throw IOException("Corrupted 7z metadata header (CRC mismatch)")
       }
-      checkAesCyclesInHeaderBytes(nextHeader)
       return nextHeader
-    }
-  }
-
-  internal fun containsAesCoderBytes(header: ByteArray): Boolean {
-    var i = 0
-    val limit = header.size - 5
-    while (i <= limit) {
-      if (
-        header[i + 1] == 0x06.toByte() &&
-          header[i + 2] == 0xF1.toByte() &&
-          header[i + 3] == 0x07.toByte() &&
-          header[i + 4] == 0x01.toByte() &&
-          ((header[i].toInt() and 0x3F) == 0x24)
-      ) {
-        return true
-      }
-      i++
-    }
-    return false
-  }
-
-  /**
-   * Scans raw 7z header bytes for `7zAES` coder descriptors (`[flags, 0x06, 0xF1, 0x07, 0x01,
-   * propsLen, props0]`) and rejects any `numCyclesPower` in `23..62`. (Decoded headers are
-   * additionally checked by [SevenZInspector.validateAndInspect] so compressed `-mhc=on` headers
-   * can never bypass this cap.)
-   */
-  internal fun checkAesCyclesInHeaderBytes(header: ByteArray) {
-    var i = 0
-    val limit = header.size - 6
-    while (i <= limit) {
-      if (
-        header[i + 1] == 0x06.toByte() &&
-          header[i + 2] == 0xF1.toByte() &&
-          header[i + 3] == 0x07.toByte() &&
-          header[i + 4] == 0x01.toByte()
-      ) {
-        val flags = header[i].toInt() and 0xFF
-        if ((flags and 0x3F) == 0x24) {
-          val propsLen = header[i + 5].toInt() and 0xFF
-          if (propsLen in 1..34 && i + 6 < header.size) {
-            val cycles = header[i + 6].toInt() and 0x3F
-            if (cycles > MAX_AES_CYCLES_POWER && cycles != 63) {
-              throw ArchiveErrorException(
-                kind = ArchiveErrorKind.ARCHIVE_KDF_LIMIT,
-                message = "7z encryption iteration count (2^$cycles) exceeds safety limit",
-                detail = cycles.toString(),
-              )
-            }
-          }
-        }
-      }
-      i++
     }
   }
 
@@ -1041,10 +1137,18 @@ object SevenZSupport {
         return it
       }
     }
-    val nextHeader = readValidatedNextHeader(file)
-    if (nextHeader.isEmpty()) return EncryptionProbe(false, emptySet())
     val inspected =
-      SevenZHeaderInspector.inspect(file, file.path, password = null, nextHeader = nextHeader)
+      try {
+        val nextHeader = readValidatedNextHeader(file)
+        if (nextHeader.isEmpty()) return EncryptionProbe(false, emptySet())
+        SevenZHeaderInspector.inspect(file, file.path, password = null, nextHeader = nextHeader)
+      } catch (e: OutOfMemoryError) {
+        throw ArchiveErrorException(
+          kind = ArchiveErrorKind.ARCHIVE_OUT_OF_MEMORY,
+          message = "Not enough memory to open this archive",
+          cause = e,
+        )
+      }
     val res =
       EncryptionProbe(
         headerEncrypted = inspected.headerEncrypted,
@@ -1053,6 +1157,74 @@ object SevenZSupport {
       )
     synchronized(probeCache) { probeCache[key] = res }
     return res
+  }
+
+  /**
+   * Opens [file] as an [OpenedSevenZ] carrying the post-decrypt folder dictionary estimate and
+   * entry-to-folder mapping (for `-mhe=on` global memory leasing and solid random-access bounds).
+   */
+  fun openSevenZWithEstimate(
+    file: File,
+    archivePath: String,
+    password: String?,
+    maxMemoryLimitKb: Int = ArchiveMemoryBudget.maxPerDecoderKb(),
+  ): OpenedSevenZ {
+    val maxMemBytes = maxMemoryLimitKb.toLong() shl 10
+    val inspected =
+      try {
+        val nextHeader = readValidatedNextHeader(file)
+        SevenZHeaderInspector.inspect(
+          file = file,
+          archivePath = archivePath,
+          password = password,
+          nextHeader = nextHeader,
+          maxMemBytes = maxMemBytes,
+        )
+      } catch (e: OutOfMemoryError) {
+        throw ArchiveErrorException(
+          kind = ArchiveErrorKind.ARCHIVE_OUT_OF_MEMORY,
+          message = "Not enough memory to open this archive",
+          cause = e,
+        )
+      }
+    val sz =
+      try {
+        openRawSevenZ(file, password, maxMemoryLimitKb)
+      } catch (e: PasswordRequiredException) {
+        throw ZipPasswordRequiredException(
+            archivePath = archivePath,
+            wrongPassword = password != null,
+          )
+          .also { it.initCause(e) }
+      } catch (e: MemoryLimitException) {
+        throw ArchiveErrorException(
+          kind = ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT,
+          message =
+            "7z dictionary requires ${e.memoryNeeded / 1024} MB (limit ${maxMemoryLimitKb / 1024} MB)",
+          detail = "${maxMemoryLimitKb / 1024}",
+          cause = e,
+        )
+      } catch (e: OutOfMemoryError) {
+        throw ArchiveErrorException(
+          kind = ArchiveErrorKind.ARCHIVE_OUT_OF_MEMORY,
+          message = "Not enough memory to open this archive",
+          cause = e,
+        )
+      } catch (e: Throwable) {
+        if (password != null && runCatching { isHeaderEncrypted(file) }.getOrDefault(false)) {
+          throw ZipPasswordRequiredException(
+              archivePath = archivePath,
+              wrongPassword = true,
+            )
+            .also { it.initCause(e) }
+        }
+        throw translateOpenError(e)
+      }
+    return OpenedSevenZ(
+      file = sz,
+      maxEstimatedDictBytes = inspected.maxEstimatedDictBytes,
+      folderByOrdinal = inspected.folderByOrdinal,
+    )
   }
 
   /**
@@ -1065,42 +1237,7 @@ object SevenZSupport {
     archivePath: String,
     password: String?,
     maxMemoryLimitKb: Int = ArchiveMemoryBudget.maxPerDecoderKb(),
-  ): SevenZFile {
-    val nextHeader = readValidatedNextHeader(file)
-    SevenZHeaderInspector.inspect(file, archivePath, password = password, nextHeader = nextHeader)
-    return try {
-      openRawSevenZ(file, password, maxMemoryLimitKb)
-    } catch (e: PasswordRequiredException) {
-      throw ZipPasswordRequiredException(
-          archivePath = archivePath,
-          wrongPassword = password != null,
-        )
-        .also { it.initCause(e) }
-    } catch (e: MemoryLimitException) {
-      throw ArchiveErrorException(
-        kind = ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT,
-        message =
-          "7z dictionary requires ${e.memoryNeeded / 1024} MB (limit ${maxMemoryLimitKb / 1024} MB)",
-        detail = "${maxMemoryLimitKb / 1024}",
-        cause = e,
-      )
-    } catch (e: OutOfMemoryError) {
-      throw ArchiveErrorException(
-        kind = ArchiveErrorKind.ARCHIVE_OUT_OF_MEMORY,
-        message = "Not enough memory to open this archive",
-        cause = e,
-      )
-    } catch (e: Throwable) {
-      if (password != null && runCatching { isHeaderEncrypted(file) }.getOrDefault(false)) {
-        throw ZipPasswordRequiredException(
-            archivePath = archivePath,
-            wrongPassword = true,
-          )
-          .also { it.initCause(e) }
-      }
-      throw translateOpenError(e)
-    }
-  }
+  ): SevenZFile = openSevenZWithEstimate(file, archivePath, password, maxMemoryLimitKb).file
 
   private fun translateOpenError(e: Throwable): IOException {
     if (e is ArchiveErrorException) return e
@@ -1211,7 +1348,8 @@ object SevenZSupport {
     targetInnerPath: String? = null,
   ) {
     val probe = probeEncryption(file)
-    openSevenZ(file, archivePath, password = password).use { sz ->
+    openSevenZWithEstimate(file, archivePath, password = password).use { opened ->
+      val sz = opened.file
       // For header-encrypted (-mhe=on) archives, openSevenZ already decrypted the header AND
       // validated its CRC-32; the password is now positively verified, so any downstream data
       // corruption must be reported as a damaged archive instead of "Incorrect password".
@@ -1252,7 +1390,7 @@ object SevenZSupport {
         archivePath = archivePath,
         targetInnerPath = targetInnerPath,
         passwordAlreadyVerified = headerAuthenticated,
-        estimatedDictBytes = probe.maxEstimatedFolderDictBytes,
+        estimatedDictBytes = opened.maxEstimatedDictBytes,
       )
     }
   }
@@ -1689,27 +1827,10 @@ object SevenZSupport {
     val rng = SecureRandom()
     val salt = ByteArray(16).also { rng.nextBytes(it) }
     val iv = ByteArray(16).also { rng.nextBytes(it) }
-    val pwUtf16Le = password.toByteArray(Charsets.UTF_16LE)
     var aesKey: ByteArray? = null
     var paddedHeader: ByteArray? = null
     try {
-      val md = MessageDigest.getInstance("SHA-256")
-      val counter = ByteArray(8)
-      val rounds = 1 shl DEFAULT_AES_CYCLES_POWER
-      for (r in 0 until rounds) {
-        if ((r and 0xFFF) == 0 && Thread.currentThread().isInterrupted) {
-          throw InterruptedIOException("Cancelled")
-        }
-        md.update(salt)
-        md.update(pwUtf16Le)
-        md.update(counter)
-        for (k in 0 until 8) {
-          val next = ((counter[k].toInt() and 0xFF) + 1) and 0xFF
-          counter[k] = next.toByte()
-          if (next != 0) break
-        }
-      }
-      val key = md.digest().also { aesKey = it }
+      val key = deriveAes256Key(password, salt, DEFAULT_AES_CYCLES_POWER).also { aesKey = it }
 
       RandomAccessFile(file, "rw").use { raf ->
         if (raf.length() < SIGNATURE_HEADER_BYTES) {
@@ -1809,7 +1930,6 @@ object SevenZSupport {
         raf.write(startPatch)
       }
     } finally {
-      pwUtf16Le.fill(0)
       aesKey?.fill(0)
       paddedHeader?.fill(0)
     }

@@ -37,6 +37,7 @@ internal class Rar4PpmdDecoder {
     // Reserve unit 0 (bytes 0..11) as sentinel NULL pointer.
     private const val HEAP_START = UNIT_SIZE
     private const val MAX_PPMD_MB = 64
+    private const val MAX_EOF_ZERO_READS = 8
 
     private val INIT_BIN_ESC =
       intArrayOf(
@@ -126,6 +127,7 @@ internal class Rar4PpmdDecoder {
     rcLow = 0L
     rcCode = 0L
     rcRange = MASK32
+    eofZeroReads = 0
     repeat(4) {
       val b = readByte()
       if (b < 0) throw IOException("Truncated RAR4 PPMd range coder header")
@@ -151,15 +153,28 @@ internal class Rar4PpmdDecoder {
     rcRange = (rcRange * (subHigh - subLow)) and MASK32
   }
 
+  private var eofZeroReads = 0
+
   private fun rcNormalize(readByte: () -> Int) {
     while (true) {
+      if (rcRange == 0L) throw IOException("Corrupted RAR4 PPMd range")
       val xor = (rcLow xor ((rcLow + rcRange) and MASK32)) and MASK32
       if (xor >= TOP) {
         if (rcRange >= BOT) break
         rcRange = (-rcLow and (BOT - 1L)) and MASK32
+        if (rcRange == 0L) throw IOException("Corrupted RAR4 PPMd range")
       }
       val b = readByte()
-      val byteVal = if (b < 0) 0L else (b and 0xFF).toLong()
+      val byteVal =
+        if (b < 0) {
+          if (++eofZeroReads > MAX_EOF_ZERO_READS) {
+            throw java.io.EOFException("Truncated RAR4 PPMd stream")
+          }
+          0L
+        } else {
+          eofZeroReads = 0
+          (b and 0xFF).toLong()
+        }
       rcCode = ((rcCode shl 8) or byteVal) and MASK32
       rcRange = (rcRange shl 8) and MASK32
       rcLow = (rcLow shl 8) and MASK32
@@ -1140,7 +1155,13 @@ internal class Rar4PpmdDecoder {
       val ns1 = ctxNumStats(pc)
       if (ns1 != 1) {
         if ((ns1 and 1) == 0) {
-          val expanded = expandUnits(ctxStats(pc), ns1 ushr 1)
+          val oldNu = ns1 ushr 1
+          if (ns1 >= 256 || oldNu >= UNITS_2_INDX.size) {
+            restartModelRare()
+            escCount = 0
+            return
+          }
+          val expanded = expandUnits(ctxStats(pc), oldNu)
           if (expanded == 0) {
             restartModelRare()
             escCount = 0
