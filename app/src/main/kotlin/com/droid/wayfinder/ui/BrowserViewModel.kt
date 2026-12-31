@@ -471,6 +471,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   private var oneDriveAuthJob: Job? = null
   private var dropboxAuthJob: Job? = null
   private var shortcutSyncJob: Job? = null
+  internal val isSyncingAppShortcuts: Boolean
+    get() = shortcutSyncJob?.isActive == true
+
   private val shortcutSyncMutex = kotlinx.coroutines.sync.Mutex()
   private val shortcutSyncGen = java.util.concurrent.atomic.AtomicLong(0L)
   private var externalDragRefreshJob: Job? = null

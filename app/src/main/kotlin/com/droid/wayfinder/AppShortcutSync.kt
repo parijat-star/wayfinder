@@ -35,6 +35,11 @@ import java.util.Collections
  * [AppShortcuts.ACTION_OPEN_SHORTCUT] intents.
  */
 object AppShortcutSync {
+  private val shortcutManagerLock = Any()
+
+  internal fun <T> withShortcutManagerLock(block: () -> T): T =
+    synchronized(shortcutManagerLock, block)
+
   /**
    * Tracks pinned shortcut IDs disabled in this process so re-enabling works reliably even on test
    * shadows (`ShadowShortcutManager`) that do not flip `ShortcutInfo.isEnabled` on
@@ -42,15 +47,19 @@ object AppShortcutSync {
    */
   private val disabledShortcutIds: MutableSet<String> = Collections.synchronizedSet(HashSet())
 
-  internal fun clearCachedStateForTests() {
-    disabledShortcutIds.clear()
-  }
+  internal fun clearCachedStateForTests() =
+    synchronized(shortcutManagerLock) {
+      disabledShortcutIds.clear()
+    }
 
-  fun maxShortcutCount(context: Context): Int = runCatching {
-    ShortcutManagerCompat.getMaxShortcutCountPerActivity(context)
-  }
-    .getOrDefault(AppShortcuts.MAX_SHORTCUTS)
-    .coerceIn(0, AppShortcuts.MAX_SHORTCUTS)
+  fun maxShortcutCount(context: Context): Int =
+    synchronized(shortcutManagerLock) {
+      runCatching {
+          ShortcutManagerCompat.getMaxShortcutCountPerActivity(context)
+        }
+        .getOrDefault(AppShortcuts.MAX_SHORTCUTS)
+        .coerceIn(0, AppShortcuts.MAX_SHORTCUTS)
+    }
 
   fun standardLabels(context: Context): StandardFolderLabels =
     StandardFolderLabels(
@@ -122,22 +131,23 @@ object AppShortcutSync {
     context: Context,
     specs: List<AppShortcutSpec>,
     updateDynamic: Boolean = true,
-  ): Boolean {
-    val cap = maxShortcutCount(context)
-    val allInfos = specs.associate { it.id to toShortcutInfo(context, it) }
-    val published =
-      if (updateDynamic) {
-        val dynamicShortcuts = specs.take(cap).mapNotNull { allInfos[it.id] }
-        runCatching {
-            ShortcutManagerCompat.setDynamicShortcuts(context, dynamicShortcuts)
-          }
-          .getOrDefault(false)
-      } else {
-        true
-      }
-    syncPinnedHomeScreenShortcuts(context, allInfos)
-    return published
-  }
+  ): Boolean =
+    synchronized(shortcutManagerLock) {
+      val cap = maxShortcutCount(context)
+      val allInfos = specs.associate { it.id to toShortcutInfo(context, it) }
+      val published =
+        if (updateDynamic) {
+          val dynamicShortcuts = specs.take(cap).mapNotNull { allInfos[it.id] }
+          runCatching {
+              ShortcutManagerCompat.setDynamicShortcuts(context, dynamicShortcuts)
+            }
+            .getOrDefault(false)
+        } else {
+          true
+        }
+      syncPinnedHomeScreenShortcuts(context, allInfos)
+      published
+    }
 
   internal data class PinnedShortcutEntry(
     val id: String,
@@ -150,22 +160,23 @@ object AppShortcutSync {
    * `ShortcutManagerCompat.getShortcuts(FLAG_MATCH_PINNED)`, falling back to
    * `ShortcutManager.pinnedShortcuts` when the platform/test shadow omits `FLAG_PINNED` flags.
    */
-  internal fun queryPinnedShortcuts(context: Context): List<PinnedShortcutEntry> {
-    val viaCompat = runCatching {
-      ShortcutManagerCompat.getShortcuts(context, ShortcutManagerCompat.FLAG_MATCH_PINNED).map {
-        PinnedShortcutEntry(it.id, it.intent, it.isEnabled)
+  internal fun queryPinnedShortcuts(context: Context): List<PinnedShortcutEntry> =
+    synchronized(shortcutManagerLock) {
+      val viaCompat = runCatching {
+        ShortcutManagerCompat.getShortcuts(context, ShortcutManagerCompat.FLAG_MATCH_PINNED).map {
+          PinnedShortcutEntry(it.id, it.intent, it.isEnabled)
+        }
       }
+        .getOrDefault(emptyList())
+      if (viaCompat.isNotEmpty()) return@synchronized viaCompat
+      val sm =
+        runCatching { context.getSystemService(android.content.pm.ShortcutManager::class.java) }
+          .getOrNull() ?: return@synchronized emptyList()
+      runCatching {
+          sm.pinnedShortcuts.map { PinnedShortcutEntry(it.id, it.intent, it.isEnabled) }
+        }
+        .getOrDefault(emptyList())
     }
-      .getOrDefault(emptyList())
-    if (viaCompat.isNotEmpty()) return viaCompat
-    val sm =
-      runCatching { context.getSystemService(android.content.pm.ShortcutManager::class.java) }
-        .getOrNull() ?: return emptyList()
-    return runCatching {
-        sm.pinnedShortcuts.map { PinnedShortcutEntry(it.id, it.intent, it.isEnabled) }
-      }
-      .getOrDefault(emptyList())
-  }
 
   private fun syncPinnedHomeScreenShortcuts(
     context: Context,
@@ -211,35 +222,36 @@ object AppShortcutSync {
   }
 
   /** Disables any home-screen pinned shortcuts referencing [paths] or folders beneath them. */
-  fun disablePinnedShortcutsForPaths(context: Context, paths: Collection<String>) {
-    if (paths.isEmpty()) return
-    val pinned = queryPinnedShortcuts(context)
-    if (pinned.isEmpty()) return
+  fun disablePinnedShortcutsForPaths(context: Context, paths: Collection<String>) =
+    synchronized(shortcutManagerLock) {
+      if (paths.isEmpty()) return@synchronized
+      val pinned = queryPinnedShortcuts(context)
+      if (pinned.isEmpty()) return@synchronized
 
-    val secretKey = IntentGuard.token(context)
-    val normalizedTargets = paths.map { FsPath.normalize(it) }
-    val directIds = normalizedTargets.mapTo(HashSet()) { AppShortcuts.shortcutId(it, secretKey) }
-    val toDisable =
-      pinned
-        .filter { sc ->
-          if (!sc.isEnabled && sc.id in disabledShortcutIds) return@filter false
-          if (sc.id in directIds) return@filter true
-          val scPath = runCatching {
-            sc.intent?.getStringExtra(AppShortcuts.EXTRA_SHORTCUT_PATH)
+      val secretKey = IntentGuard.token(context)
+      val normalizedTargets = paths.map { FsPath.normalize(it) }
+      val directIds = normalizedTargets.mapTo(HashSet()) { AppShortcuts.shortcutId(it, secretKey) }
+      val toDisable =
+        pinned
+          .filter { sc ->
+            if (!sc.isEnabled && sc.id in disabledShortcutIds) return@filter false
+            if (sc.id in directIds) return@filter true
+            val scPath = runCatching {
+              sc.intent?.getStringExtra(AppShortcuts.EXTRA_SHORTCUT_PATH)
+            }
+              .getOrNull()
+              ?.takeIf { it.isNotBlank() }
+              ?.let { FsPath.normalize(it) }
+            scPath != null && normalizedTargets.any { deleted -> FsPath.isWithin(deleted, scPath) }
           }
-            .getOrNull()
-            ?.takeIf { it.isNotBlank() }
-            ?.let { FsPath.normalize(it) }
-          scPath != null && normalizedTargets.any { deleted -> FsPath.isWithin(deleted, scPath) }
-        }
-        .map { it.id }
+          .map { it.id }
 
-    if (toDisable.isNotEmpty()) {
-      val msg = context.getString(R.string.shortcut_disabled_unavailable)
-      runCatching { ShortcutManagerCompat.disableShortcuts(context, toDisable, msg) }
-      disabledShortcutIds.addAll(toDisable)
+      if (toDisable.isNotEmpty()) {
+        val msg = context.getString(R.string.shortcut_disabled_unavailable)
+        runCatching { ShortcutManagerCompat.disableShortcuts(context, toDisable, msg) }
+        disabledShortcutIds.addAll(toDisable)
+      }
     }
-  }
 
   internal fun defaultStandardPinPaths(primaryStorageRoot: String): List<String> =
     listOf("Download", "Documents", "Pictures", "Music", "Movies")

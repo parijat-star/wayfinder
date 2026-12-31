@@ -11,6 +11,10 @@ import androidx.compose.ui.graphics.luminance
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.AppShortcutSync
@@ -51,17 +55,41 @@ import org.robolectric.annotation.Config
 class AppShortcutsIntegrationTest {
   private var h: VmHarness? = null
   private var h2: VmHarness? = null
+  private val extraStores = mutableListOf<ViewModelStore>()
+
+  private fun newManagedVm(app: Application, handle: SavedStateHandle): BrowserViewModel {
+    val store = ViewModelStore().also { extraStores += it }
+    val factory =
+      object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T =
+          BrowserViewModel(app, handle) as T
+      }
+    return ViewModelProvider(store, factory)[BrowserViewModel::class.java]
+  }
+
+  private fun dynamicShortcuts(app: Application): List<ShortcutInfoCompat> =
+    AppShortcutSync.withShortcutManagerLock {
+      ShortcutManagerCompat.getDynamicShortcuts(app)
+    }
+
+  private fun requestPinShortcut(app: Application, shortcut: ShortcutInfoCompat): Boolean =
+    AppShortcutSync.withShortcutManagerLock {
+      ShortcutManagerCompat.requestPinShortcut(app, shortcut, null)
+    }
 
   @Before
   fun setUp() {
     MainActivity.hasAccessOverride = { true }
     val app = ApplicationProvider.getApplicationContext<Application>()
-    ShortcutManagerCompat.removeAllDynamicShortcuts(app)
+    AppShortcutSync.withShortcutManagerLock { ShortcutManagerCompat.removeAllDynamicShortcuts(app) }
     AppShortcutSync.clearCachedStateForTests()
   }
 
   @After
   fun tearDown() {
+    extraStores.forEach { it.clear() }
+    extraStores.clear()
     h2?.close()
     h2 = null
     h?.close()
@@ -101,10 +129,10 @@ class AppShortcutsIntegrationTest {
 
     val harness = VmHarness().also { h = it }
     harness.until(what = "dynamic shortcuts published") {
-      ShortcutManagerCompat.getDynamicShortcuts(harness.app).size == 5
+      dynamicShortcuts(harness.app).size == 5
     }
 
-    val published = ShortcutManagerCompat.getDynamicShortcuts(harness.app).sortedBy { it.rank }
+    val published = dynamicShortcuts(harness.app).sortedBy { it.rank }
     assertEquals(
       listOf("Downloads", "Documents", "Pictures", "Music", "Movies"),
       published.map { it.shortLabel.toString() },
@@ -150,7 +178,7 @@ class AppShortcutsIntegrationTest {
 
     val harness = VmHarness().also { h = it }
     harness.until(what = "initial shortcuts published") {
-      ShortcutManagerCompat.getDynamicShortcuts(harness.app).size == 5
+      dynamicShortcuts(harness.app).size == 5
     }
 
     harness.vm.pin(readme.path)
@@ -159,11 +187,11 @@ class AppShortcutsIntegrationTest {
     repeat(6) { harness.vm.movePin(readme.path, -1) }
 
     harness.until(what = "custom folder promoted to rank 0 and file skipped") {
-      val list = ShortcutManagerCompat.getDynamicShortcuts(harness.app).sortedBy { it.rank }
+      val list = dynamicShortcuts(harness.app).sortedBy { it.rank }
       list.firstOrNull()?.shortLabel?.toString() == "Projects"
     }
 
-    val published = ShortcutManagerCompat.getDynamicShortcuts(harness.app).sortedBy { it.rank }
+    val published = dynamicShortcuts(harness.app).sortedBy { it.rank }
     assertEquals(
       listOf("Projects", "Downloads", "Documents", "Pictures", "Music"),
       published.map { it.shortLabel.toString() },
@@ -175,7 +203,7 @@ class AppShortcutsIntegrationTest {
 
     harness.s.pins.toList().forEach { harness.vm.unpin(it) }
     harness.until(what = "dynamic shortcuts cleared") {
-      ShortcutManagerCompat.getDynamicShortcuts(harness.app).isEmpty()
+      dynamicShortcuts(harness.app).isEmpty()
     }
   }
 
@@ -196,14 +224,10 @@ class AppShortcutsIntegrationTest {
     assertTrue("Expected right pane focused before shortcut tap", harness.s.rightActive)
 
     harness.until(what = "Projects shortcut published") {
-      ShortcutManagerCompat.getDynamicShortcuts(harness.app).any {
-        it.shortLabel.toString() == "Projects"
-      }
+      dynamicShortcuts(harness.app).any { it.shortLabel.toString() == "Projects" }
     }
     val projectsShortcut =
-      ShortcutManagerCompat.getDynamicShortcuts(harness.app).first {
-        it.shortLabel.toString() == "Projects"
-      }
+      dynamicShortcuts(harness.app).first { it.shortLabel.toString() == "Projects" }
 
     val tabsBefore = harness.s.tabs.map { it.path }
     assertTrue(MainActivity.routeNewIntent(harness.app, projectsShortcut.intent, harness.vm))
@@ -219,9 +243,7 @@ class AppShortcutsIntegrationTest {
     assertTrue("Previous tab must still be open", harness.s.tabs.any { it.path == docsDir.path })
 
     val picturesShortcut =
-      ShortcutManagerCompat.getDynamicShortcuts(harness.app).first {
-        it.shortLabel.toString() == "Pictures"
-      }
+      dynamicShortcuts(harness.app).first { it.shortLabel.toString() == "Pictures" }
     assertTrue(MainActivity.routeNewIntent(harness.app, picturesShortcut.intent, harness.vm))
     harness.settle()
 
@@ -256,7 +278,7 @@ class AppShortcutsIntegrationTest {
     )
 
     val vm =
-      BrowserViewModel(
+      newManagedVm(
         app,
         SavedStateHandle(
           mapOf(
@@ -425,12 +447,11 @@ class AppShortcutsIntegrationTest {
     repeat(8) { harness.vm.movePin(remoteFilePin, -1) }
 
     harness.until(what = "mounted remote folders published without remote file") {
-      val labels =
-        ShortcutManagerCompat.getDynamicShortcuts(harness.app).map { it.shortLabel.toString() }
+      val labels = dynamicShortcuts(harness.app).map { it.shortLabel.toString() }
       "Specs" in labels && "finance" in labels
     }
 
-    val dynamic = ShortcutManagerCompat.getDynamicShortcuts(harness.app)
+    val dynamic = dynamicShortcuts(harness.app)
     assertTrue(
       "Pinned remote file must not be published",
       dynamic.none { it.shortLabel.toString() == "budget.pdf" },
@@ -450,9 +471,7 @@ class AppShortcutsIntegrationTest {
     serverStore.setMounted(smbServer.key, false)
     harness.vm.refreshAll()
     harness.until(what = "ejected server removed from dynamic shortcuts") {
-      ShortcutManagerCompat.getDynamicShortcuts(harness.app).none {
-        it.shortLabel.toString() == "finance"
-      }
+      dynamicShortcuts(harness.app).none { it.shortLabel.toString() == "finance" }
     }
     assertNull(
       "Ejected server shortcut must not resolve",
@@ -472,9 +491,7 @@ class AppShortcutsIntegrationTest {
     mainWin.vm.pin(projectDir.path)
     repeat(6) { mainWin.vm.movePin(projectDir.path, -1) }
     mainWin.until(what = "TempProject published") {
-      ShortcutManagerCompat.getDynamicShortcuts(mainWin.app).any {
-        it.shortLabel.toString() == "TempProject"
-      }
+      dynamicShortcuts(mainWin.app).any { it.shortLabel.toString() == "TempProject" }
     }
 
     // Secondary window picks up updated pins on refreshAll without clobbering them.
@@ -486,10 +503,8 @@ class AppShortcutsIntegrationTest {
     shadowOf(mainWin.app.getSystemService(android.content.pm.ShortcutManager::class.java))
       .setIsRequestPinShortcutSupported(true)
     val publishedShortcut: ShortcutInfoCompat =
-      ShortcutManagerCompat.getDynamicShortcuts(mainWin.app).first {
-        it.shortLabel.toString() == "TempProject"
-      }
-    assertTrue(ShortcutManagerCompat.requestPinShortcut(mainWin.app, publishedShortcut, null))
+      dynamicShortcuts(mainWin.app).first { it.shortLabel.toString() == "TempProject" }
+    assertTrue(requestPinShortcut(mainWin.app, publishedShortcut))
     assertTrue(
       AppShortcutSync.queryPinnedShortcuts(mainWin.app).any {
         it.id == publishedShortcut.id && it.isEnabled
@@ -506,7 +521,7 @@ class AppShortcutsIntegrationTest {
       // requestPinShortcut
       // to throw IllegalArgumentException("... is disabled.")).
       val disabledInManager = runCatching {
-        ShortcutManagerCompat.requestPinShortcut(mainWin.app, publishedShortcut, null)
+        requestPinShortcut(mainWin.app, publishedShortcut)
         false
       }
         .getOrElse { it is IllegalArgumentException && it.message.orEmpty().contains("disabled") }
@@ -575,7 +590,7 @@ class AppShortcutsIntegrationTest {
           BrowserViewModel.EXTRA_OPEN_IN_NEW_TAB to true,
         ),
       )
-    val vm1 = BrowserViewModel(app, initialHandle)
+    val vm1 = newManagedVm(app, initialHandle)
     assertEquals(
       listOf(downloadsDir.path, picturesDir.path, docsDir.path),
       vm1.state.value.tabs.map { it.path },
@@ -599,7 +614,7 @@ class AppShortcutsIntegrationTest {
       }
     val restoredHandle1 =
       SavedStateHandle.createHandle(savedAfterOpen, defaultArgsWithStaleShortcut)
-    val vm2 = BrowserViewModel(app, restoredHandle1)
+    val vm2 = newManagedVm(app, restoredHandle1)
     assertEquals(
       "Recreation after process death or locale change must not duplicate shortcut tab",
       listOf(downloadsDir.path, picturesDir.path, docsDir.path),
@@ -613,7 +628,7 @@ class AppShortcutsIntegrationTest {
     val savedAfterClose = restoredHandle1.savedStateProvider().saveState()
     val restoredHandle2 =
       SavedStateHandle.createHandle(savedAfterClose, defaultArgsWithStaleShortcut)
-    val vm3 = BrowserViewModel(app, restoredHandle2)
+    val vm3 = newManagedVm(app, restoredHandle2)
     assertEquals(
       "Closed shortcut tab must not be resurrected upon ViewModel recreation",
       listOf(downloadsDir.path, picturesDir.path),
@@ -640,35 +655,30 @@ class AppShortcutsIntegrationTest {
     repeat(8) { harness.vm.movePin(topFolder.path, -1) }
 
     harness.until(what = "both custom folders published") {
-      val labels =
-        ShortcutManagerCompat.getDynamicShortcuts(harness.app).map { it.shortLabel.toString() }
+      val labels = dynamicShortcuts(harness.app).map { it.shortLabel.toString() }
       "TopPinnedFolder" in labels && "UnpinnedHomeFolder" in labels
     }
     val topShortcut =
-      ShortcutManagerCompat.getDynamicShortcuts(harness.app).first {
-        it.shortLabel.toString() == "TopPinnedFolder"
-      }
+      dynamicShortcuts(harness.app).first { it.shortLabel.toString() == "TopPinnedFolder" }
     val unpinnedShortcut =
-      ShortcutManagerCompat.getDynamicShortcuts(harness.app).first {
-        it.shortLabel.toString() == "UnpinnedHomeFolder"
-      }
-    assertTrue(ShortcutManagerCompat.requestPinShortcut(harness.app, topShortcut, null))
-    assertTrue(ShortcutManagerCompat.requestPinShortcut(harness.app, unpinnedShortcut, null))
+      dynamicShortcuts(harness.app).first { it.shortLabel.toString() == "UnpinnedHomeFolder" }
+    assertTrue(requestPinShortcut(harness.app, topShortcut))
+    assertTrue(requestPinShortcut(harness.app, unpinnedShortcut))
 
     harness.vm.unpin(unpinnedHomeFolder.path)
     harness.until(what = "UnpinnedHomeFolder removed from dynamic shortcuts") {
-      ShortcutManagerCompat.getDynamicShortcuts(harness.app).none { it.id == unpinnedShortcut.id }
+      dynamicShortcuts(harness.app).none { it.id == unpinnedShortcut.id }
     }
 
     @Suppress("UNCHECKED_CAST")
-    fun isDisabledInShadow(shortcutId: String): Boolean {
+    fun isDisabledInShadow(shortcutId: String): Boolean = AppShortcutSync.withShortcutManagerLock {
       val field =
         org.robolectric.shadows.ShadowShortcutManager::class
           .java
           .getDeclaredField("disabledPinnedShortcuts")
           .apply { isAccessible = true }
       val disabledMap = field.get(null) as Map<String, *>
-      return shortcutId in disabledMap
+      shortcutId in disabledMap
     }
 
     // Move both folders to Trash -> both home-screen pinned shortcuts must disable.
@@ -714,15 +724,10 @@ class AppShortcutsIntegrationTest {
     harness.vm.pin(smbServer.rootPath)
     repeat(10) { harness.vm.movePin(smbServer.rootPath, -1) }
     harness.until(what = "SMB share published") {
-      ShortcutManagerCompat.getDynamicShortcuts(harness.app).any {
-        it.shortLabel.toString() == "projects"
-      }
+      dynamicShortcuts(harness.app).any { it.shortLabel.toString() == "projects" }
     }
-    val smbShortcut =
-      ShortcutManagerCompat.getDynamicShortcuts(harness.app).first {
-        it.shortLabel.toString() == "projects"
-      }
-    assertTrue(ShortcutManagerCompat.requestPinShortcut(harness.app, smbShortcut, null))
+    val smbShortcut = dynamicShortcuts(harness.app).first { it.shortLabel.toString() == "projects" }
+    assertTrue(requestPinShortcut(harness.app, smbShortcut))
 
     serverStore.setMounted(smbServer.key, false)
     harness.vm.refreshAll()
