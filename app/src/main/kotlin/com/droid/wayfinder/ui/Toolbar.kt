@@ -2019,7 +2019,7 @@ fun FileOpsBar(vm: BrowserViewModel, s: AppState, compact: Boolean) {
   val single = selectedEntries.singleOrNull()
   val canOpenWith =
     !tabInTrash && single != null && !single.isDir && !single.isServer && !single.isShare
-  val canExtract = canCreate && selectedEntries.any { vm.isBrowsableArchive(it) }
+  val canExtract = canCreate && selectedEntries.any { vm.isExtractableArchive(it) }
   val canDescribe = selectedEntries.isNotEmpty() || !FsPath.isVirtual(tab.path)
   val canSelectAll = tab.path != FsPath.SMB_ROOT && visibleEntries.isNotEmpty()
   val focusCoord = LocalFocusCoordinator.current
@@ -2130,7 +2130,7 @@ fun FileOpsBar(vm: BrowserViewModel, s: AppState, compact: Boolean) {
       Op(Icons.Outlined.AppRegistration, R.string.action_open_with, enabled = canOpenWith) {
         vm.openWith()
       }
-      Op(Icons.Outlined.Archive, R.string.action_compress_to_zip, enabled = actions.canCompress) {
+      Op(Icons.Outlined.Archive, R.string.action_compress, enabled = actions.canCompress) {
         vm.requestCompress()
       }
       Op(Icons.Outlined.Unarchive, R.string.action_extract_archive_here, enabled = canExtract) {
