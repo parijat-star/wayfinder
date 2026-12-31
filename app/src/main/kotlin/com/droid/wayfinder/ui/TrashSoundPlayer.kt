@@ -53,7 +53,11 @@ internal object TrashSoundEffects {
     val audioManager =
       runCatching { appCtx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }.getOrNull()
         ?: return true
-    if (runCatching { audioManager.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrDefault(false)) {
+    if (
+      runCatching { audioManager.isStreamMute(AudioManager.STREAM_MUSIC) }.getOrDefault(false) ||
+        runCatching { audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) <= 0 }
+          .getOrDefault(false)
+    ) {
       return false
     }
     if (
@@ -84,18 +88,11 @@ internal object TrashSoundEffects {
     if ((ringerStreamsAffected and (1 shl AudioManager.STREAM_SYSTEM)) == 0) {
       return false
     }
-    val telephony = runCatching {
-      appCtx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
-    }
-      .getOrNull()
-    if (telephony != null) {
-      @Suppress("DEPRECATION")
-      val voiceCapable = runCatching { telephony.isVoiceCapable }.getOrDefault(true)
-      if (!voiceCapable) {
-        return false
-      }
-    }
-    return true
+    val telephony =
+      runCatching { appCtx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager }
+        .getOrNull() ?: return false
+    @Suppress("DEPRECATION")
+    return runCatching { telephony.isVoiceCapable }.getOrDefault(true)
   }
 
   fun playAsync(context: Context) {

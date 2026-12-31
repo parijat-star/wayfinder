@@ -1013,9 +1013,11 @@ class TrashUnificationAndUiTest {
       val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
       val telephonyManager = ctx.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
       val prevRinger = audioManager.ringerMode
+      val prevMusicVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
       try {
         audioManager.ringerMode = AudioManager.RINGER_MODE_NORMAL
         Shadows.shadowOf(audioManager).setIsStreamMute(AudioManager.STREAM_MUSIC, false)
+        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 5, 0)
         AndroidSettings.System.putInt(
           ctx.contentResolver,
           AndroidSettings.System.SOUND_EFFECTS_ENABLED,
@@ -1112,7 +1114,8 @@ class TrashUnificationAndUiTest {
           TrashSoundEffects.shouldPlay(ctx),
         )
 
-        // Muting STREAM_MUSIC suppresses playback even on Googlebook/Desktop
+        // Muting STREAM_MUSIC or setting STREAM_MUSIC volume to 0 suppresses playback even on
+        // Googlebook/Desktop
         Shadows.shadowOf(audioManager).setIsStreamMute(AudioManager.STREAM_MUSIC, true)
         assertFalse(
           "Muted speaker/media stream must suppress trash sound",
@@ -1120,6 +1123,17 @@ class TrashUnificationAndUiTest {
         )
         assertFalse(TrashSoundEffects.playNow(ctx, factory))
         Shadows.shadowOf(audioManager).setIsStreamMute(AudioManager.STREAM_MUSIC, false)
+
+        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+        assertFalse(
+          "Zero STREAM_MUSIC volume must suppress trash sound",
+          TrashSoundEffects.shouldPlay(ctx),
+        )
+        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 5, 0)
+        assertTrue(
+          "Restored STREAM_MUSIC volume must allow trash sound again",
+          TrashSoundEffects.shouldPlay(ctx),
+        )
 
         // Clean up test player
         Shadows.shadowOf(telephonyManager).setVoiceCapable(true)
@@ -1135,6 +1149,7 @@ class TrashUnificationAndUiTest {
           null,
         )
         Shadows.shadowOf(audioManager).setIsStreamMute(AudioManager.STREAM_MUSIC, false)
+        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, prevMusicVol, 0)
         audioManager.ringerMode = prevRinger
         AndroidSettings.System.putInt(
           ctx.contentResolver,
@@ -1225,41 +1240,81 @@ class TrashUnificationAndUiTest {
       elapsedMs = 50_000L
       assertEquals(0, newProcessTrashManager().pruneExpired(wallMs))
 
-      // 3. Device REBOOTS (bootToken increments, elapsedRealtime resets) AND clock jumps +45 days
-      // across the reboot
+      // 3. Device REBOOTS (bootToken increments, elapsedRealtime resets) after a >6h gap (e.g.
+      // overnight power-off
+      //    or forward clock jump across reboot): first launch skips .trash-storage pruning
+      // (UnanchoredStartup) and
+      //    re-anchors cleanly without permanently latching suspectBoot = true.
       bootToken = "11"
       elapsedMs = 12_000L
       wallMs = 1_750_000_000_000L + 45L * 24L * 3600_000L
-      val afterSkewedReboot = newProcessTrashManager()
+      val afterLongGapReboot = newProcessTrashManager()
       assertEquals(
-        "Cross-reboot forward clock jump must suppress .trash-storage pruning",
+        "First launch after >6h reboot gap must skip .trash-storage pruning",
         0,
-        afterSkewedReboot.pruneExpired(wallMs),
+        afterLongGapReboot.pruneExpired(wallMs),
       )
-      // Subsequent process restart 5 minutes later on the skewed reboot still suppresses pruning
-      elapsedMs += 5 * 60_000L
-      wallMs += 5 * 60_000L
-      assertEquals(0, newProcessTrashManager().pruneExpired(wallMs))
-      assertEquals(listOf("keep_safe.txt"), afterSkewedReboot.list().map { it.name })
+      assertFalse(
+        "Cross-reboot gap must NOT permanently latch suspectBoot",
+        settings.trashClockAnchor!!.suspectBoot,
+      )
+      assertEquals(listOf("keep_safe.txt"), afterLongGapReboot.list().map { it.name })
 
-      // 4. User corrects clock back to real time on boot 11, then 31 real days pass across a normal
-      // reboot (boot 12)
-      wallMs = 1_750_000_000_000L + 10 * 60_000L
-      elapsedMs += 60_000L
-      assertEquals(0, newProcessTrashManager().pruneExpired(wallMs))
-      assertFalse(settings.trashClockAnchor!!.suspectBoot)
-
-      bootToken = "12"
-      val thirtyOneDaysMs = 31L * 24L * 3600_000L
-      elapsedMs = thirtyOneDaysMs
-      wallMs += 2 * 60_000L + thirtyOneDaysMs // 2-minute reboot gap + 31 days of real uptime
-      val afterReal31Days = newProcessTrashManager()
+      // On API 37+, a >6h reboot gap still allows legacy .Wayfinder-Trash slot pruning
+      // (UnanchoredStartup != ForwardSkew).
+      val legacyBin = File(sandbox, TrashManager.LEGACY_TRASH_DIR_NAME)
+      val staleLegacySlot =
+        File(legacyBin, "${wallMs - 35L * 24L * 3600_000L}_legacy").apply {
+          mkdirs()
+          File(this, ".origin").writeText(File(sandbox, "Documents/old.txt").path)
+          File(this, "old.txt").writeText("old")
+        }
+      bootToken = "11b"
+      elapsedMs = 5_000L
+      wallMs += 8L * 3600_000L
+      val api37AfterOvernightReboot =
+        TrashManager(
+          root = trashRoot,
+          legacyRoot = legacyBin,
+          clockMillis = { wallMs },
+          elapsedRealtimeMillis = { elapsedMs },
+          sdkIntProvider = { 37 },
+          bootTokenProvider = { bootToken },
+          clockAnchorStore = store,
+        )
       assertEquals(
-        "Legitimate 31-day expiry after normal reboot must prune item",
+        "API 37+ must still prune 35-day-old legacy slot after >6h reboot gap",
         1,
-        afterReal31Days.pruneExpired(wallMs),
+        api37AfterOvernightReboot.pruneExpired(wallMs),
       )
-      assertTrue(afterReal31Days.list().isEmpty())
+      assertFalse(staleLegacySlot.exists())
+
+      // 4. Subsequent launch on the same boot after re-anchoring resumes normal 30-day
+      // .trash-storage expiry pruning
+      //    (while any further >6h forward jump on the SAME boot is still blocked).
+      elapsedMs += 60_000L
+      wallMs += 60_000L
+      val afterResumedBoot = newProcessTrashManager()
+      assertEquals(
+        "Resumed same-boot launch must prune legitimately expired item",
+        1,
+        afterResumedBoot.pruneExpired(wallMs),
+      )
+      assertTrue(afterResumedBoot.list().isEmpty())
+
+      // 5. Verify depth > MAX_DEPTH fails closed in deletePermanently / originalOf (never silently
+      // skips symlink walk).
+      val deepRel = (1..(FsPath.MAX_DEPTH + 2)).joinToString("/") { "d$it" }
+      val deepPath = "${trashRoot.path}/$deepRel/.trashed-${(wallMs / 1000L) + 3600}-deep.txt"
+      assertNull(
+        "Paths deeper than MAX_DEPTH must be rejected by originalOf",
+        afterResumedBoot.originalOf(deepPath),
+      )
+      val deepErr = runCatching { afterResumedBoot.deletePermanently(deepPath) }.exceptionOrNull()
+      assertTrue(
+        "deletePermanently must reject paths deeper than MAX_DEPTH",
+        deepErr is java.io.IOException,
+      )
     } finally {
       Settings(ApplicationProvider.getApplicationContext()).trashClockAnchor = null
       sandbox.deleteRecursively()
@@ -1271,10 +1326,12 @@ class TrashUnificationAndUiTest {
     val ctx = ApplicationProvider.getApplicationContext<Context>()
     val audioManager = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     val prevRinger = audioManager.ringerMode
+    val prevMusicVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
     val prevExec = TrashSoundEffects.executorOverride
     val sandbox = Files.createTempDirectory("wf-round2-fixes-").toFile()
     try {
       audioManager.ringerMode = AudioManager.RINGER_MODE_NORMAL
+      audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 5, 0)
 
       // 1. TrashSoundEffects: OnCompletionListener/OnErrorListener run release() strictly on the
       // background
@@ -1461,6 +1518,7 @@ class TrashUnificationAndUiTest {
       )
     } finally {
       TrashSoundEffects.executorOverride = prevExec
+      audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, prevMusicVol, 0)
       audioManager.ringerMode = prevRinger
       sandbox.deleteRecursively()
     }

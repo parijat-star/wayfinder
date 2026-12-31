@@ -175,7 +175,7 @@ constructor(
     val bootToken = bootTokenProvider?.invoke()?.trim()?.takeIf { it.isNotEmpty() }
     val bootWall = if (hasElapsed) nowMillis - elapsed else nowMillis
 
-    synchronized(this) {
+    synchronized(clockAnchorLock) {
       val persisted = store.read()
       if (persisted == null) {
         store.write(
@@ -198,36 +198,19 @@ constructor(
         }
 
       if (sameBoot) {
-        val deltaElapsed =
-          if (hasElapsed && persisted.lastElapsedMs >= 0L) {
-            (elapsed - persisted.lastElapsedMs).coerceAtLeast(0L)
-          } else {
-            0L
-          }
         if (persisted.suspectBoot) {
-          val nextVerified = persisted.verifiedWallMs + deltaElapsed
-          return if (nowMillis <= nextVerified + MAX_ALLOWED_FORWARD_CLOCK_SKEW_MS) {
-            store.write(
-              TrashClockAnchor(
-                bootToken = bootToken ?: persisted.bootToken,
-                minBootWallMs = bootWall,
-                verifiedWallMs = nowMillis,
-                lastElapsedMs = if (hasElapsed) elapsed else -1L,
-                suspectBoot = false,
-              ),
-            )
-            ClockPruneCheck.Allow
-          } else {
-            store.write(
-              persisted.copy(
-                bootToken = bootToken ?: persisted.bootToken,
-                verifiedWallMs = nextVerified,
-                lastElapsedMs = if (hasElapsed) elapsed else persisted.lastElapsedMs,
-                suspectBoot = true,
-              ),
-            )
-            ClockPruneCheck.ForwardSkew
-          }
+          // Migrate any legacy persisted suspectBoot flag from an older build by re-anchoring
+          // cleanly and deferring .trash-storage pruning for this launch only.
+          store.write(
+            TrashClockAnchor(
+              bootToken = bootToken ?: persisted.bootToken,
+              minBootWallMs = bootWall,
+              verifiedWallMs = nowMillis,
+              lastElapsedMs = if (hasElapsed) elapsed else -1L,
+              suspectBoot = false,
+            ),
+          )
+          return ClockPruneCheck.UnanchoredStartup
         }
 
         if (hasElapsed) {
@@ -275,45 +258,27 @@ constructor(
         return ClockPruneCheck.Allow
       }
 
-      // Device rebooted since last persisted anchor: check boot wall-clock timestamp against last
-      // verified wall clock.
+      // Device rebooted since last persisted anchor: because elapsedRealtime() resets across
+      // reboots,
+      // normal >6h power-offs or closed-app gaps cannot be distinguished from a clock jump on the
+      // first
+      // launch. Re-anchor to the new boot cleanly and defer .trash-storage pruning for this startup
+      // only
+      // (matching an unanchored cold start) instead of permanently latching suspectBoot.
       val rebootGapMs = bootWall - persisted.verifiedWallMs
-      if (rebootGapMs <= MAX_ALLOWED_FORWARD_CLOCK_SKEW_MS) {
-        store.write(
-          TrashClockAnchor(
-            bootToken = bootToken,
-            minBootWallMs = bootWall,
-            verifiedWallMs = nowMillis,
-            lastElapsedMs = if (hasElapsed) elapsed else -1L,
-            suspectBoot = false,
-          ),
-        )
-        return ClockPruneCheck.Allow
-      }
-
-      val nextVerified = persisted.verifiedWallMs + (if (hasElapsed) elapsed else 0L)
-      return if (nowMillis <= nextVerified + MAX_ALLOWED_FORWARD_CLOCK_SKEW_MS) {
-        store.write(
-          TrashClockAnchor(
-            bootToken = bootToken,
-            minBootWallMs = bootWall,
-            verifiedWallMs = nowMillis,
-            lastElapsedMs = if (hasElapsed) elapsed else -1L,
-            suspectBoot = false,
-          ),
-        )
+      store.write(
+        TrashClockAnchor(
+          bootToken = bootToken,
+          minBootWallMs = bootWall,
+          verifiedWallMs = nowMillis,
+          lastElapsedMs = if (hasElapsed) elapsed else -1L,
+          suspectBoot = false,
+        ),
+      )
+      return if (rebootGapMs <= MAX_ALLOWED_FORWARD_CLOCK_SKEW_MS) {
         ClockPruneCheck.Allow
       } else {
-        store.write(
-          TrashClockAnchor(
-            bootToken = bootToken,
-            minBootWallMs = bootWall,
-            verifiedWallMs = nextVerified,
-            lastElapsedMs = if (hasElapsed) elapsed else -1L,
-            suspectBoot = true,
-          ),
-        )
-        ClockPruneCheck.ForwardSkew
+        ClockPruneCheck.UnanchoredStartup
       }
     }
   }
@@ -435,7 +400,8 @@ constructor(
     if (path.split('/').any { it == "." || it == ".." }) return false
     val binRoot = matchedTrashRoot(path) ?: return false
     val rel = relativeSegmentsIgnoreCase(binRoot.path, path) ?: return false
-    if (rel.isEmpty() || !rel.all { FsPath.isSafeName(it) }) return false
+    if (rel.isEmpty() || rel.size > FsPath.MAX_DEPTH || !rel.all { FsPath.isSafeName(it) })
+      return false
     val firstTrashedIdx = rel.indexOfFirst { parseTrashedName(it) != null }
     if (firstTrashedIdx >= 0) {
       return firstTrashedIdx < rel.lastIndex
@@ -495,7 +461,8 @@ constructor(
     if (trashedPath.split('/').any { it == "." || it == ".." }) return null
     val binRoot = matchedTrashRoot(trashedPath) ?: return null
     val rel = relativeSegmentsIgnoreCase(binRoot.path, trashedPath) ?: return null
-    if (rel.isEmpty() || !rel.all { FsPath.isSafeName(it) }) return null
+    if (rel.isEmpty() || rel.size > FsPath.MAX_DEPTH || !rel.all { FsPath.isSafeName(it) })
+      return null
     val firstTrashedIdx = rel.indexOfFirst { parseTrashedName(it) != null }
     if (firstTrashedIdx >= 0) {
       if (firstTrashedIdx != rel.lastIndex) return null
@@ -526,13 +493,25 @@ constructor(
     val normRoot = FsPath.normalize(binRoot.path)
     var cur: File? = target.parentFile
     var steps = 0
-    while (cur != null && steps++ <= FsPath.MAX_DEPTH) {
+    var reachedRoot = false
+    while (cur != null) {
+      if (++steps > FsPath.MAX_DEPTH) return true
       val curNorm = FsPath.normalize(cur.path)
       if (FileInfo.isSymlink(curNorm)) return true
-      if (curNorm.equals(normRoot, ignoreCase = true)) break
+      if (curNorm.equals(normRoot, ignoreCase = true)) {
+        reachedRoot = true
+        break
+      }
       cur = cur.parentFile
     }
-    return false
+    return !reachedRoot
+  }
+
+  private fun isParentWithinBinCanonical(binRoot: File, target: File): Boolean {
+    val canonRoot = runCatching { binRoot.canonicalPath }.getOrNull() ?: return false
+    val parent = target.parentFile ?: return false
+    val canonParent = runCatching { parent.canonicalPath }.getOrNull() ?: return false
+    return isWithinIgnoreCase(canonRoot, canonParent)
   }
 
   private fun ensureSafeSubdir(base: File, relSegments: List<String>): File {
@@ -929,7 +908,11 @@ constructor(
   fun originalOf(trashedPath: String): String? {
     val loc = locateTopLevel(trashedPath) ?: return null
     if (!loc.file.exists() && !FileInfo.isSymlink(loc.file.path)) return null
-    if (hasTrashInternalSymlink(loc.binRoot, loc.file)) return null
+    if (
+      hasTrashInternalSymlink(loc.binRoot, loc.file) ||
+        !isParentWithinBinCanonical(loc.binRoot, loc.file)
+    )
+      return null
     return when (loc) {
       is TrashItemLocation.StorageTopLevel -> {
         val volumeRoot = loc.binRoot.parentFile?.path?.let(FsPath::normalize) ?: return null
@@ -1044,8 +1027,16 @@ constructor(
     val relSegs =
       relativeSegmentsIgnoreCase(binRoot.path, trashedPath)
         ?: throw IOException("Not an item in the Trash")
+    if (
+      relSegs.isEmpty() || relSegs.size > FsPath.MAX_DEPTH || !relSegs.all { FsPath.isSafeName(it) }
+    ) {
+      throw IOException("Not an item in the Trash")
+    }
     val normalizedFile = resolveActualSubpath(binRoot, relSegs)
-    if (hasTrashInternalSymlink(binRoot, normalizedFile)) {
+    if (
+      hasTrashInternalSymlink(binRoot, normalizedFile) ||
+        !isParentWithinBinCanonical(binRoot, normalizedFile)
+    ) {
       throw IOException("Refusing to delete through symbolic link in Trash")
     }
     val loc = locateTopLevel(trashedPath)
@@ -1172,6 +1163,7 @@ constructor(
   }
 
   companion object {
+    private val clockAnchorLock = Any()
     const val TRASH_DIR_NAME = ".trash-storage"
     const val LEGACY_TRASH_DIR_NAME = ".Wayfinder-Trash"
     const val RETENTION_DAYS = 30
