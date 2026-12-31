@@ -771,6 +771,7 @@ class HomePageUiTest {
         applicationInfo =
           ApplicationInfo().apply {
             packageName = guestComp.packageName
+            flags = ApplicationInfo.FLAG_SYSTEM
           }
       },
     )
