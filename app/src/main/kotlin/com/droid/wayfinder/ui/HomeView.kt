@@ -51,6 +51,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.FolderShared
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Image
@@ -61,7 +62,9 @@ import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.Tab
 import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material.icons.outlined.Web
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -112,12 +115,16 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
@@ -206,8 +213,10 @@ internal fun HomeView(
   val snapshot by vm.homeController.snapshot.collectAsStateWithLifecycle()
   val menu = LocalMenu.current
   val focusCoord = LocalFocusCoordinator.current
+  val focusManager = LocalFocusManager.current
   val ctx = LocalContext.current
   val locale = activeLocale()
+  val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
   val scrollState = rememberScrollState()
   val carouselState = rememberLazyListState()
   val paneFocusRequester = remember { FocusRequester() }
@@ -269,15 +278,12 @@ internal fun HomeView(
         snapshot.pinnedFolders.forEach { add(HomeFolderTile.Pinned(it)) }
       }
     }
-  val rawSafeFolderLabel =
-    if (s.picker == null) {
+  val safeFolderLabel =
+    if (s.picker == null && s.showSafeFolderInSidebar) {
       s.localizedVirtualLabels[HomeDashboard.SAFE_FOLDER_ROOT]?.takeIf { it.isNotBlank() }
     } else {
       null
     }
-  val safeFolderVisible =
-    rememberSafeFolderVisibility(ctx = ctx, enabled = rawSafeFolderLabel != null)
-  val safeFolderLabel = rawSafeFolderLabel.takeIf { safeFolderVisible }
   val collections =
     remember(s.marks, snapshot.trashItemCount, s.sidebarVisibility.colorTags, safeFolderLabel) {
       HomeDashboard.buildCollections(
@@ -296,7 +302,6 @@ internal fun HomeView(
     modifier =
       Modifier.fillMaxSize()
         .testTag(HOME_VIEW_TAG)
-        .trackContentAuxFocus("home_view")
         .focusRequester(paneFocusRequester)
         .focusProperties { canFocus = true }
         .onKeyEvent { ev ->
@@ -310,12 +315,24 @@ internal fun HomeView(
           }
           when (ev.key) {
             Key.DirectionDown -> {
-              scope.launch { scrollState.animateScrollBy(keyScrollStepPx) }
-              true
+              if (focusManager.moveFocus(FocusDirection.Down)) {
+                true
+              } else if (scrollState.value < scrollState.maxValue) {
+                scope.launch { scrollState.animateScrollBy(keyScrollStepPx) }
+                true
+              } else {
+                false
+              }
             }
             Key.DirectionUp -> {
-              scope.launch { scrollState.animateScrollBy(-keyScrollStepPx) }
-              true
+              if (focusManager.moveFocus(FocusDirection.Up)) {
+                true
+              } else if (scrollState.value > 0) {
+                scope.launch { scrollState.animateScrollBy(-keyScrollStepPx) }
+                true
+              } else {
+                false
+              }
             }
             Key.PageDown -> {
               scope.launch { scrollState.animateScrollBy(pageScrollStepPx) }
@@ -356,6 +373,16 @@ internal fun HomeView(
               } else {
                 false
               }
+            }
+            Key.Menu -> {
+              val st = vm.state.value
+              val t = st.tabById(tab.id) ?: st.active
+              val selEntry = t.selectedEntries(st.showHidden).firstOrNull()
+              menu.show(
+                rootOrigin + with(density) { Offset(24.dp.toPx(), 24.dp.toPx()) },
+                selEntry?.let { fileMenu(vm, st, it) } ?: backgroundMenu(vm, st),
+              )
+              true
             }
             else -> false
           }
@@ -449,6 +476,7 @@ internal fun HomeView(
               Modifier.fillMaxWidth().testTag(HOME_CAROUSEL_TAG).pointerInput(
                 carouselState,
                 wheelStepPx,
+                isRtl,
               ) {
                 awaitPointerEventScope {
                   while (true) {
@@ -459,7 +487,8 @@ internal fun HomeView(
                         when {
                           ev.keyboardModifiers.isShiftPressed && delta.y != 0f ->
                             delta.y * wheelStepPx
-                          abs(delta.x) > abs(delta.y) && delta.x != 0f -> delta.x * wheelStepPx
+                          abs(delta.x) > abs(delta.y) && delta.x != 0f ->
+                            (if (isRtl) -delta.x else delta.x) * wheelStepPx
                           else -> 0f
                         }
                       if (horizontalDelta != 0f) {
@@ -516,7 +545,7 @@ internal fun HomeView(
                   subtitle = subtitle,
                   icon = shortcut.kind.icon(),
                   iconTint = shortcut.kind.iconTint(LocalIsDarkTheme.current),
-                  dropPath = shortcut.path,
+                  dropPath = shortcut.path.takeIf { shortcut.exists },
                   tag = homeFolderCardTag(shortcut.kind),
                   onActivate = { newTab ->
                     vm.openHomeFolderShortcut(
@@ -528,16 +557,34 @@ internal fun HomeView(
                   },
                   onSecondary = { pos ->
                     val st = vm.state.value
-                    menu.show(
-                      pos,
-                      sidebarMenu(
-                        vm = vm,
-                        s = st,
-                        path = shortcut.path,
-                        pinned = shortcut.path in st.pins,
-                        showPinnedSidebarActions = false,
-                      ),
-                    )
+                    val entries =
+                      if (shortcut.exists) {
+                        sidebarMenu(
+                          vm = vm,
+                          s = st,
+                          path = shortcut.path,
+                          pinned = shortcut.path in st.pins,
+                          showPinnedSidebarActions = false,
+                        )
+                      } else {
+                        listOf(
+                          MenuEntry.Item(vm.str(R.string.action_open), Icons.Outlined.FolderOpen) {
+                            vm.openHomeFolderShortcut(shortcut, newTab = false, tabId = tab.id)
+                          },
+                          MenuEntry.Item(
+                            vm.str(R.string.action_open_in_new_tab),
+                            Icons.Outlined.Tab,
+                          ) {
+                            vm.openHomeFolderShortcut(
+                              shortcut,
+                              newTab = true,
+                              activateNewTab = true,
+                              tabId = tab.id,
+                            )
+                          },
+                        )
+                      }
+                    menu.show(pos, entries)
                   },
                 )
               }
@@ -557,7 +604,7 @@ internal fun HomeView(
                   iconTint = FileKind.Folder.tint(),
                   dropPath = path,
                   tag = homePinnedFolderCardTag(norm),
-                  onActivate = { newTab -> vm.openPinned(path, newTab = newTab) },
+                  onActivate = { newTab -> vm.openPinned(path, newTab = newTab, tabId = tab.id) },
                   onSecondary = { pos ->
                     menu.show(
                       pos,
@@ -607,7 +654,7 @@ internal fun HomeView(
               iconTint = FileKind.fromName(FsPath.name(path)).tint(),
               dropPath = null,
               tag = homePinnedFileCardTag(norm),
-              onActivate = { newTab -> vm.openPinned(path, newTab = newTab) },
+              onActivate = { newTab -> vm.openPinned(path, newTab = newTab, tabId = tab.id) },
               onSecondary = { pos ->
                 menu.show(
                   pos,
@@ -676,40 +723,10 @@ internal fun HomeView(
 }
 
 @Composable
-private fun rememberSafeFolderVisibility(
-  ctx: android.content.Context,
-  enabled: Boolean,
-): Boolean {
-  if (!enabled) return false
-  val prefs =
-    remember(ctx) {
-      ctx.applicationContext.getSharedPreferences(
-        HomeDashboard.SETTINGS_PREFS_NAME,
-        android.content.Context.MODE_PRIVATE,
-      )
-    }
-  var visible by
-    remember(prefs) {
-      mutableStateOf(prefs.getBoolean(HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR, true))
-    }
-  DisposableEffect(prefs) {
-    val listener =
-      android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, key ->
-        if (key == null || key == HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR) {
-          visible = sp.getBoolean(HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR, true)
-        }
-      }
-    prefs.registerOnSharedPreferenceChangeListener(listener)
-    visible = prefs.getBoolean(HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR, true)
-    onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-  }
-  return visible
-}
-
-@Composable
 private fun HomeSectionHeading(title: String) {
   Text(
     text = title,
+    modifier = Modifier.semantics { heading() },
     style = MaterialTheme.typography.titleMedium,
     fontWeight = FontWeight.SemiBold,
     color = MaterialTheme.colorScheme.onSurface,
@@ -729,6 +746,7 @@ private fun HomeRecentsHeader(
   val ctx = LocalContext.current
   val scope = rememberCoroutineScope()
   val density = LocalDensity.current
+  val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
   val scrollJumpPx = with(density) { (196.dp * 3 + 36.dp).toPx() }
   val showArrows = hasItems && (carouselState.canScrollBackward || carouselState.canScrollForward)
   val handIcon =
@@ -743,6 +761,7 @@ private fun HomeRecentsHeader(
   ) {
     Text(
       text = stringResource(R.string.nav_recents),
+      modifier = Modifier.semantics { heading() },
       style = MaterialTheme.typography.titleMedium,
       fontWeight = FontWeight.SemiBold,
       color = cs.onSurface,
@@ -756,7 +775,8 @@ private fun HomeRecentsHeader(
     if (showArrows) {
       CarouselScrollButton(
         icon = Icons.AutoMirrored.Outlined.KeyboardArrowLeft,
-        tooltip = stringResource(R.string.home_scroll_previous),
+        tooltip =
+          stringResource(if (isRtl) R.string.home_scroll_next else R.string.home_scroll_previous),
         enabled = carouselState.canScrollBackward,
         tag = HOME_SCROLL_PREV_TAG,
         handIcon = handIcon,
@@ -764,7 +784,8 @@ private fun HomeRecentsHeader(
       )
       CarouselScrollButton(
         icon = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-        tooltip = stringResource(R.string.home_scroll_next),
+        tooltip =
+          stringResource(if (isRtl) R.string.home_scroll_previous else R.string.home_scroll_next),
         enabled = carouselState.canScrollForward,
         tag = HOME_SCROLL_NEXT_TAG,
         handIcon = handIcon,
@@ -831,6 +852,7 @@ private fun CarouselScrollButton(
           .hoverable(interaction)
           .then(if (enabled) Modifier.pointerHoverIcon(handIcon) else Modifier)
           .testTag(tag)
+          .semantics { if (!enabled) disabled() }
           .mouseGestures(
             key = tag to enabled,
             role = Role.Button,
@@ -1217,6 +1239,8 @@ private fun RecentCarouselCard(
 
     // Top-right 48dp More options button (matches Files by Google's circular kebab trigger)
     val moreLabel = stringResource(R.string.tooltip_more_options)
+    val moreDensity = LocalDensity.current
+    val moreMenuOffset = with(moreDensity) { Offset(24.dp.toPx(), 40.dp.toPx()) }
     var moreCoordsOrigin by remember { mutableStateOf(Offset.Zero) }
     ActionTooltip(
       text = moreLabel,
@@ -1232,16 +1256,9 @@ private fun RecentCarouselCard(
               contentDescription = moreLabel,
               onClick = { _, _, _ ->
                 vm.setSelectionIfNotSelected(entry.path)
-                menu.show(moreCoordsOrigin + Offset(24f, 40f), fileMenu(vm, vm.state.value, entry))
+                menu.show(moreCoordsOrigin + moreMenuOffset, fileMenu(vm, vm.state.value, entry))
               },
             )
-            .pointerInput(entry.path) {
-              awaitPointerEventScope {
-                while (true) {
-                  awaitPointerEvent(PointerEventPass.Initial)
-                }
-              }
-            }
             .onGloballyPositionedSafe { pos -> moreCoordsOrigin = pos },
         contentAlignment = Alignment.Center,
       ) {
@@ -1499,7 +1516,7 @@ private fun HomeCollectionCard(
         subtitle = null,
         icon = Icons.Outlined.Lock,
         iconTint = MaterialTheme.colorScheme.primary,
-        dropPath = spec.path,
+        dropPath = spec.path.takeIf { FsPath.isVirtual(it) },
         tag = homeCollectionCardTag("safe_folder"),
         onActivate = { newTab ->
           if (newTab) {
@@ -1511,12 +1528,16 @@ private fun HomeCollectionCard(
         onSecondary = { pos ->
           menu.show(
             pos,
-            sidebarMenu(
-              vm,
-              vm.state.value,
-              spec.path,
-              pinned = false,
-              showPinnedSidebarActions = false,
+            listOf(
+              MenuEntry.Item(vm.str(R.string.action_open), Icons.Outlined.Lock) {
+                vm.navigate(spec.path, id = tabId)
+              },
+              MenuEntry.Item(vm.str(R.string.action_open_in_new_tab), Icons.Outlined.Tab) {
+                vm.newTab(spec.path, activate = true)
+              },
+              MenuEntry.Item(vm.str(R.string.action_open_in_new_window), Icons.Outlined.Web) {
+                vm.newWindow(spec.path)
+              },
             ),
           )
         },
@@ -1715,6 +1736,8 @@ private fun rememberHomeStorageCards(
   snapshot: HomeSnapshot,
   menu: MenuController,
 ): List<HomeStorageCardModel> {
+  val ctx = LocalContext.current
+  val locale = activeLocale()
   val vis = s.sidebarVisibility
   val linuxLabel = stringResource(R.string.palette_linux_files)
   val linuxMountSubtitle = stringResource(R.string.sidebar_linux_click_mount)
@@ -1724,286 +1747,336 @@ private fun rememberHomeStorageCards(
   val otherTitle = stringResource(R.string.home_other_storage_title)
   val otherSubtitle = stringResource(R.string.home_other_storage_subtitle)
 
-  val cards = ArrayList<HomeStorageCardModel>()
-  val seenPaths = HashSet<String>()
-  var addedLinuxCard = false
+  return remember(
+    vm,
+    menu,
+    tabId,
+    locale,
+    vis,
+    s.roots,
+    snapshot.storageQuotas,
+    s.linuxRootPath,
+    s.linuxProviderAuthority,
+    s.pairedPhone,
+    s.quickAccessAvailable,
+    s.workProfiles,
+    s.driveAccounts,
+    s.oneDriveAccounts,
+    s.dropboxAccounts,
+    s.mounts,
+    s.network,
+    s.localizedVirtualLabels,
+    linuxLabel,
+    linuxMountSubtitle,
+    defaultPhoneName,
+    defaultPhoneSub,
+    workProfileSub,
+    otherTitle,
+    otherSubtitle,
+  ) {
+    val cards = ArrayList<HomeStorageCardModel>()
+    val seenPaths = HashSet<String>()
+    var addedLinuxCard = false
 
-  for (vol in s.roots) {
-    val norm = FsPath.normalize(vol.path)
-    val isLinux = GooglebookEcosystem.isLinuxLocation(vol.path, vol.label, s.linuxRootPath)
-    if (isLinux && !vis.linuxFiles) continue
-    if (!seenPaths.add(norm)) continue
-    if (isLinux) addedLinuxCard = true
-    val quota = snapshot.storageQuotas[norm]?.takeIf { !isLinux && it.safeTotalBytes > 0L }
-    val subtitle =
-      when {
-        quota != null ->
-          stringResource(
-            R.string.home_storage_free_of_total,
-            formatSize(quota.safeAvailableBytes),
-            formatSize(quota.safeTotalBytes),
-          )
-        !vol.subtitle.isNullOrBlank() -> vol.subtitle
-        else -> null
-      }
-    cards +=
-      HomeStorageCardModel(
-        id = "vol_$norm",
-        title = vol.label,
-        subtitle = subtitle,
-        icon = if (isLinux) Icons.Outlined.Dns else rootIcon(vol.removable),
-        dropPath = vol.path,
-        quota = quota,
-        onActivate = { newTab ->
-          if (newTab) vm.newTab(vol.path, activate = false) else vm.navigate(vol.path, id = tabId)
-        },
-        onSecondary = { pos ->
-          val st = vm.state.value
-          val base =
-            sidebarMenu(vm, st, vol.path, vol.path in st.pins, showPinnedSidebarActions = false)
-          menu.show(
-            pos,
-            if (isLinux) base + sidebarSectionMenu(vm, SidebarModule.LinuxFiles) else base,
-          )
-        },
-      )
-  }
-
-  val linuxPath = s.linuxRootPath
-  if (vis.linuxFiles && linuxPath != null) {
-    val normLinux = FsPath.normalize(linuxPath)
-    if (seenPaths.add(normLinux)) {
-      addedLinuxCard = true
-      val linuxMount = s.mounts.firstOrNull { FsPath.normalize(it.path) == normLinux }
+    for (vol in s.roots) {
+      val norm = FsPath.normalize(vol.path)
+      val isLinux = GooglebookEcosystem.isLinuxLocation(vol.path, vol.label, s.linuxRootPath)
+      if (isLinux && !vis.linuxFiles) continue
+      if (!seenPaths.add(norm)) continue
+      if (isLinux) addedLinuxCard = true
+      val quota = snapshot.storageQuotas[norm]?.takeIf { !isLinux && it.safeTotalBytes > 0L }
+      val subtitle =
+        when {
+          quota != null ->
+            ctx.getString(
+              R.string.home_storage_free_of_total,
+              formatSize(quota.safeAvailableBytes),
+              formatSize(quota.safeTotalBytes),
+            )
+          !vol.subtitle.isNullOrBlank() -> vol.subtitle
+          else -> null
+        }
       cards +=
         HomeStorageCardModel(
-          id = "linux_$normLinux",
-          title = linuxLabel,
-          subtitle = s.displayPath(linuxPath, " / "),
-          icon = Icons.Outlined.Dns,
-          dropPath = linuxPath,
+          id = "vol_$norm",
+          title = vol.label,
+          subtitle = subtitle,
+          icon = if (isLinux) Icons.Outlined.Dns else rootIcon(vol.removable),
+          dropPath = vol.path,
+          quota = quota,
           onActivate = { newTab ->
-            if (newTab) vm.newTab(linuxPath, activate = false)
-            else vm.navigate(linuxPath, id = tabId)
+            if (newTab) vm.newTab(vol.path, activate = false) else vm.navigate(vol.path, id = tabId)
           },
           onSecondary = { pos ->
             val st = vm.state.value
             val base =
-              sidebarMenu(vm, st, linuxPath, linuxPath in st.pins, showPinnedSidebarActions = false)
-            val withMount = if (linuxMount == null) base else base + mountMenu(vm, linuxMount)
-            menu.show(pos, withMount + sidebarSectionMenu(vm, SidebarModule.LinuxFiles))
+              sidebarMenu(vm, st, vol.path, vol.path in st.pins, showPinnedSidebarActions = false)
+            menu.show(
+              pos,
+              if (isLinux) base + sidebarSectionMenu(vm, SidebarModule.LinuxFiles) else base,
+            )
           },
         )
     }
-  } else if (vis.linuxFiles && s.linuxProviderAuthority != null && !addedLinuxCard) {
-    cards +=
-      HomeStorageCardModel(
-        id = "linux_mount_prompt",
-        title = linuxLabel,
-        subtitle = linuxMountSubtitle,
-        icon = Icons.Outlined.Dns,
-        dropPath = null,
-        onActivate = { _ -> vm.requestMountLinuxFiles() },
-        onSecondary = { pos -> menu.show(pos, sidebarSectionMenu(vm, SidebarModule.LinuxFiles)) },
-      )
-  }
 
-  if (vis.phone) {
-    val phone =
-      s.pairedPhone
-        ?: if (s.quickAccessAvailable) {
-          PairedPhone(
-            name = defaultPhoneName,
-            subtitle = defaultPhoneSub,
-            path = FsPath.PHONE_ROOT,
-            isConnected = true,
-            authority = PhoneDetector.QUICK_ACCESS_AUTHORITY,
-          )
-        } else {
-          null
-        }
-    if (phone != null) {
-      val normPhone = FsPath.normalize(phone.path)
-      if (seenPaths.add(normPhone)) {
-        val mount = s.mounts.firstOrNull { it.path == phone.path }
+    val linuxPath = s.linuxRootPath
+    if (vis.linuxFiles && linuxPath != null) {
+      val normLinux = FsPath.normalize(linuxPath)
+      if (seenPaths.add(normLinux)) {
+        addedLinuxCard = true
+        val linuxMount = s.mounts.firstOrNull { FsPath.normalize(it.path) == normLinux }
         cards +=
           HomeStorageCardModel(
-            id = "phone_$normPhone",
-            title = phone.name,
-            subtitle = phone.subtitle,
-            icon = Icons.Outlined.Smartphone,
-            dropPath = phone.path.takeIf { it != FsPath.PHONE_ROOT },
+            id = "linux_$normLinux",
+            title = linuxLabel,
+            subtitle = s.displayPath(linuxPath, " / "),
+            icon = Icons.Outlined.Dns,
+            dropPath = linuxPath,
             onActivate = { newTab ->
-              if (newTab) {
-                vm.newTab(phone.path, activate = false)
-              } else if (phone.isMounted && phone.path != FsPath.PHONE_ROOT) {
-                vm.navigate(phone.path, id = tabId)
-              } else {
-                vm.openPairedPhone(phone)
-              }
-            },
-            onSecondary = { pos -> menu.show(pos, phoneMenu(vm, phone, mount)) },
-          )
-      }
-    }
-  }
-
-  for (wp in s.workProfiles) {
-    cards +=
-      HomeStorageCardModel(
-        id = "work_${wp.id}",
-        title = wp.label,
-        subtitle = workProfileSub,
-        icon = Icons.Outlined.FolderShared,
-        dropPath = null,
-        onActivate = { _ -> vm.openWorkProfile(wp) },
-        onSecondary = {},
-      )
-  }
-
-  if (vis.googleDrive) {
-    for (acc in s.driveAccounts) {
-      val mp = acc.mountPath
-      val dedupKey = mp?.let(FsPath::normalize) ?: "gdrive://${acc.email}/root"
-      if (seenPaths.add(dedupKey)) {
-        val mount = mp?.let { path -> s.mounts.firstOrNull { it.path == path } }
-        cards +=
-          HomeStorageCardModel(
-            id = "gdrive_${acc.email}",
-            title = acc.title,
-            subtitle = acc.email,
-            icon = Icons.Outlined.Cloud,
-            dropPath = mp.takeIf { acc.isMounted },
-            onActivate = { newTab ->
-              if (newTab && acc.isMounted && mp != null) {
-                vm.newTab(mp, activate = false)
-              } else if (!newTab && acc.isMounted && mp != null) {
-                vm.navigate(mp, id = tabId)
-              } else {
-                vm.openDriveAccount(acc)
-              }
-            },
-            onSecondary = { pos -> menu.show(pos, driveAccountMenu(vm, acc, mount)) },
-          )
-      }
-    }
-  }
-
-  if (vis.oneDrive) {
-    for (acc in s.oneDriveAccounts) {
-      val norm = FsPath.normalize(acc.rootPath)
-      if (seenPaths.add(norm)) {
-        cards +=
-          HomeStorageCardModel(
-            id = "onedrive_${acc.accountId}",
-            title = acc.sidebarTitle,
-            subtitle = acc.sidebarSubtitle,
-            icon = Icons.Outlined.Cloud,
-            dropPath = acc.rootPath,
-            onActivate = { newTab ->
-              if (newTab) vm.newTab(acc.rootPath, activate = false)
-              else vm.navigate(acc.rootPath, id = tabId)
-            },
-            onSecondary = { pos -> menu.show(pos, oneDriveAccountMenu(vm, acc)) },
-          )
-      }
-    }
-  }
-
-  if (vis.dropbox) {
-    for (acc in s.dropboxAccounts) {
-      val norm = FsPath.normalize(acc.rootPath)
-      if (seenPaths.add(norm)) {
-        cards +=
-          HomeStorageCardModel(
-            id = "dropbox_${acc.accountId}",
-            title = acc.sidebarTitle,
-            subtitle = acc.sidebarSubtitle,
-            icon = Icons.Outlined.Cloud,
-            dropPath = acc.rootPath,
-            onActivate = { newTab ->
-              if (newTab) vm.newTab(acc.rootPath, activate = false)
-              else vm.navigate(acc.rootPath, id = tabId)
-            },
-            onSecondary = { pos -> menu.show(pos, dropboxAccountMenu(vm, acc)) },
-          )
-      }
-    }
-  }
-
-  if (vis.networkAndCloud) {
-    for (m in s.mounts) {
-      val isLinuxMount = GooglebookEcosystem.isLinuxLocation(m.path, m.label, s.linuxRootPath)
-      if (isLinuxMount && !vis.linuxFiles) continue
-      val norm = FsPath.normalize(m.path)
-      if (seenPaths.add(norm)) {
-        cards +=
-          HomeStorageCardModel(
-            id = "mount_${m.key}",
-            title = m.label,
-            subtitle = m.subtitle,
-            icon = if (m.saf && !isLinuxMount) Icons.Outlined.Cloud else Icons.Outlined.Dns,
-            dropPath = m.path,
-            onActivate = { newTab ->
-              if (newTab) vm.newTab(m.path, activate = false) else vm.navigate(m.path, id = tabId)
+              if (newTab) vm.newTab(linuxPath, activate = false)
+              else vm.navigate(linuxPath, id = tabId)
             },
             onSecondary = { pos ->
               val st = vm.state.value
               val base =
-                sidebarMenu(vm, st, m.path, m.path in st.pins, showPinnedSidebarActions = false) +
-                  mountMenu(vm, m)
-              menu.show(
-                pos,
-                if (isLinuxMount) base + sidebarSectionMenu(vm, SidebarModule.LinuxFiles) else base,
-              )
-            },
-          )
-      }
-    }
-    for (net in s.network) {
-      val norm = FsPath.normalize(net.path)
-      if (seenPaths.add(norm)) {
-        cards +=
-          HomeStorageCardModel(
-            id = "net_$norm",
-            title = net.name,
-            subtitle = net.subtitle,
-            icon = net.icon(),
-            dropPath = null,
-            onActivate = { newTab ->
-              if (newTab) vm.newTab(net.path, activate = false)
-              else vm.navigate(net.path, id = tabId)
-            },
-            onSecondary = { pos ->
-              val st = vm.state.value
-              menu.show(
-                pos,
                 sidebarMenu(
                   vm,
                   st,
-                  net.path,
-                  net.path in st.pins,
+                  linuxPath,
+                  linuxPath in st.pins,
                   showPinnedSidebarActions = false,
-                ),
-              )
+                )
+              val withMount = if (linuxMount == null) base else base + mountMenu(vm, linuxMount)
+              menu.show(pos, withMount + sidebarSectionMenu(vm, SidebarModule.LinuxFiles))
             },
           )
       }
+    } else if (vis.linuxFiles && s.linuxProviderAuthority != null && !addedLinuxCard) {
+      cards +=
+        HomeStorageCardModel(
+          id = "linux_mount_prompt",
+          title = linuxLabel,
+          subtitle = linuxMountSubtitle,
+          icon = Icons.Outlined.Dns,
+          dropPath = null,
+          onActivate = { _ -> vm.requestMountLinuxFiles() },
+          onSecondary = { pos -> menu.show(pos, sidebarSectionMenu(vm, SidebarModule.LinuxFiles)) },
+        )
     }
+
+    if (vis.phone) {
+      val phone =
+        s.pairedPhone
+          ?: if (s.quickAccessAvailable) {
+            PairedPhone(
+              name = defaultPhoneName,
+              subtitle = defaultPhoneSub,
+              path = FsPath.PHONE_ROOT,
+              isConnected = true,
+              authority = PhoneDetector.QUICK_ACCESS_AUTHORITY,
+            )
+          } else {
+            null
+          }
+      if (phone != null) {
+        val normPhone = FsPath.normalize(phone.path)
+        if (seenPaths.add(normPhone)) {
+          val mount = s.mounts.firstOrNull { it.path == phone.path }
+          cards +=
+            HomeStorageCardModel(
+              id = "phone_$normPhone",
+              title = phone.name,
+              subtitle = phone.subtitle,
+              icon = Icons.Outlined.Smartphone,
+              dropPath = phone.path.takeIf { it != FsPath.PHONE_ROOT },
+              onActivate = { newTab ->
+                if (newTab) {
+                  vm.newTab(phone.path, activate = false)
+                } else if (phone.isMounted && phone.path != FsPath.PHONE_ROOT) {
+                  vm.navigate(phone.path, id = tabId)
+                } else {
+                  vm.openPairedPhone(phone)
+                }
+              },
+              onSecondary = { pos -> menu.show(pos, phoneMenu(vm, phone, mount)) },
+            )
+        }
+      }
+    }
+
+    for (wp in s.workProfiles) {
+      cards +=
+        HomeStorageCardModel(
+          id = "work_${wp.id}",
+          title = wp.label,
+          subtitle = workProfileSub,
+          icon = Icons.Outlined.FolderShared,
+          dropPath = null,
+          onActivate = { _ -> vm.openWorkProfile(wp) },
+          onSecondary = {},
+        )
+    }
+
+    if (vis.googleDrive) {
+      for (acc in s.driveAccounts) {
+        val mp = acc.mountPath
+        val dedupKey = mp?.let(FsPath::normalize) ?: "gdrive://${acc.email}/root"
+        if (seenPaths.add(dedupKey)) {
+          val mount = mp?.let { path -> s.mounts.firstOrNull { it.path == path } }
+          cards +=
+            HomeStorageCardModel(
+              id = "gdrive_${acc.email}",
+              title = acc.title,
+              subtitle = acc.email,
+              icon = Icons.Outlined.Cloud,
+              dropPath = mp.takeIf { acc.isMounted },
+              onActivate = { newTab ->
+                if (newTab && acc.isMounted && mp != null) {
+                  vm.newTab(mp, activate = false)
+                } else if (!newTab && acc.isMounted && mp != null) {
+                  vm.navigate(mp, id = tabId)
+                } else {
+                  vm.openDriveAccount(acc)
+                }
+              },
+              onSecondary = { pos -> menu.show(pos, driveAccountMenu(vm, acc, mount)) },
+            )
+        }
+      }
+    }
+
+    if (vis.oneDrive) {
+      for (acc in s.oneDriveAccounts) {
+        val norm = FsPath.normalize(acc.rootPath)
+        if (seenPaths.add(norm)) {
+          cards +=
+            HomeStorageCardModel(
+              id = "onedrive_${acc.accountId}",
+              title = acc.sidebarTitle,
+              subtitle = acc.sidebarSubtitle,
+              icon = Icons.Outlined.Cloud,
+              dropPath = acc.rootPath,
+              onActivate = { newTab ->
+                if (newTab) vm.newTab(acc.rootPath, activate = false)
+                else vm.navigate(acc.rootPath, id = tabId)
+              },
+              onSecondary = { pos -> menu.show(pos, oneDriveAccountMenu(vm, acc)) },
+            )
+        }
+      }
+    }
+
+    if (vis.dropbox) {
+      for (acc in s.dropboxAccounts) {
+        val norm = FsPath.normalize(acc.rootPath)
+        if (seenPaths.add(norm)) {
+          cards +=
+            HomeStorageCardModel(
+              id = "dropbox_${acc.accountId}",
+              title = acc.sidebarTitle,
+              subtitle = acc.sidebarSubtitle,
+              icon = Icons.Outlined.Cloud,
+              dropPath = acc.rootPath,
+              onActivate = { newTab ->
+                if (newTab) vm.newTab(acc.rootPath, activate = false)
+                else vm.navigate(acc.rootPath, id = tabId)
+              },
+              onSecondary = { pos -> menu.show(pos, dropboxAccountMenu(vm, acc)) },
+            )
+        }
+      }
+    }
+
+    if (vis.networkAndCloud) {
+      for (m in s.mounts) {
+        val isLinuxMount = GooglebookEcosystem.isLinuxLocation(m.path, m.label, s.linuxRootPath)
+        if (isLinuxMount && !vis.linuxFiles) continue
+        val norm = FsPath.normalize(m.path)
+        if (seenPaths.add(norm)) {
+          cards +=
+            HomeStorageCardModel(
+              id = "mount_${m.key}",
+              title = m.label,
+              subtitle = m.subtitle,
+              icon = if (m.saf && !isLinuxMount) Icons.Outlined.Cloud else Icons.Outlined.Dns,
+              dropPath = m.path,
+              onActivate = { newTab ->
+                if (newTab) vm.newTab(m.path, activate = false) else vm.navigate(m.path, id = tabId)
+              },
+              onSecondary = { pos ->
+                val st = vm.state.value
+                val base =
+                  sidebarMenu(vm, st, m.path, m.path in st.pins, showPinnedSidebarActions = false) +
+                    mountMenu(vm, m)
+                menu.show(
+                  pos,
+                  if (isLinuxMount) base + sidebarSectionMenu(vm, SidebarModule.LinuxFiles)
+                  else base,
+                )
+              },
+            )
+        }
+      }
+      for (net in s.network) {
+        val norm = FsPath.normalize(net.path)
+        if (seenPaths.add(norm)) {
+          cards +=
+            HomeStorageCardModel(
+              id = "net_$norm",
+              title = net.name,
+              subtitle = net.subtitle,
+              icon = net.icon(),
+              dropPath = null,
+              onActivate = { newTab ->
+                if (newTab) vm.newTab(net.path, activate = false)
+                else vm.navigate(net.path, id = tabId)
+              },
+              onSecondary = { pos ->
+                val st = vm.state.value
+                menu.show(
+                  pos,
+                  sidebarMenu(
+                    vm,
+                    st,
+                    net.path,
+                    net.path in st.pins,
+                    showPinnedSidebarActions = false,
+                  ),
+                )
+              },
+            )
+        }
+      }
+    }
+
+    cards +=
+      HomeStorageCardModel(
+        id = "other_storage",
+        title = otherTitle,
+        subtitle = otherSubtitle,
+        icon = Icons.Outlined.Cloud,
+        dropPath = null,
+        onActivate = { _ -> vm.showSettings(SettingsSection.Integrations) },
+        onSecondary = { pos ->
+          menu.show(
+            pos,
+            listOf(
+              MenuEntry.Item(vm.str(R.string.action_open), Icons.Outlined.Cloud) {
+                vm.showSettings(SettingsSection.Integrations)
+              },
+              MenuEntry.Item(
+                vm.str(R.string.action_connect_to_server_ellipsis),
+                Icons.Outlined.Dns,
+              ) {
+                vm.showConnectDialog()
+              },
+            ),
+          )
+        },
+      )
+
+    cards
   }
-
-  cards +=
-    HomeStorageCardModel(
-      id = "other_storage",
-      title = otherTitle,
-      subtitle = otherSubtitle,
-      icon = Icons.Outlined.Cloud,
-      dropPath = null,
-      onActivate = { _ -> vm.showSettings(SettingsSection.Integrations) },
-      onSecondary = { _ -> vm.showConnectDialog() },
-    )
-
-  return cards
 }
 
 @Composable
@@ -2020,7 +2093,19 @@ private fun folderSummarySubtitle(
 
 @Composable
 private fun formatSummary(summary: HomeFolderSummary): String {
-  val countText = icuStringResource(R.string.item_count_plural, summary.itemCount)
+  val baseCountText = icuStringResource(R.string.item_count_plural, summary.itemCount)
+  val countText =
+    if (summary.truncated) {
+      val formattedNum =
+        java.text.NumberFormat.getIntegerInstance(activeLocale()).format(summary.itemCount)
+      if (baseCountText.contains(formattedNum)) {
+        baseCountText.replaceFirst(formattedNum, "$formattedNum+")
+      } else {
+        "$baseCountText+"
+      }
+    } else {
+      baseCountText
+    }
   return if (summary.totalBytes > 0L) {
     "$countText · ${formatSize(summary.totalBytes)}"
   } else {

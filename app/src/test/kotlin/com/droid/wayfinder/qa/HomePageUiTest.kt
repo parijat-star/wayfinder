@@ -25,6 +25,7 @@ import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -43,6 +44,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.droid.wayfinder.data.ColorTag
+import com.droid.wayfinder.data.FileOpsBarMode
 import com.droid.wayfinder.data.FsPath
 import com.droid.wayfinder.data.GooglebookEcosystem
 import com.droid.wayfinder.data.HomeDashboard
@@ -106,17 +108,14 @@ class HomePageUiTest {
     val ctx = ApplicationProvider.getApplicationContext<Context>()
     SharedUi.init(ctx)
     SharedUi.updateMarks { Marks() }
+    SharedUi.setStartupLocation(StartupLocation.RecentFolders)
+    SharedUi.setShowSafeFolderInSidebar(true)
     Settings(ctx).apply {
       startupLocation = StartupLocation.RecentFolders
       tabs = emptyList()
       activeTab = 0
       pins = null
     }
-    ctx
-      .getSharedPreferences(HomeDashboard.SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
-      .edit()
-      .remove(HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR)
-      .commit()
   }
 
   @After
@@ -306,14 +305,22 @@ class HomePageUiTest {
       activeTab = 1
     }
 
-    // 3. Fresh session launch with StartupLocation.Home opens Home instead of restoring [dirA,
-    // dirB].
+    // 3. Fresh session launch with StartupLocation.Home opens Home and persists [home://] so
+    // immediate
+    //    process death does NOT revert to stale previous-session tabs [dirA, dirB].
     val homeLaunch = newHarness()
     assertEquals(listOf(FsPath.HOME_ROOT), homeLaunch.s.tabs.map { it.path })
     assertEquals(FsPath.HOME_ROOT, homeLaunch.s.active.path)
+    assertEquals(listOf(FsPath.HOME_ROOT), Settings(app).tabs)
+    val immediateRecreate =
+      BrowserViewModel(
+        app,
+        SavedStateHandle(mapOf("com.droid.wayfinder.state.SESSION_INITIALIZED" to true)),
+      )
+    assertEquals(listOf(FsPath.HOME_ROOT), immediateRecreate.state.value.tabs.map { it.path })
 
-    // 4. Process-death recreation of an already-initialized session (SavedStateHandle flag set)
-    // restores saved tabs.
+    // 4. Process-death recreation after navigating during an active session restores those session
+    // tabs.
     Settings(app).apply {
       tabs = listOf(dirA, dirB)
       activeTab = 1
@@ -446,6 +453,13 @@ class HomePageUiTest {
     h.vm.closeQuickLook()
     idle(h)
 
+    // Escape must clear the carousel selection instead of being swallowed by nonListZoneFocused.
+    assertEquals(setOf(doc.path), h.s.active.selection)
+    rule.onNode(isFocused()).performKeyInput { pressKey(Key.Escape) }
+    idle(h)
+    assertTrue("Escape on Home must clear selection", h.s.active.selection.isEmpty())
+
+    // Re-select and verify double-click opens the file.
     rule.onNodeWithTag(homeCarouselCardTag(doc.path)).performMouseInput { doubleClick() }
     idle(h)
     assertEquals(doc.path, h.events.filterIsInstance<UiEvent.OpenFile>().single().path)
@@ -813,23 +827,24 @@ class HomePageUiTest {
 
   @Test
   fun safeFolderCardAppearsUnderCollectionsWhenRegisteredAndRespectsVisibilityAndPicker() {
-    val ctx = ApplicationProvider.getApplicationContext<Context>()
-    val prefs = ctx.getSharedPreferences(HomeDashboard.SETTINGS_PREFS_NAME, Context.MODE_PRIVATE)
     val h = newHarness()
-    val withSafeState =
-      h.s.copy(
-        localizedVirtualLabels =
-          h.s.localizedVirtualLabels + (HomeDashboard.SAFE_FOLDER_ROOT to "Safe Folder"),
-      )
+    SharedUi.setShowSafeFolderInSidebar(true)
+    var showSafe by mutableStateOf(true)
     var pickerActive by mutableStateOf(false)
 
     rule.setContent {
       WayfinderTheme(false) {
+        val base =
+          h.s.copy(
+            localizedVirtualLabels =
+              h.s.localizedVirtualLabels + (HomeDashboard.SAFE_FOLDER_ROOT to "Safe Folder"),
+            showSafeFolderInSidebar = showSafe,
+          )
         val state =
           if (pickerActive) {
-            withSafeState.copy(picker = PickerRequest(mode = PickerMode.OpenFile))
+            base.copy(picker = PickerRequest(mode = PickerMode.OpenFile))
           } else {
-            withSafeState
+            base
           }
         HomeView(vm = h.vm, s = state, tab = state.active, active = true)
       }
@@ -846,12 +861,12 @@ class HomePageUiTest {
     rule.onNodeWithText("Safe Folder").assertIsDisplayed()
 
     // Toggling "Hide Safe Folder" (showSafeFolderInSidebar = false) hides it on Home immediately.
-    prefs.edit().putBoolean(HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR, false).commit()
+    showSafe = false
     rule.waitForIdle()
     rule.onNodeWithTag(safeTag).assertDoesNotExist()
 
     // Re-enabling "Show Safe Folder in sidebar" restores the card on Home immediately.
-    prefs.edit().putBoolean(HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR, true).commit()
+    showSafe = true
     rule.waitForIdle()
     rule.onNodeWithTag(safeTag).performScrollTo().assertIsDisplayed()
 
@@ -859,6 +874,57 @@ class HomePageUiTest {
     pickerActive = true
     rule.waitForIdle()
     rule.onNodeWithTag(safeTag).assertDoesNotExist()
+  }
+
+  @Test
+  fun homeDoesNotDuplicateSelectionActionsWhenFileOpsBarIsVisibleAndSupportsKeyboardNavigation() {
+    val h = newHarness()
+    val now = System.currentTimeMillis()
+    val doc = h.file("Documents/plan.pdf", "%PDF-1.4").apply { setLastModified(now - 5_000L) }
+    val workDir = h.dir("WorkDir")
+    h.vm.setFileOpsBar(FileOpsBarMode.On)
+    h.navigate(workDir.path)
+    h.navigate(FsPath.HOME_ROOT)
+    h.vm.refresh()
+    h.settle()
+
+    rule.setContent {
+      WayfinderTheme(false) {
+        AppRoot(h.vm)
+      }
+    }
+    idle(h)
+
+    // Selecting a Home carousel item with FileOpsBarMode.On on a > 960dp window must NOT render
+    // duplicate SelectionActions.
+    rule.onNodeWithTag(homeCarouselCardTag(doc.path)).performMouseInput { click() }
+    idle(h)
+    assertEquals(setOf(doc.path), h.s.active.selection)
+    val copyButtons = rule.onAllNodesWithContentDescription("Copy").fetchSemanticsNodes()
+    assertEquals(
+      "Expected single Copy action from FileOpsBar without duplicate Toolbar SelectionActions",
+      1,
+      copyButtons.size,
+    )
+
+    // Escape clears selection, then Backspace navigates back to WorkDir.
+    rule.onNode(isFocused()).performKeyInput { pressKey(Key.Escape) }
+    idle(h)
+    assertTrue(h.s.active.selection.isEmpty())
+
+    rule.onNode(isFocused()).performKeyInput { pressKey(Key.Backspace) }
+    idle(h)
+    assertEquals("Backspace from Home must navigate back", workDir.path, h.s.active.path)
+
+    // Return to Home, enable dual-pane, and verify F6 switches active pane instead of collapsing to
+    // focusFileList.
+    h.navigate(FsPath.HOME_ROOT)
+    h.vm.toggleDualPane()
+    idle(h)
+    assertFalse(h.s.rightActive)
+    rule.onNode(isFocused()).performKeyInput { pressKey(Key.F6) }
+    idle(h)
+    assertTrue("F6 in dual-pane on Home must switch to the opposite pane", h.s.rightActive)
   }
 
   @Test

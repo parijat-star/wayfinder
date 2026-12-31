@@ -98,6 +98,8 @@ class HomeSecurityAndEdgeCaseTest {
     val ctx = ApplicationProvider.getApplicationContext<Context>()
     SharedUi.init(ctx)
     SharedUi.updateMarks { Marks() }
+    SharedUi.setStartupLocation(StartupLocation.RecentFolders)
+    SharedUi.setShowSafeFolderInSidebar(true)
     Settings(ctx).apply {
       startupLocation = StartupLocation.RecentFolders
       tabs = emptyList()
@@ -198,6 +200,7 @@ class HomeSecurityAndEdgeCaseTest {
             "${primaryRoot.path}/Android/data/com.victim/files",
             "safe://",
             "safe://slot_0123456789abcdef0123456789abcdef/secret.pdf",
+            "bogus://unknown-scheme/path",
             legitWorkDir.path,
             legitPinnedFile.path,
           ),
@@ -630,11 +633,93 @@ class HomeSecurityAndEdgeCaseTest {
           2,
           controller.snapshot.value.folderSummaries[docs.path]?.itemCount,
         )
+
+        // Cancelled newer refresh must NOT strand an older in-flight refresh when nothing newer
+        // committed.
+        val enteredOld = CompletableDeferred<Unit>()
+        val releaseOld = CompletableDeferred<Unit>()
+        val enteredCancelled = CompletableDeferred<Unit>()
+        var callCount = 0
+        val cancelTestDispatcher =
+          object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+              val idx = synchronized(this) { ++callCount }
+              Dispatchers.IO.dispatch(context) {
+                if (idx == 1) {
+                  enteredOld.complete(Unit)
+                  runBlocking { releaseOld.await() }
+                } else if (idx == 2) {
+                  enteredCancelled.complete(Unit)
+                  Thread.sleep(200)
+                }
+                block.run()
+              }
+            }
+          }
+        val controller2 = HomeController(dir.path, scope, cancelTestDispatcher)
+        val olderJob = scope.launch {
+          controller2.refreshNow(dir.path, vols, emptyList(), showHidden = false)
+        }
+        enteredOld.await()
+        val newerCancelledJob = scope.launch {
+          controller2.refreshNow(dir.path, vols, emptyList(), showHidden = true)
+        }
+        enteredCancelled.await()
+        newerCancelledJob.cancel()
+        newerCancelledJob.join()
+        releaseOld.complete(Unit)
+        olderJob.join()
+        assertTrue(
+          "Older refresh must commit when newer refresh was cancelled before committing",
+          controller2.snapshot.value.loaded,
+        )
+        assertEquals(1, controller2.snapshot.value.folderSummaries[docs.path]?.itemCount)
       } finally {
         releaseSlowIo.complete(Unit)
         scope.cancel()
       }
     }
+
+  @Test
+  fun openFilePickerModeReturnsPinnedFileAndRefusesAutoCreatingMissingQuickFolder() {
+    val h =
+      newHarness(
+        mapOf(
+          com.droid.wayfinder.ui.BrowserViewModel.EXTRA_PICKER to true,
+          com.droid.wayfinder.ui.BrowserViewModel.EXTRA_PICKER_MODE to
+            com.droid.wayfinder.data.PickerMode.OpenFile.name,
+        ),
+      )
+    val pinnedDoc = h.file("Documents/contract.pdf", "%PDF-1.4")
+    h.vm.pin(pinnedDoc.path)
+    h.navigate(FsPath.HOME_ROOT)
+    h.events.clear()
+
+    // Clicking a missing canonical Music folder in OpenFile picker mode must NOT create it on disk.
+    val missingMusic = File(h.root, "Music")
+    assertFalse(missingMusic.exists())
+    h.vm.openHomeFolderShortcut(
+      HomeFolderShortcut(HomeFolderKind.Audio, missingMusic.path, exists = false),
+    )
+    h.settle()
+    assertFalse(
+      "OpenFile picker must not auto-create missing canonical folders",
+      missingMusic.exists(),
+    )
+
+    // Opening a pinned file in OpenFile picker mode must emit PickResult instead of launching an
+    // external viewer.
+    h.vm.openPinned(pinnedDoc.path)
+    h.settle()
+    assertTrue(
+      "OpenFile picker must not emit OpenFile viewer event",
+      h.events.filterIsInstance<UiEvent.OpenFile>().isEmpty(),
+    )
+    assertTrue(
+      "OpenFile picker must emit PickResult",
+      h.events.filterIsInstance<UiEvent.PickResult>().isNotEmpty(),
+    )
+  }
 
   @Test
   fun homeViewSanitizesBidiFilenamesUsesFreshMenuSelectionSupportsTouchMultiSelectPreviewParityAndDualPane() {

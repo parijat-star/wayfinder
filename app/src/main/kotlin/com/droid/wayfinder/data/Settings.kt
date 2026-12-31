@@ -321,6 +321,11 @@ class Settings(context: Context) {
   var booklightSearchEnabled: Boolean
     get() = p.getBoolean("booklightSearchEnabled", false)
     set(v) = p.edit().putBoolean("booklightSearchEnabled", v).apply()
+
+  /** Whether Safe Folder appears in the sidebar and Home Collections when registered. */
+  var showSafeFolderInSidebar: Boolean
+    get() = p.getBoolean(HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR, true)
+    set(v) = p.edit().putBoolean(HomeDashboard.PREF_SHOW_SAFE_FOLDER_IN_SIDEBAR, v).apply()
 }
 
 fun normalizeColumnOrder(order: List<SortKey>): List<SortKey> {

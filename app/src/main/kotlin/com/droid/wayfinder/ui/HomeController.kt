@@ -6,17 +6,21 @@ package com.droid.wayfinder.ui
 import android.os.StatFs
 import com.droid.wayfinder.data.DirectoryIndex
 import com.droid.wayfinder.data.FsPath
+import com.droid.wayfinder.data.GooglebookEcosystem
 import com.droid.wayfinder.data.HomeDashboard
 import com.droid.wayfinder.data.HomeFolderShortcut
 import com.droid.wayfinder.data.HomeFolderSummary
 import com.droid.wayfinder.data.HomeStorageQuota
+import com.droid.wayfinder.data.TrashManager
 import com.droid.wayfinder.data.saturatingAddBytes
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Paths
 import java.nio.file.attribute.BasicFileAttributes
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,10 +59,12 @@ class HomeController(
   private val scope: CoroutineScope,
   private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
   private val isTrashPath: (String) -> Boolean = { false },
-  private val trashItemCountProvider: (() -> Int)? = null,
+  private val trashItemCountProvider: (suspend () -> Int)? = null,
 ) {
   companion object {
-    private const val MAX_SUMMARY_ENTRIES = 2_000
+    internal const val MAX_SUMMARY_ENTRIES = 2_000
+    internal const val MAX_SUMMARY_INSPECTED = 4_000
+    private const val MAX_TRASH_SLOT_CHILDREN = 32
 
     internal enum class LocalPathKind {
       Directory,
@@ -95,15 +101,15 @@ class HomeController(
       val norm = FsPath.normalize(candidatePath)
       if (!FsPath.isLocalFile(norm) || norm == "/")
         return LocalPathInspection(LocalPathKind.Invalid)
-      if (DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { FsPath.isWithin(it, norm) })
+      if (DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { TrashManager.isWithinIgnoreCase(it, norm) })
         return LocalPathInspection(LocalPathKind.Invalid)
       if (DirectoryIndex.hasRestrictedAndroidAppSegment(norm))
         return LocalPathInspection(LocalPathKind.Invalid)
-      if (trashDir != null && FsPath.isWithin(trashDir, norm))
+      if (trashDir != null && TrashManager.isWithinIgnoreCase(trashDir, norm))
         return LocalPathInspection(LocalPathKind.Invalid)
       if (runCatching { isTrashPath(norm) }.getOrDefault(false))
         return LocalPathInspection(LocalPathKind.Invalid)
-      if (privateDirs.any { it.isNotBlank() && FsPath.isWithin(it, norm) })
+      if (privateDirs.any { it.isNotBlank() && TrashManager.isWithinIgnoreCase(it, norm) })
         return LocalPathInspection(LocalPathKind.Invalid)
 
       val matchingRoot =
@@ -191,6 +197,11 @@ class HomeController(
 
   private var refreshJob: Job? = null
   private val refreshGeneration = AtomicLong(0L)
+  private val committedGeneration = AtomicLong(0L)
+  private val commitLock = Any()
+  private val activeRefreshes = AtomicInteger(0)
+  internal val isRefreshing: Boolean
+    get() = activeRefreshes.get() > 0
 
   fun refreshAsync(
     primaryRoot: String,
@@ -199,10 +210,11 @@ class HomeController(
     showHidden: Boolean,
     privateDirs: Collection<String> = emptyList(),
     trashDir: String? = null,
+    linuxRootPath: String? = null,
   ) {
     refreshJob?.cancel()
     refreshJob = scope.launch {
-      refreshNow(primaryRoot, roots, pins, showHidden, privateDirs, trashDir)
+      refreshNow(primaryRoot, roots, pins, showHidden, privateDirs, trashDir, linuxRootPath)
     }
   }
 
@@ -213,138 +225,162 @@ class HomeController(
     showHidden: Boolean,
     privateDirs: Collection<String> = emptyList(),
     trashDir: String? = null,
+    linuxRootPath: String? = null,
   ) {
     val gen = refreshGeneration.incrementAndGet()
-    val allowedLocalRoots = buildSet {
-      val normPrimary = FsPath.normalize(primaryRoot)
-      if (FsPath.isLocalFile(normPrimary) && normPrimary != "/") add(normPrimary)
-      for (vol in roots) {
-        val norm = FsPath.normalize(vol.path)
-        if (FsPath.isLocalFile(norm) && norm != "/") add(norm)
-      }
-    }
-    val next =
-      withContext(ioDispatcher) {
-        if (refreshGeneration.get() != gen) return@withContext null
-        val quick =
-          HomeDashboard.buildQuickFolders(primaryRoot) { candidate ->
-            isSafeRealDirectoryNoFollow(
-              candidatePath = candidate,
-              allowedRoots = listOf(primaryRoot),
-              privateDirs = privateDirs,
-              trashDir = trashDir,
-              isTrashPath = isTrashPath,
-            )
-          }
-        coroutineContext.ensureActive()
-        if (refreshGeneration.get() != gen) return@withContext null
-
-        val quickFolderPaths = quick.mapTo(HashSet(quick.size)) { FsPath.normalize(it.path) }
-        val summaryTargets = LinkedHashSet<String>()
-        for (shortcut in quick) {
-          if (shortcut.exists) summaryTargets += FsPath.normalize(shortcut.path)
+    activeRefreshes.incrementAndGet()
+    try {
+      val allowedLocalRoots = buildSet {
+        val normPrimary = FsPath.normalize(primaryRoot)
+        if (FsPath.isLocalFile(normPrimary) && normPrimary != "/") add(normPrimary)
+        for (vol in roots) {
+          val norm = FsPath.normalize(vol.path)
+          if (FsPath.isLocalFile(norm) && norm != "/") add(norm)
         }
-        val pinnedFolders = ArrayList<String>()
-        val pinnedFiles = ArrayList<String>()
-        val pinnedFileSizes = LinkedHashMap<String, Long>()
-        val seenPins = HashSet<String>()
-        for (pin in pins) {
+      }
+      val next =
+        withContext(ioDispatcher) {
+          if (committedGeneration.get() > gen) return@withContext null
+          val quick =
+            HomeDashboard.buildQuickFolders(primaryRoot) { candidate ->
+              isSafeRealDirectoryNoFollow(
+                candidatePath = candidate,
+                allowedRoots = listOf(primaryRoot),
+                privateDirs = privateDirs,
+                trashDir = trashDir,
+                isTrashPath = isTrashPath,
+              )
+            }
           coroutineContext.ensureActive()
-          if (refreshGeneration.get() != gen) return@withContext null
-          if (HomeDashboard.isSafeFolderPath(pin)) continue
-          val norm = FsPath.normalize(pin)
-          if (norm.isBlank() || norm.any { it == '\u0000' || it < ' ' || it == '\u007f' }) continue
-          if (
-            norm == FsPath.HOME_ROOT ||
-              HomeDashboard.isSafeFolderPath(norm) ||
-              FsPath.isVirtual(norm) ||
-              FsPath.isZip(norm)
-          )
-            continue
-          if (norm in quickFolderPaths || !seenPins.add(norm)) continue
-          if (FsPath.isLocalFile(norm)) {
-            val inspection =
-              inspectSafeLocalPathNoFollow(
+          if (committedGeneration.get() > gen) return@withContext null
+
+          val quickFolderPaths = quick.mapTo(HashSet(quick.size)) { FsPath.normalize(it.path) }
+          val summaryTargets = LinkedHashSet<String>()
+          for (shortcut in quick) {
+            if (shortcut.exists) summaryTargets += FsPath.normalize(shortcut.path)
+          }
+          val pinnedFolders = ArrayList<String>()
+          val pinnedFiles = ArrayList<String>()
+          val pinnedFileSizes = LinkedHashMap<String, Long>()
+          val seenPins = HashSet<String>()
+          for (pin in pins) {
+            coroutineContext.ensureActive()
+            if (committedGeneration.get() > gen) return@withContext null
+            if (HomeDashboard.isSafeFolderPath(pin)) continue
+            val norm = FsPath.normalize(pin)
+            if (norm.isBlank() || norm.any { it == '\u0000' || it < ' ' || it == '\u007f' })
+              continue
+            if (
+              norm == FsPath.HOME_ROOT ||
+                HomeDashboard.isSafeFolderPath(norm) ||
+                FsPath.isVirtual(norm) ||
+                FsPath.isZip(norm)
+            )
+              continue
+            if (norm in quickFolderPaths || !seenPins.add(norm)) continue
+            if (FsPath.isLocalFile(norm)) {
+              val inspection =
+                inspectSafeLocalPathNoFollow(
+                  norm,
+                  allowedLocalRoots,
+                  privateDirs,
+                  trashDir,
+                  isTrashPath,
+                )
+              when (inspection.kind) {
+                LocalPathKind.Directory -> {
+                  pinnedFolders += norm
+                  summaryTargets += norm
+                }
+                LocalPathKind.RegularFile -> {
+                  pinnedFiles += norm
+                  pinnedFileSizes[norm] = inspection.sizeBytes
+                }
+                LocalPathKind.Invalid -> Unit
+              }
+            } else if (FsPath.isRemote(norm) || FsPath.isPhone(norm)) {
+              if (HomeDashboard.isRemoteRegularFilePin(norm)) {
+                pinnedFiles += norm
+              } else {
+                pinnedFolders += norm
+              }
+            }
+          }
+
+          val summaries = LinkedHashMap<String, HomeFolderSummary>(summaryTargets.size)
+          for (dirPath in summaryTargets) {
+            coroutineContext.ensureActive()
+            if (committedGeneration.get() > gen) return@withContext null
+            summaries[dirPath] = computeDirectorySummary(dirPath, showHidden)
+          }
+
+          val quotas = LinkedHashMap<String, HomeStorageQuota>(roots.size)
+          for (vol in roots) {
+            coroutineContext.ensureActive()
+            if (committedGeneration.get() > gen) return@withContext null
+            if (GooglebookEcosystem.isLinuxLocation(vol.path, vol.label, linuxRootPath)) continue
+            val norm = FsPath.normalize(vol.path)
+            if (
+              !isSafeRealDirectoryNoFollow(
                 norm,
                 allowedLocalRoots,
                 privateDirs,
                 trashDir,
                 isTrashPath,
               )
-            when (inspection.kind) {
-              LocalPathKind.Directory -> {
-                pinnedFolders += norm
-                summaryTargets += norm
-              }
-              LocalPathKind.RegularFile -> {
-                pinnedFiles += norm
-                pinnedFileSizes[norm] = inspection.sizeBytes
-              }
-              LocalPathKind.Invalid -> Unit
-            }
-          } else {
-            if (HomeDashboard.isRemoteRegularFilePin(norm)) {
-              pinnedFiles += norm
-            } else {
-              pinnedFolders += norm
-            }
-          }
-        }
-
-        val summaries = LinkedHashMap<String, HomeFolderSummary>(summaryTargets.size)
-        for (dirPath in summaryTargets) {
-          coroutineContext.ensureActive()
-          if (refreshGeneration.get() != gen) return@withContext null
-          summaries[dirPath] = computeDirectorySummary(dirPath, showHidden)
-        }
-
-        val quotas = LinkedHashMap<String, HomeStorageQuota>(roots.size)
-        for (vol in roots) {
-          coroutineContext.ensureActive()
-          if (refreshGeneration.get() != gen) return@withContext null
-          val norm = FsPath.normalize(vol.path)
-          if (
-            !isSafeRealDirectoryNoFollow(
-              norm,
-              allowedLocalRoots,
-              privateDirs,
-              trashDir,
-              isTrashPath,
             )
-          )
-            continue
-          val quota = runCatching {
-            val stat = StatFs(norm)
-            val total = stat.totalBytes.coerceAtLeast(0L)
-            val avail = stat.availableBytes.coerceAtLeast(0L)
-            if (total > 0L) HomeStorageQuota(totalBytes = total, availableBytes = avail) else null
+              continue
+            val quota =
+              try {
+                val stat = StatFs(norm)
+                val total = stat.totalBytes.coerceAtLeast(0L)
+                val avail = stat.availableBytes.coerceAtLeast(0L)
+                if (total > 0L) HomeStorageQuota(totalBytes = total, availableBytes = avail)
+                else null
+              } catch (e: CancellationException) {
+                throw e
+              } catch (_: Exception) {
+                null
+              }
+            if (quota != null) {
+              quotas[norm] = quota
+            }
           }
-            .getOrNull()
-          if (quota != null) {
-            quotas[norm] = quota
+
+          coroutineContext.ensureActive()
+          if (committedGeneration.get() > gen) return@withContext null
+          val trashCount =
+            trashItemCountProvider?.let { provider ->
+              try {
+                provider().coerceAtLeast(0)
+              } catch (e: CancellationException) {
+                throw e
+              } catch (_: Exception) {
+                0
+              }
+            } ?: computeTrashItemCount(trashDir)
+
+          HomeSnapshot(
+            quickFolders = quick,
+            pinnedFolders = pinnedFolders,
+            pinnedFiles = pinnedFiles,
+            pinnedFileSizes = pinnedFileSizes,
+            folderSummaries = summaries,
+            storageQuotas = quotas,
+            trashItemCount = trashCount,
+            loaded = true,
+          )
+        }
+      if (next != null) {
+        synchronized(commitLock) {
+          if (gen > committedGeneration.get()) {
+            committedGeneration.set(gen)
+            _snapshot.value = next
           }
         }
-
-        coroutineContext.ensureActive()
-        if (refreshGeneration.get() != gen) return@withContext null
-        val trashCount =
-          trashItemCountProvider?.let { provider ->
-            runCatching { provider() }.getOrDefault(0).coerceAtLeast(0)
-          } ?: computeTrashItemCount(trashDir)
-
-        HomeSnapshot(
-          quickFolders = quick,
-          pinnedFolders = pinnedFolders,
-          pinnedFiles = pinnedFiles,
-          pinnedFileSizes = pinnedFileSizes,
-          folderSummaries = summaries,
-          storageQuotas = quotas,
-          trashItemCount = trashCount,
-          loaded = true,
-        )
       }
-    if (next != null && refreshGeneration.get() == gen) {
-      _snapshot.value = next
+    } finally {
+      activeRefreshes.decrementAndGet()
     }
   }
 
@@ -355,69 +391,102 @@ class HomeController(
     var count = 0
     var bytes = 0L
     var inspected = 0
-    runCatching {
+    var truncated = false
+    try {
       val dirNio = Paths.get(dirPath)
       if (Files.isSymbolicLink(dirNio) || !Files.isDirectory(dirNio, LinkOption.NOFOLLOW_LINKS)) {
         return HomeFolderSummary(itemCount = 0, totalBytes = 0L)
       }
       Files.newDirectoryStream(dirNio).use { stream ->
         for (child in stream) {
-          if (++inspected % 64 == 0) coroutineContext.ensureActive()
+          if (++inspected > MAX_SUMMARY_INSPECTED) {
+            if (count > 0) truncated = true
+            break
+          }
+          if (inspected % 64 == 0) coroutineContext.ensureActive()
           val name = child.fileName?.toString() ?: continue
           if (!FsPath.isSafeName(name)) continue
           if (!showHidden && name.startsWith(".")) continue
           val attrs =
-            runCatching {
+            try {
               Files.readAttributes(
                 child,
                 BasicFileAttributes::class.java,
                 LinkOption.NOFOLLOW_LINKS,
               )
-            }
-              .getOrNull() ?: continue
+            } catch (e: CancellationException) {
+              throw e
+            } catch (_: Exception) {
+              null
+            } ?: continue
           if (attrs.isSymbolicLink) continue
+          if (count >= MAX_SUMMARY_ENTRIES) {
+            truncated = true
+            break
+          }
           count++
           if (attrs.isRegularFile) {
             bytes = saturatingAddBytes(bytes, attrs.size().coerceAtLeast(0L))
           }
-          if (count >= MAX_SUMMARY_ENTRIES) break
         }
       }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      // Fail closed on inaccessible directories.
     }
-    return HomeFolderSummary(itemCount = count, totalBytes = bytes)
+    return HomeFolderSummary(itemCount = count, totalBytes = bytes, truncated = truncated)
   }
 
   private suspend fun computeTrashItemCount(trashDir: String?): Int {
     if (trashDir.isNullOrBlank() || !FsPath.isLocalFile(trashDir)) return 0
     var count = 0
     var inspected = 0
-    runCatching {
+    try {
       val rootNio = Paths.get(trashDir)
       if (Files.isSymbolicLink(rootNio) || !Files.isDirectory(rootNio, LinkOption.NOFOLLOW_LINKS)) {
         return 0
       }
       Files.newDirectoryStream(rootNio).use { slots ->
         for (slot in slots) {
-          if (++inspected % 64 == 0) coroutineContext.ensureActive()
+          if (++inspected > MAX_SUMMARY_INSPECTED) break
+          if (inspected % 64 == 0) coroutineContext.ensureActive()
           val slotName = slot.fileName?.toString() ?: continue
           if (!FsPath.isSafeName(slotName)) continue
           if (Files.isSymbolicLink(slot) || !Files.isDirectory(slot, LinkOption.NOFOLLOW_LINKS))
             continue
-          val hasItem = runCatching {
-            Files.newDirectoryStream(slot).use { items ->
-              items.any { child ->
-                val n = child.fileName?.toString()
-                n != null && n != ".origin" && FsPath.isSafeName(n)
+          val hasItem =
+            try {
+              Files.newDirectoryStream(slot).use { items ->
+                var slotInspected = 0
+                var found = false
+                for (child in items) {
+                  if (++slotInspected > MAX_TRASH_SLOT_CHILDREN) break
+                  val n = child.fileName?.toString()
+                  if (
+                    n != null && !n.equals(".origin", ignoreCase = true) && FsPath.isSafeName(n)
+                  ) {
+                    found = true
+                    break
+                  }
+                }
+                found
               }
+            } catch (e: CancellationException) {
+              throw e
+            } catch (_: Exception) {
+              false
             }
-          }
-            .getOrDefault(false)
           if (hasItem) {
             count++
             if (count >= MAX_SUMMARY_ENTRIES) break
           }
         }
       }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      // Fail closed on inaccessible Trash directory.
     }
     return count
   }

@@ -97,6 +97,7 @@ data class HomeFolderShortcut(
 data class HomeFolderSummary(
   val itemCount: Int,
   val totalBytes: Long,
+  val truncated: Boolean = false,
 )
 
 /** Local volume capacity snapshot (`StatFs`) for Home storage cards. */
@@ -172,7 +173,6 @@ object HomeDashboard {
       startPath != null -> listOf(startPath)
       isRestoringActiveSession -> savedTabs.ifEmpty { listOf(FsPath.HOME_ROOT) }
       startupLocation == StartupLocation.Home -> listOf(FsPath.HOME_ROOT)
-      !onboardingCompleted -> savedTabs.ifEmpty { listOf(FsPath.HOME_ROOT) }
       else -> savedTabs.ifEmpty { listOf(FsPath.HOME_ROOT) }
     }
 
@@ -189,7 +189,8 @@ object HomeDashboard {
     if (FsPath.isLocal(p)) {
       val segs = p.split('/')
       if (segs.any { it == "." || it == ".." || isTrashDirSegment(it) }) return false
-      if (DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { FsPath.isWithin(it, p) }) return false
+      if (DirectoryIndex.FORBIDDEN_LOCAL_PREFIXES.any { TrashManager.isWithinIgnoreCase(it, p) })
+        return false
       if (DirectoryIndex.hasRestrictedAndroidAppSegment(p)) return false
     }
     return true
@@ -279,6 +280,7 @@ object HomeDashboard {
     val norm = FsPath.normalize(path)
     if (norm.isBlank() || FsPath.isLocalFile(norm) || FsPath.isVirtual(norm) || FsPath.isZip(norm))
       return false
+    if (!FsPath.isRemote(norm) && !FsPath.isPhone(norm)) return false
     return RemoteUri.relOf(norm).isNotEmpty() &&
       AppShortcuts.looksLikeRegularFileName(FsPath.name(norm))
   }

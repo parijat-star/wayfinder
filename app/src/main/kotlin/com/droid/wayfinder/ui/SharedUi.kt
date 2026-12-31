@@ -9,6 +9,7 @@ import com.droid.wayfinder.data.Marks
 import com.droid.wayfinder.data.Settings
 import com.droid.wayfinder.data.SidebarModule
 import com.droid.wayfinder.data.SidebarVisibility
+import com.droid.wayfinder.data.StartupLocation
 import com.droid.wayfinder.data.TagIndex
 import com.droid.wayfinder.data.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +39,8 @@ object SharedUi {
   private val _booklightSearchEnabled = MutableStateFlow(false)
   private val _booklightStatus = MutableStateFlow(BooklightStatusSnapshot())
   private val booklightSyncOwners = LinkedHashSet<String>()
+  private val _startupLocation = MutableStateFlow(StartupLocation.RecentFolders)
+  private val _showSafeFolderInSidebar = MutableStateFlow(true)
   val marks: StateFlow<Marks> = _marks.asStateFlow()
   val theme: StateFlow<ThemeMode> = _theme.asStateFlow()
   val hideStatusBar: StateFlow<Boolean> = _hideStatusBar.asStateFlow()
@@ -45,6 +48,8 @@ object SharedUi {
   val rootAccess: StateFlow<Boolean> = _rootAccess.asStateFlow()
   val booklightSearchEnabled: StateFlow<Boolean> = _booklightSearchEnabled.asStateFlow()
   val booklightStatus: StateFlow<BooklightStatusSnapshot> = _booklightStatus.asStateFlow()
+  val startupLocation: StateFlow<StartupLocation> = _startupLocation.asStateFlow()
+  val showSafeFolderInSidebar: StateFlow<Boolean> = _showSafeFolderInSidebar.asStateFlow()
 
   @Synchronized
   fun init(context: Context) {
@@ -54,6 +59,8 @@ object SharedUi {
       _sidebarVisibility.value = s.sidebarVisibility
       _rootAccess.value = s.rootAccess
       _booklightSearchEnabled.value = s.booklightSearchEnabled
+      _startupLocation.value = s.startupLocation
+      _showSafeFolderInSidebar.value = s.showSafeFolderInSidebar
       return
     }
     appContext = ctx
@@ -68,6 +75,8 @@ object SharedUi {
     _booklightSearchEnabled.value = s.booklightSearchEnabled
     booklightSyncOwners.clear()
     _booklightStatus.value = BooklightStatusSnapshot()
+    _startupLocation.value = s.startupLocation
+    _showSafeFolderInSidebar.value = s.showSafeFolderInSidebar
   }
 
   fun updateMarks(f: (Marks) -> Marks) {
@@ -141,5 +150,17 @@ object SharedUi {
     val current = appContext ?: return true
     val candidate = context.applicationContext ?: context
     return current === candidate
+  }
+
+  @Synchronized
+  fun setStartupLocation(location: StartupLocation) {
+    _startupLocation.value = location
+    settings?.startupLocation = location
+  }
+
+  @Synchronized
+  fun setShowSafeFolderInSidebar(visible: Boolean) {
+    _showSafeFolderInSidebar.value = visible
+    settings?.showSafeFolderInSidebar = visible
   }
 }

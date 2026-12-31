@@ -331,6 +331,7 @@ data class AppState(
   val touchHold: TouchHold = TouchHold.Auto,
   val startupLocation: com.droid.wayfinder.data.StartupLocation =
     com.droid.wayfinder.data.StartupLocation.RecentFolders,
+  val showSafeFolderInSidebar: Boolean = true,
   /** Optional Details-view columns. */
   val modifiedColumn: Boolean = true,
   val typeColumn: Boolean = true,

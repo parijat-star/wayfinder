@@ -278,6 +278,8 @@ fun Toolbar(
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+          val isHomeDashboard = tab.path == FsPath.HOME_ROOT && tab.searchResults == null
+          val hideViewAndSort = isHomeDashboard && !s.onboarding.isSpotlight
           if (showExpandedCompactAddress) {
             ActionTooltip(stringResource(R.string.action_close_address)) {
               IconButton(
@@ -299,8 +301,8 @@ fun Toolbar(
             OverflowMenu(
               vm = vm,
               s = s,
-              showViewItems = true,
-              showSortItems = true,
+              showViewItems = !hideViewAndSort,
+              showSortItems = !hideViewAndSort,
               hasDesktopCaption = hasDesktopCaption,
               isCompactViewport = true,
               showCompactNavItems = isNarrowCompact,
@@ -340,8 +342,8 @@ fun Toolbar(
             OverflowMenu(
               vm = vm,
               s = s,
-              showViewItems = true,
-              showSortItems = true,
+              showViewItems = !hideViewAndSort,
+              showSortItems = !hideViewAndSort,
               hasDesktopCaption = hasDesktopCaption,
               isCompactViewport = true,
               showCompactNavItems = isNarrowCompact,
@@ -385,10 +387,10 @@ fun Toolbar(
             ) {
               vm.up()
             }
-            val isHomeDashboard = tab.path == FsPath.HOME_ROOT && tab.searchResults == null
-            val hideViewAndSort = isHomeDashboard && !s.onboarding.isSpotlight
             PathBar(vm, s, Modifier.weight(1f))
-            if (wide > 960.dp && hideViewAndSort && selectionActions.showToolbarActions) {
+            if (
+              wide > 960.dp && hideViewAndSort && selectionActions.showToolbarActions && !fileOpsRow
+            ) {
               SelectionActions(vm, selectionActions)
             }
             if (!isNarrowCompact) {
@@ -2013,7 +2015,14 @@ private fun CompactSelectionBar(
 fun FileOpsBar(vm: BrowserViewModel, s: AppState, compact: Boolean) {
   val tab = s.active
   val visibleEntries =
-    remember(tab.entries, tab.searchResults, tab.recentsFilter, tab.recentsNowMs, s.showHidden) {
+    remember(
+      tab.entries,
+      tab.searchResults,
+      tab.recentsFilter,
+      tab.recentsNowMs,
+      tab.homeCategory,
+      s.showHidden,
+    ) {
       tab.visible(s.showHidden)
     }
   val selectedEntries =
