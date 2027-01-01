@@ -24,38 +24,41 @@ import android.content.pm.PackageManager
  * developer builds), [sync] enables the alias so Wayfinder handles those intents seamlessly.
  */
 object PrivilegedDocumentsAlias {
-    const val ALIAS_CLASS_NAME = "com.droid.wayfinder.DocumentsBrowseAlias"
+  const val ALIAS_CLASS_NAME = "com.droid.wayfinder.DocumentsBrowseAlias"
 
-    fun componentName(context: Context): ComponentName =
-        ComponentName(context.packageName, ALIAS_CLASS_NAME)
+  fun componentName(context: Context): ComponentName =
+    ComponentName(context.packageName, ALIAS_CLASS_NAME)
 
-    fun hasManageDocuments(context: Context): Boolean =
-        runCatching {
-            context.checkSelfPermission(Manifest.permission.MANAGE_DOCUMENTS) ==
-                PackageManager.PERMISSION_GRANTED
-        }.getOrDefault(false)
+  fun hasManageDocuments(context: Context): Boolean = runCatching {
+    context.checkSelfPermission(Manifest.permission.MANAGE_DOCUMENTS) ==
+      PackageManager.PERMISSION_GRANTED
+  }
+    .getOrDefault(false)
 
-    /**
-     * Reconciles the enabled state of [ALIAS_CLASS_NAME] with [hasManageDocuments].
-     * Returns true if the alias is enabled after syncing, false otherwise.
-     */
-    fun sync(context: Context): Boolean {
-        val granted = hasManageDocuments(context)
-        val pm = context.packageManager
-        val component = componentName(context)
-        val currentState = runCatching { pm.getComponentEnabledSetting(component) }
-            .getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
-        val effectivelyEnabled = currentState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-        if (effectivelyEnabled != granted) {
-            val desiredState = if (granted) {
-                PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-            } else {
-                PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-            }
-            runCatching {
-                pm.setComponentEnabledSetting(component, desiredState, PackageManager.DONT_KILL_APP)
-            }
-        }
-        return granted
+  /**
+   * Reconciles the enabled state of [ALIAS_CLASS_NAME] with [hasManageDocuments]. Returns true if
+   * the alias is enabled after syncing, false otherwise.
+   */
+  fun sync(context: Context): Boolean {
+    val granted = hasManageDocuments(context)
+    val pm = context.packageManager
+    val component = componentName(context)
+    val currentState = runCatching {
+      pm.getComponentEnabledSetting(component)
     }
+      .getOrDefault(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+    val effectivelyEnabled = currentState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+    if (effectivelyEnabled != granted) {
+      val desiredState =
+        if (granted) {
+          PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        } else {
+          PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        }
+      runCatching {
+        pm.setComponentEnabledSetting(component, desiredState, PackageManager.DONT_KILL_APP)
+      }
+    }
+    return granted
+  }
 }

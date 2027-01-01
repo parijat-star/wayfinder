@@ -7,17 +7,13 @@ import org.gradle.api.tasks.TaskAction
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 abstract class GenerateOAuthBuildConfigTask : DefaultTask() {
-  @get:Input
-  abstract val applicationId: Property<String>
+  @get:Input abstract val applicationId: Property<String>
 
-  @get:Input
-  abstract val dropboxAppKey: Property<String>
+  @get:Input abstract val dropboxAppKey: Property<String>
 
-  @get:Input
-  abstract val oneDriveClientId: Property<String>
+  @get:Input abstract val oneDriveClientId: Property<String>
 
-  @get:OutputDirectory
-  abstract val outputDir: DirectoryProperty
+  @get:OutputDirectory abstract val outputDir: DirectoryProperty
 
   @TaskAction
   fun generate() {
@@ -36,7 +32,8 @@ abstract class GenerateOAuthBuildConfigTask : DefaultTask() {
         const val DROPBOX_APP_KEY: String = ${quoteKotlinString(dropboxAppKey.get())}
         const val ONEDRIVE_CLIENT_ID: String = ${quoteKotlinString(oneDriveClientId.get())}
       }
-      """.trimIndent() + "\n",
+      """
+        .trimIndent() + "\n",
     )
   }
 }
@@ -60,19 +57,28 @@ android {
     applicationId = "com.droid.wayfinder"
     minSdk = 30
     targetSdk = 37
-    // Bump every release. Google Play already has 13 (the Play build of v2.1), so releases continue monotonically.
+    // Bump every release. Google Play already has 13 (the Play build of v2.1), so releases continue
+    // monotonically.
     versionCode = 23
     versionName = "3.3"
     // Pure Kotlin/JVM app: no native libs, so the single APK runs on x86_64 and arm64-v8a.
   }
 
   signingConfigs {
-    val keystorePath = providers.environmentVariable("WAYFINDER_KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }
-    val keystorePassword = providers.environmentVariable("WAYFINDER_KEYSTORE_PASSWORD").orNull?.takeIf { it.isNotBlank() }
-    val keyAliasName = providers.environmentVariable("WAYFINDER_KEY_ALIAS").orNull?.takeIf { it.isNotBlank() }
-    val keyPass = providers.environmentVariable("WAYFINDER_KEY_PASSWORD").orNull?.takeIf { it.isNotBlank() }
+    val keystorePath =
+      providers.environmentVariable("WAYFINDER_KEYSTORE_PATH").orNull?.takeIf { it.isNotBlank() }
+    val keystorePassword =
+      providers.environmentVariable("WAYFINDER_KEYSTORE_PASSWORD").orNull?.takeIf {
+        it.isNotBlank()
+      }
+    val keyAliasName =
+      providers.environmentVariable("WAYFINDER_KEY_ALIAS").orNull?.takeIf { it.isNotBlank() }
+    val keyPass =
+      providers.environmentVariable("WAYFINDER_KEY_PASSWORD").orNull?.takeIf { it.isNotBlank() }
     val keystoreFile = keystorePath?.let(::file)?.takeIf { it.isFile }
-    if (keystoreFile != null && keystorePassword != null && keyAliasName != null && keyPass != null) {
+    if (
+      keystoreFile != null && keystorePassword != null && keyAliasName != null && keyPass != null
+    ) {
       create("release") {
         storeFile = keystoreFile
         storePassword = keystorePassword
@@ -103,10 +109,12 @@ android {
   testOptions {
     unitTests.isReturnDefaultValues = true
     unitTests.isIncludeAndroidResources = true
-    val roboRepoUrl = providers.systemProperty("robolectric.dependency.repo.url")
-      .orElse("https://maven-central.storage-download.googleapis.com/maven2/")
-    val roboRepoId = providers.systemProperty("robolectric.dependency.repo.id")
-      .orElse("mavenCentralGcsMirror")
+    val roboRepoUrl =
+      providers
+        .systemProperty("robolectric.dependency.repo.url")
+        .orElse("https://maven-central.storage-download.googleapis.com/maven2/")
+    val roboRepoId =
+      providers.systemProperty("robolectric.dependency.repo.id").orElse("mavenCentralGcsMirror")
     unitTests.all { testTask ->
       testTask.maxHeapSize = "1536m"
       // Point Robolectric's runtime android-all SDK fetcher at the GCS Maven Central mirror
@@ -117,7 +125,8 @@ android {
   }
   bundle {
     language {
-      // Keep all packaged locale resources inside the base AAB so Android 13+ per-app language switching works offline.
+      // Keep all packaged locale resources inside the base AAB so Android 13+ per-app language
+      // switching works offline.
       enableSplit = false
     }
   }
@@ -134,24 +143,32 @@ kotlin {
   compilerOptions { jvmTarget.set(JvmTarget.JVM_17) }
 }
 
-val dropboxAppKeyProvider = providers.gradleProperty("wayfinder.dropboxAppKey")
-  .orElse(providers.environmentVariable("WAYFINDER_DROPBOX_APP_KEY"))
-  .orElse("prf937kdbc0vpc5")
-  .map { it.trim() }
-val oneDriveClientIdProvider = providers.gradleProperty("wayfinder.oneDriveClientId")
-  .orElse(providers.environmentVariable("WAYFINDER_ONEDRIVE_CLIENT_ID"))
-  .orElse("d9327cab-9197-4495-be6d-e0e57f6a0106")
-  .map { it.trim() }
+val dropboxAppKeyProvider =
+  providers
+    .gradleProperty("wayfinder.dropboxAppKey")
+    .orElse(providers.environmentVariable("WAYFINDER_DROPBOX_APP_KEY"))
+    .orElse("prf937kdbc0vpc5")
+    .map { it.trim() }
+val oneDriveClientIdProvider =
+  providers
+    .gradleProperty("wayfinder.oneDriveClientId")
+    .orElse(providers.environmentVariable("WAYFINDER_ONEDRIVE_CLIENT_ID"))
+    .orElse("d9327cab-9197-4495-be6d-e0e57f6a0106")
+    .map { it.trim() }
 
 androidComponents {
   onVariants { variant ->
     val capName = variant.name.replaceFirstChar { it.uppercaseChar() }
-    val genTask = tasks.register<GenerateOAuthBuildConfigTask>("generate${capName}OAuthBuildConfig") {
-      applicationId.set(variant.applicationId)
-      dropboxAppKey.set(dropboxAppKeyProvider)
-      oneDriveClientId.set(oneDriveClientIdProvider)
-    }
-    variant.sources.kotlin?.addGeneratedSourceDirectory(genTask, GenerateOAuthBuildConfigTask::outputDir)
+    val genTask =
+      tasks.register<GenerateOAuthBuildConfigTask>("generate${capName}OAuthBuildConfig") {
+        applicationId.set(variant.applicationId)
+        dropboxAppKey.set(dropboxAppKeyProvider)
+        oneDriveClientId.set(oneDriveClientIdProvider)
+      }
+    variant.sources.kotlin?.addGeneratedSourceDirectory(
+      genTask,
+      GenerateOAuthBuildConfigTask::outputDir,
+    )
   }
 }
 
@@ -180,7 +197,8 @@ dependencies {
 
   implementation("com.hierynomus:smbj:0.14.0")
   implementation("com.rapid7.client:dcerpc:0.12.0")
-  // dcerpc drags in guava 18 (CVE-2018-10237, CVE-2020-8908, CVE-2023-2976); it only uses stable io/base APIs.
+  // dcerpc drags in guava 18 (CVE-2018-10237, CVE-2020-8908, CVE-2023-2976); it only uses stable
+  // io/base APIs.
   implementation("com.google.guava:guava:33.7.2-android")
   // 1.80 is affected by CVE-2025-14813 (fixed in 1.80.2 / 1.81.1+).
   implementation("org.bouncycastle:bcprov-jdk18on:1.86")
@@ -192,9 +210,11 @@ dependencies {
 
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
-  // Real XmlPullParser implementation for the WebDAV multistatus parser tests (android.jar only has stubs).
+  // Real XmlPullParser implementation for the WebDAV multistatus parser tests (android.jar only has
+  // stubs).
   testImplementation("net.sf.kxml:kxml2:2.3.0")
-  // QA: headless Robolectric + Compose UI tests, WebDAV (MockWebServer) and FTP (embedded Apache FtpServer) integration tests.
+  // QA: headless Robolectric + Compose UI tests, WebDAV (MockWebServer) and FTP (embedded Apache
+  // FtpServer) integration tests.
   testImplementation(composeBom)
   testImplementation("org.robolectric:robolectric:4.16")
   testImplementation("androidx.test:core-ktx:1.7.0")

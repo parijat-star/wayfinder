@@ -58,325 +58,350 @@ import com.droid.wayfinder.R
 import com.droid.wayfinder.data.OneDriveAuthManager
 
 private const val ENTRA_APP_REGISTRATIONS_URL =
-    "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
+  "https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConnectOneDriveDialog(
-    vm: BrowserViewModel,
-    s: AppState,
-    reauthAccountId: String? = null,
+  vm: BrowserViewModel,
+  s: AppState,
+  reauthAccountId: String? = null,
 ) {
-    val cs = MaterialTheme.colorScheme
-    val reauthAcc = remember(reauthAccountId, s.oneDriveAccounts) {
-        reauthAccountId?.let { id -> s.oneDriveAccounts.firstOrNull { it.accountId == id } }
+  val cs = MaterialTheme.colorScheme
+  val reauthAcc =
+    remember(reauthAccountId, s.oneDriveAccounts) {
+      reauthAccountId?.let { id -> s.oneDriveAccounts.firstOrNull { it.accountId == id } }
     }
-    var mode by rememberSaveable { mutableIntStateOf(0) } // 0 = Browser PKCE, 1 = Device Code
-    var clientId by rememberSaveable(s.oneDriveDefaultClientId) {
-        mutableStateOf(reauthAcc?.clientId?.ifBlank { s.oneDriveDefaultClientId } ?: s.oneDriveDefaultClientId)
+  var mode by rememberSaveable { mutableIntStateOf(0) } // 0 = Browser PKCE, 1 = Device Code
+  var clientId by
+    rememberSaveable(s.oneDriveDefaultClientId) {
+      mutableStateOf(
+        reauthAcc?.clientId?.ifBlank { s.oneDriveDefaultClientId } ?: s.oneDriveDefaultClientId,
+      )
     }
-    var aliasLabel by rememberSaveable(reauthAccountId) {
-        mutableStateOf(reauthAcc?.aliasLabel.orEmpty())
+  var aliasLabel by
+    rememberSaveable(reauthAccountId) {
+      mutableStateOf(reauthAcc?.aliasLabel.orEmpty())
     }
-    var advancedExpanded by rememberSaveable {
-        mutableStateOf(s.oneDriveDefaultClientId.isBlank())
-    }
-    val validClientId = OneDriveAuthManager.isValidClientId(clientId)
-    val showSetupGuide = s.oneDriveDefaultClientId.isBlank() || advancedExpanded
+  var advancedExpanded by rememberSaveable {
+    mutableStateOf(s.oneDriveDefaultClientId.isBlank())
+  }
+  val validClientId = OneDriveAuthManager.isValidClientId(clientId)
+  val showSetupGuide = s.oneDriveDefaultClientId.isBlank() || advancedExpanded
 
-    AlertDialog(
-        onDismissRequest = vm::dismissOneDriveDialog,
-        properties = androidx.compose.ui.window.DialogProperties(
-            usePlatformDefaultWidth = false,
-            securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn,
-        ),
-        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                OneDriveIcon(Modifier.size(32.dp))
-                Column {
-                    Text(
-                        text = if (reauthAcc != null) {
-                            stringResource(R.string.cloud_sign_in_to_email, reauthAcc.email)
-                        } else {
-                            stringResource(R.string.onedrive_dialog_title)
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                    Text(
-                        text = stringResource(R.string.onedrive_dialog_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                }
-            }
-        },
-        text = {
+  AlertDialog(
+    onDismissRequest = vm::dismissOneDriveDialog,
+    properties =
+      androidx.compose.ui.window.DialogProperties(
+        usePlatformDefaultWidth = false,
+        securePolicy = androidx.compose.ui.window.SecureFlagPolicy.SecureOn,
+      ),
+    modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 560.dp).fillMaxWidth(),
+    title = {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        OneDriveIcon(Modifier.size(32.dp))
+        Column {
+          Text(
+            text =
+              if (reauthAcc != null) {
+                stringResource(R.string.cloud_sign_in_to_email, reauthAcc.email)
+              } else {
+                stringResource(R.string.onedrive_dialog_title)
+              },
+            style = MaterialTheme.typography.titleLarge,
+          )
+          Text(
+            text = stringResource(R.string.onedrive_dialog_subtitle),
+            style = MaterialTheme.typography.bodySmall,
+            color = cs.onSurfaceVariant,
+          )
+        }
+      }
+    },
+    text = {
+      Column(
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+      ) {
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          FilterChip(
+            selected = mode == 0,
+            onClick = { if (!s.oneDriveSigningIn) mode = 0 },
+            elevation = null,
+            leadingIcon = { Icon(Icons.Outlined.Web, null, Modifier.size(16.dp)) },
+            label = { Text(stringResource(R.string.onedrive_tab_browser)) },
+          )
+          FilterChip(
+            selected = mode == 1,
+            onClick = { if (!s.oneDriveSigningIn) mode = 1 },
+            elevation = null,
+            leadingIcon = { Icon(Icons.Outlined.QrCode2, null, Modifier.size(16.dp)) },
+            label = { Text(stringResource(R.string.onedrive_tab_device_code)) },
+          )
+        }
+
+        Surface(
+          shape = RoundedCornerShape(12.dp),
+          color = cs.surfaceContainerLow,
+          border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.6f)),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top,
+          ) {
+            Icon(
+              Icons.Outlined.Lock,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp).padding(top = 2.dp),
+              tint = cs.primary,
+            )
+            Text(
+              text =
+                stringResource(
+                  if (mode == 0) R.string.onedrive_mode_browser_desc
+                  else R.string.onedrive_mode_device_code_desc,
+                ),
+              style = MaterialTheme.typography.bodySmall,
+              color = cs.onSurfaceVariant,
+            )
+          }
+        }
+
+        if (s.oneDriveDefaultClientId.isNotBlank()) {
+          Row(
+            modifier =
+              Modifier.fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { advancedExpanded = !advancedExpanded }
+                .padding(vertical = 4.dp, horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              if (advancedExpanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+              contentDescription = null,
+              modifier = Modifier.size(18.dp),
+              tint = cs.onSurfaceVariant,
+            )
+            Text(
+              text = stringResource(R.string.onedrive_advanced_client_id),
+              style = MaterialTheme.typography.labelMedium,
+              color = cs.onSurfaceVariant,
+              modifier = Modifier.padding(start = 4.dp),
+            )
+          }
+        }
+
+        if (showSetupGuide) {
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = cs.secondaryContainer.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, cs.outlineVariant),
+          ) {
             Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+              modifier = Modifier.fillMaxWidth().padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+              Text(
+                text = stringResource(R.string.onedrive_setup_guide_title),
+                style = MaterialTheme.typography.titleSmall,
+                color = cs.onSurface,
+              )
+              Text(
+                text = stringResource(R.string.onedrive_setup_guide_steps),
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+              )
+              val redirectUriLabel = stringResource(R.string.copy_label_redirect_uri)
+              FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                OutlinedButton(
+                  onClick = { vm.openExternalUrl(ENTRA_APP_REGISTRATIONS_URL) },
                 ) {
-                    FilterChip(
-                        selected = mode == 0,
-                        onClick = { if (!s.oneDriveSigningIn) mode = 0 },
-                        elevation = null,
-                        leadingIcon = { Icon(Icons.Outlined.Web, null, Modifier.size(16.dp)) },
-                        label = { Text(stringResource(R.string.onedrive_tab_browser)) },
-                    )
-                    FilterChip(
-                        selected = mode == 1,
-                        onClick = { if (!s.oneDriveSigningIn) mode = 1 },
-                        elevation = null,
-                        leadingIcon = { Icon(Icons.Outlined.QrCode2, null, Modifier.size(16.dp)) },
-                        label = { Text(stringResource(R.string.onedrive_tab_device_code)) },
-                    )
+                  Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
+                  Text(
+                    stringResource(R.string.onedrive_open_entra_portal),
+                    Modifier.padding(start = 6.dp),
+                  )
                 }
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = cs.surfaceContainerLow,
-                    border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.6f)),
+                OutlinedButton(
+                  onClick = { vm.copyValue("http://localhost", redirectUriLabel) },
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Icon(
-                            Icons.Outlined.Lock,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp).padding(top = 2.dp),
-                            tint = cs.primary,
-                        )
-                        Text(
-                            text = stringResource(if (mode == 0) R.string.onedrive_mode_browser_desc else R.string.onedrive_mode_device_code_desc),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                        )
-                    }
+                  Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
+                  Text(
+                    stringResource(R.string.onedrive_copy_localhost),
+                    Modifier.padding(start = 6.dp),
+                  )
                 }
-
-                if (s.oneDriveDefaultClientId.isNotBlank()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { advancedExpanded = !advancedExpanded }
-                            .padding(vertical = 4.dp, horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            if (advancedExpanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = cs.onSurfaceVariant,
-                        )
-                        Text(
-                            text = stringResource(R.string.onedrive_advanced_client_id),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = cs.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 4.dp),
-                        )
-                    }
-                }
-
-                if (showSetupGuide) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = cs.secondaryContainer.copy(alpha = 0.45f),
-                        border = BorderStroke(1.dp, cs.outlineVariant),
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.onedrive_setup_guide_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = cs.onSurface,
-                            )
-                            Text(
-                                text = stringResource(R.string.onedrive_setup_guide_steps),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant,
-                            )
-                            val redirectUriLabel = stringResource(R.string.copy_label_redirect_uri)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                OutlinedButton(
-                                    onClick = { vm.openExternalUrl(ENTRA_APP_REGISTRATIONS_URL) },
-                                ) {
-                                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
-                                    Text(stringResource(R.string.onedrive_open_entra_portal), Modifier.padding(start = 6.dp))
-                                }
-                                OutlinedButton(
-                                    onClick = { vm.copyValue("http://localhost", redirectUriLabel) },
-                                ) {
-                                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
-                                    Text(stringResource(R.string.onedrive_copy_localhost), Modifier.padding(start = 6.dp))
-                                }
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = clientId,
-                        onValueChange = { clientId = it },
-                        enabled = !s.oneDriveSigningIn,
-                        singleLine = true,
-                        isError = clientId.isNotBlank() && !validClientId,
-                        label = { Text(stringResource(R.string.onedrive_client_id_label)) },
-                        placeholder = { Text("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx") },
-                        supportingText = if (clientId.isNotBlank() && !validClientId) {
-                            { Text(stringResource(R.string.onedrive_client_id_invalid)) }
-                        } else {
-                            null
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { vm.setTextFocus(it.isFocused) },
-                    )
-                }
-
-                OutlinedTextField(
-                    value = aliasLabel,
-                    onValueChange = { aliasLabel = it },
-                    enabled = !s.oneDriveSigningIn,
-                    singleLine = true,
-                    label = { Text(stringResource(R.string.onedrive_label_optional)) },
-                    placeholder = { Text(stringResource(R.string.onedrive_alias_placeholder)) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { vm.setTextFocus(it.isFocused) },
-                )
-
-                val session = s.oneDriveDeviceSession
-                if (s.oneDriveSigningIn) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = cs.primaryContainer.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.4f)),
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(14.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            if (session != null) {
-                                Text(
-                                    text = stringResource(R.string.onedrive_enter_code_at, session.verificationUri.removePrefix("https://")),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurfaceVariant,
-                                )
-                                Text(
-                                    text = session.userCode,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 26.sp,
-                                    letterSpacing = 3.sp,
-                                    color = cs.primary,
-                                )
-                                val signInCodeLabel = stringResource(R.string.copy_label_sign_in_code)
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { vm.copyValue(session.userCode, signInCodeLabel) },
-                                    ) {
-                                        Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
-                                        Text(stringResource(R.string.onedrive_copy_code), Modifier.padding(start = 6.dp))
-                                    }
-                                    Button(
-                                        onClick = { vm.openExternalUrl(session.verificationUri) },
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
-                                        Text(stringResource(R.string.onedrive_open_sign_in_page), Modifier.padding(start = 6.dp))
-                                    }
-                                }
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Text(
-                                    text = stringResource(
-                                        if (mode == 0) R.string.onedrive_waiting_browser
-                                        else if (session != null) R.string.onedrive_waiting_approval
-                                        else R.string.onedrive_requesting_code,
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = cs.onSurface,
-                                )
-                            }
-                            TextButton(onClick = vm::cancelOneDriveSignIn) {
-                                Text(stringResource(R.string.action_cancel_sign_in))
-                            }
-                        }
-                    }
-                }
-
-                s.oneDriveAuthError?.let { err ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = cs.errorContainer,
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Outlined.ErrorOutline,
-                                contentDescription = null,
-                                tint = cs.onErrorContainer,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = err,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onErrorContainer,
-                            )
-                        }
-                    }
-                }
+              }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (mode == 0) {
-                        vm.startOneDriveBrowserSignIn(clientId, aliasLabel)
-                    } else {
-                        vm.startOneDriveDeviceCodeSignIn(clientId, aliasLabel)
-                    }
-                },
-                enabled = !s.oneDriveSigningIn && validClientId,
+          }
+
+          OutlinedTextField(
+            value = clientId,
+            onValueChange = { clientId = it },
+            enabled = !s.oneDriveSigningIn,
+            singleLine = true,
+            isError = clientId.isNotBlank() && !validClientId,
+            label = { Text(stringResource(R.string.onedrive_client_id_label)) },
+            placeholder = { Text("xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx") },
+            supportingText =
+              if (clientId.isNotBlank() && !validClientId) {
+                { Text(stringResource(R.string.onedrive_client_id_invalid)) }
+              } else {
+                null
+              },
+            modifier = Modifier.fillMaxWidth().onFocusChanged { vm.setTextFocus(it.isFocused) },
+          )
+        }
+
+        OutlinedTextField(
+          value = aliasLabel,
+          onValueChange = { aliasLabel = it },
+          enabled = !s.oneDriveSigningIn,
+          singleLine = true,
+          label = { Text(stringResource(R.string.onedrive_label_optional)) },
+          placeholder = { Text(stringResource(R.string.onedrive_alias_placeholder)) },
+          modifier = Modifier.fillMaxWidth().onFocusChanged { vm.setTextFocus(it.isFocused) },
+        )
+
+        val session = s.oneDriveDeviceSession
+        if (s.oneDriveSigningIn) {
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = cs.primaryContainer.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, cs.primary.copy(alpha = 0.4f)),
+          ) {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(14.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+              if (session != null) {
                 Text(
-                    if (mode == 0) {
-                        stringResource(R.string.onedrive_action_sign_in_browser)
-                    } else {
-                        stringResource(R.string.onedrive_action_start_device_code)
-                    },
+                  text =
+                    stringResource(
+                      R.string.onedrive_enter_code_at,
+                      session.verificationUri.removePrefix("https://"),
+                    ),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = cs.onSurfaceVariant,
                 )
+                Text(
+                  text = session.userCode,
+                  fontFamily = FontFamily.Monospace,
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 26.sp,
+                  letterSpacing = 3.sp,
+                  color = cs.primary,
+                )
+                val signInCodeLabel = stringResource(R.string.copy_label_sign_in_code)
+                FlowRow(
+                  horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                  verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                  OutlinedButton(
+                    onClick = { vm.copyValue(session.userCode, signInCodeLabel) },
+                  ) {
+                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
+                    Text(
+                      stringResource(R.string.onedrive_copy_code),
+                      Modifier.padding(start = 6.dp),
+                    )
+                  }
+                  Button(
+                    onClick = { vm.openExternalUrl(session.verificationUri) },
+                  ) {
+                    Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(16.dp))
+                    Text(
+                      stringResource(R.string.onedrive_open_sign_in_page),
+                      Modifier.padding(start = 6.dp),
+                    )
+                  }
+                }
+              }
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                Text(
+                  text =
+                    stringResource(
+                      if (mode == 0) R.string.onedrive_waiting_browser
+                      else if (session != null) R.string.onedrive_waiting_approval
+                      else R.string.onedrive_requesting_code,
+                    ),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = cs.onSurface,
+                )
+              }
+              TextButton(onClick = vm::cancelOneDriveSignIn) {
+                Text(stringResource(R.string.action_cancel_sign_in))
+              }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = vm::dismissOneDriveDialog) {
-                Text(stringResource(R.string.action_cancel))
+          }
+        }
+
+        s.oneDriveAuthError?.let { err ->
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = cs.errorContainer,
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(10.dp),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(
+                Icons.Outlined.ErrorOutline,
+                contentDescription = null,
+                tint = cs.onErrorContainer,
+                modifier = Modifier.size(18.dp),
+              )
+              Text(
+                text = err,
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onErrorContainer,
+              )
             }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = {
+          if (mode == 0) {
+            vm.startOneDriveBrowserSignIn(clientId, aliasLabel)
+          } else {
+            vm.startOneDriveDeviceCodeSignIn(clientId, aliasLabel)
+          }
         },
-    )
+        enabled = !s.oneDriveSigningIn && validClientId,
+      ) {
+        Text(
+          if (mode == 0) {
+            stringResource(R.string.onedrive_action_sign_in_browser)
+          } else {
+            stringResource(R.string.onedrive_action_start_device_code)
+          },
+        )
+      }
+    },
+    dismissButton = {
+      TextButton(onClick = vm::dismissOneDriveDialog) {
+        Text(stringResource(R.string.action_cancel))
+      }
+    },
+  )
 }

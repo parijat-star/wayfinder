@@ -8,7 +8,7 @@ import com.hierynomus.smbj.common.SmbPath
 
 /** Exposes package-private [File] constructor to unit tests outside `com.hierynomus.smbj.share`. */
 open class TestSmbFile(
-    fileId: SMB2FileId,
-    diskShare: DiskShare,
-    smbPath: SmbPath,
+  fileId: SMB2FileId,
+  diskShare: DiskShare,
+  smbPath: SmbPath,
 ) : File(fileId, diskShare, smbPath)

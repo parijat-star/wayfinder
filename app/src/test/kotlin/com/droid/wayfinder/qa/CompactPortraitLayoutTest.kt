@@ -35,96 +35,102 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], qualifiers = "w412dp-h915dp-port-xxhdpi")
 class CompactPortraitLayoutTest {
-    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
-    private var h: VmHarness? = null
+  @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+  private var h: VmHarness? = null
 
-    @Before
-    fun setUp() {
-        MainActivity.hasAccessOverride = { true }
+  @Before
+  fun setUp() {
+    MainActivity.hasAccessOverride = { true }
+  }
+
+  @After
+  fun tearDown() {
+    MainActivity.hasAccessOverride = null
+    h?.close()
+  }
+
+  @Test
+  fun compactPortraitCollapsesSearchToKeepPathBarReadableAndExpandsOnDemand() {
+    val harness = VmHarness().also { h = it }
+    harness.dir("Projects")
+    harness.file("Projects/report_final.txt", "hello")
+    harness.navigate(harness.pathOf("Projects"))
+
+    rule.setContent {
+      WayfinderTheme(false) {
+        AppRoot(harness.vm)
+      }
     }
+    rule.waitForIdle()
 
-    @After
-    fun tearDown() {
-        MainActivity.hasAccessOverride = null
-        h?.close()
+    // PathBar breadcrumb text ("Projects") is displayed inside a generous compact PathBar (>=
+    // 120.dp)
+    rule.onNodeWithContentDescription("Address bar").assertWidthIsAtLeast(120.dp)
+    rule
+      .onNode(
+        hasText("Projects") and hasAnyAncestor(hasContentDescription("Address bar")),
+        useUnmergedTree = true,
+      )
+      .assertIsDisplayed()
+
+    // Tap the collapsed "Search files" icon button to expand the full-width search bar
+    rule.onNodeWithContentDescription("Search files").performClick()
+    rule.waitForIdle()
+
+    rule.onNodeWithContentDescription("Close search").assertIsDisplayed()
+    rule.onNodeWithContentDescription("Search files").performTextInput("report")
+    harness.settle()
+    rule.waitForIdle()
+    assertEquals("report", harness.s.active.query)
+
+    // Closing compact search clears the query and restores the PathBar + drawer menu button
+    rule.onNodeWithContentDescription("Close search").performClick()
+    harness.settle()
+    rule.waitForIdle()
+    assertEquals("", harness.s.active.query)
+    rule.onNodeWithContentDescription("Open navigation drawer").assertIsDisplayed()
+    rule.onNodeWithContentDescription("Address bar").assertWidthIsAtLeast(120.dp)
+  }
+
+  @Test
+  fun compactPortraitModalNavigationDrawerOpensNavigatesAndAutoCloses() {
+    val harness = VmHarness().also { h = it }
+    val pinnedDir = harness.dir("PinnedDocs")
+    harness.file("PinnedDocs/notes.md", "# Notes")
+    harness.vm.pin(pinnedDir.path)
+    harness.navigate(harness.root.path)
+
+    rule.setContent {
+      WayfinderTheme(false) {
+        AppRoot(harness.vm)
+      }
     }
+    rule.waitForIdle()
 
-    @Test
-    fun compactPortraitCollapsesSearchToKeepPathBarReadableAndExpandsOnDemand() {
-        val harness = VmHarness().also { h = it }
-        harness.dir("Projects")
-        harness.file("Projects/report_final.txt", "hello")
-        harness.navigate(harness.pathOf("Projects"))
+    // Sidebar is hidden inline on < 600.dp viewports until the modal drawer is opened
+    assertFalse(harness.s.compactSidebarOpen)
+    rule.onAllNodesWithText("Quick access").assertCountEquals(0)
 
-        rule.setContent {
-            WayfinderTheme(false) {
-                AppRoot(harness.vm)
-            }
-        }
-        rule.waitForIdle()
+    // Open the modal navigation drawer via the toolbar menu button
+    rule.onNodeWithContentDescription("Open navigation drawer").performClick()
+    rule.waitForIdle()
 
-        // PathBar breadcrumb text ("Projects") is displayed inside a generous compact PathBar (>= 120.dp)
-        rule.onNodeWithContentDescription("Address bar").assertWidthIsAtLeast(120.dp)
-        rule.onNode(hasText("Projects") and hasAnyAncestor(hasContentDescription("Address bar")), useUnmergedTree = true)
-            .assertIsDisplayed()
+    assertTrue(harness.s.compactSidebarOpen)
+    rule.onNodeWithContentDescription("Navigation drawer").assertIsDisplayed()
+    rule.onNodeWithText("Quick access").assertIsDisplayed()
+    val drawerPinNode =
+      rule.onNode(
+        hasText("PinnedDocs") and hasAnyAncestor(hasContentDescription("Navigation drawer")),
+      )
+    drawerPinNode.assertIsDisplayed()
 
-        // Tap the collapsed "Search files" icon button to expand the full-width search bar
-        rule.onNodeWithContentDescription("Search files").performClick()
-        rule.waitForIdle()
+    // Selecting a pinned folder navigates to it and automatically dismisses the modal drawer
+    drawerPinNode.performClick()
+    harness.settle()
+    rule.waitForIdle()
 
-        rule.onNodeWithContentDescription("Close search").assertIsDisplayed()
-        rule.onNodeWithContentDescription("Search files").performTextInput("report")
-        harness.settle()
-        rule.waitForIdle()
-        assertEquals("report", harness.s.active.query)
-
-        // Closing compact search clears the query and restores the PathBar + drawer menu button
-        rule.onNodeWithContentDescription("Close search").performClick()
-        harness.settle()
-        rule.waitForIdle()
-        assertEquals("", harness.s.active.query)
-        rule.onNodeWithContentDescription("Open navigation drawer").assertIsDisplayed()
-        rule.onNodeWithContentDescription("Address bar").assertWidthIsAtLeast(120.dp)
-    }
-
-    @Test
-    fun compactPortraitModalNavigationDrawerOpensNavigatesAndAutoCloses() {
-        val harness = VmHarness().also { h = it }
-        val pinnedDir = harness.dir("PinnedDocs")
-        harness.file("PinnedDocs/notes.md", "# Notes")
-        harness.vm.pin(pinnedDir.path)
-        harness.navigate(harness.root.path)
-
-        rule.setContent {
-            WayfinderTheme(false) {
-                AppRoot(harness.vm)
-            }
-        }
-        rule.waitForIdle()
-
-        // Sidebar is hidden inline on < 600.dp viewports until the modal drawer is opened
-        assertFalse(harness.s.compactSidebarOpen)
-        rule.onAllNodesWithText("Quick access").assertCountEquals(0)
-
-        // Open the modal navigation drawer via the toolbar menu button
-        rule.onNodeWithContentDescription("Open navigation drawer").performClick()
-        rule.waitForIdle()
-
-        assertTrue(harness.s.compactSidebarOpen)
-        rule.onNodeWithContentDescription("Navigation drawer").assertIsDisplayed()
-        rule.onNodeWithText("Quick access").assertIsDisplayed()
-        val drawerPinNode = rule.onNode(
-            hasText("PinnedDocs") and hasAnyAncestor(hasContentDescription("Navigation drawer")),
-        )
-        drawerPinNode.assertIsDisplayed()
-
-        // Selecting a pinned folder navigates to it and automatically dismisses the modal drawer
-        drawerPinNode.performClick()
-        harness.settle()
-        rule.waitForIdle()
-
-        assertEquals(pinnedDir.path, harness.s.active.path)
-        assertFalse(harness.s.compactSidebarOpen)
-        rule.onAllNodesWithContentDescription("Navigation drawer").assertCountEquals(0)
-    }
+    assertEquals(pinnedDir.path, harness.s.active.path)
+    assertFalse(harness.s.compactSidebarOpen)
+    rule.onAllNodesWithContentDescription("Navigation drawer").assertCountEquals(0)
+  }
 }
