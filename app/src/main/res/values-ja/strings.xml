@@ -728,6 +728,31 @@
     <string name="file_type_ext_format">%1$s ファイル</string>
     <string name="untitled_file_default">無題</string>
     <string name="settings_integrations_intro">サイドバーに表示するクラウドアカウント、デバイス、セクションを選択します。セクションを非表示にしても保存済みのサインインやマウントは保持されます。</string>
+
+    <!-- Booklight AppSearch & command extension integration -->
+    <string name="booklight_search_title">Booklight 検索</string>
+    <string name="booklight_search_off_subtitle">このデバイス上で整理済みファイル・フォルダーのメタデータを Booklight と共有</string>
+    <string name="booklight_status_syncing">デバイス上の AppSearch インデックスを更新中…</string>
+    <string name="booklight_status_connected_plural">{0, plural, other {Booklight に接続済み · # 件のアイテムをインデックス済み}}</string>
+    <string name="booklight_status_waiting_plural">{0, plural, other {インデックス準備完了 · # 件のアイテム（Booklight 未インストール）}}</string>
+    <string name="booklight_status_untrusted_signer">Booklight の署名を認識できません — Google Play から公式版をインストールしてください</string>
+    <string name="booklight_action_rebuild_index">インデックスを再構築</string>
+    <string name="toast_booklight_index_updated_plural">{0, plural, other {Booklight インデックスを更新しました（# 件）}}</string>
+    <string name="toast_booklight_index_failed">Booklight 検索インデックスを更新できませんでした</string>
+    <string name="palette_enable_booklight">Booklight 検索を有効化</string>
+    <string name="palette_disable_booklight">Booklight 検索を無効化</string>
+    <string name="palette_booklight_desc">デバイス上のファイルとフォルダー検索結果を Booklight と共有</string>
+    <string name="palette_rebuild_booklight">Booklight 検索インデックスを再構築</string>
+    <string name="palette_rebuild_booklight_desc">Android AppSearch に公開された Wayfinder アイテムを更新</string>
+    <string name="booklight_scope_search">ファイルを検索</string>
+    <string name="booklight_scope_search_hint">ファイル名またはフォルダー名…</string>
+    <string name="booklight_scope_search_keywords">ファイル,files,wf</string>
+    <string name="booklight_cmd_new_window_keywords">ウィンドウ,閲覧,ファイル</string>
+    <string name="booklight_cmd_recents_keywords">最近,最新,更新</string>
+    <string name="booklight_cmd_downloads_keywords">ダウンロード</string>
+    <string name="booklight_cmd_documents_keywords">ドキュメント,書類</string>
+    <string name="booklight_cmd_starred_keywords">お気に入り,スター付き,ブックマーク</string>
+
     <string name="settings_drive_connect_subtitle">Google アカウントを接続するかドライブフォルダをマウント</string>
     <string name="settings_accounts_connected_plural">{0, plural, other {# 件のアカウントが接続済み}}</string>
     <string name="settings_saved_servers_plural">{0, plural, other {保存済みサーバー # 件}}</string>

@@ -4,6 +4,7 @@
 package com.droid.wayfinder.ui
 
 import android.content.Context
+import com.droid.wayfinder.BooklightCertStatus
 import com.droid.wayfinder.data.Marks
 import com.droid.wayfinder.data.Settings
 import com.droid.wayfinder.data.SidebarModule
@@ -14,6 +15,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.updateAndGet
+
+/** Process-wide Booklight AppSearch status snapshot shared across all open Wayfinder windows. */
+data class BooklightStatusSnapshot(
+    val indexedCount: Int = 0,
+    val certStatus: BooklightCertStatus = BooklightCertStatus.NotInstalled,
+    val syncing: Boolean = false,
+)
 
 /**
  * Process-wide preferences shared by every window: stars/color tags, theme, and sidebar module visibility.
@@ -27,11 +35,16 @@ object SharedUi {
     private val _hideStatusBar = MutableStateFlow(false)
     private val _sidebarVisibility = MutableStateFlow(SidebarVisibility())
     private val _rootAccess = MutableStateFlow(false)
+    private val _booklightSearchEnabled = MutableStateFlow(false)
+    private val _booklightStatus = MutableStateFlow(BooklightStatusSnapshot())
+    private val booklightSyncOwners = LinkedHashSet<String>()
     val marks: StateFlow<Marks> = _marks.asStateFlow()
     val theme: StateFlow<ThemeMode> = _theme.asStateFlow()
     val hideStatusBar: StateFlow<Boolean> = _hideStatusBar.asStateFlow()
     val sidebarVisibility: StateFlow<SidebarVisibility> = _sidebarVisibility.asStateFlow()
     val rootAccess: StateFlow<Boolean> = _rootAccess.asStateFlow()
+    val booklightSearchEnabled: StateFlow<Boolean> = _booklightSearchEnabled.asStateFlow()
+    val booklightStatus: StateFlow<BooklightStatusSnapshot> = _booklightStatus.asStateFlow()
 
     @Synchronized
     fun init(context: Context) {
@@ -40,6 +53,7 @@ object SharedUi {
             val s = settings!!
             _sidebarVisibility.value = s.sidebarVisibility
             _rootAccess.value = s.rootAccess
+            _booklightSearchEnabled.value = s.booklightSearchEnabled
             return
         }
         appContext = ctx
@@ -51,6 +65,9 @@ object SharedUi {
         _hideStatusBar.value = s.hideStatusBar
         _sidebarVisibility.value = s.sidebarVisibility
         _rootAccess.value = s.rootAccess
+        _booklightSearchEnabled.value = s.booklightSearchEnabled
+        booklightSyncOwners.clear()
+        _booklightStatus.value = BooklightStatusSnapshot()
     }
 
     fun updateMarks(f: (Marks) -> Marks) {
@@ -87,5 +104,41 @@ object SharedUi {
         val next = _sidebarVisibility.updateAndGet { it.withVisible(module, visible) }
         settings?.sidebarVisibility = next
         return next
+    }
+
+    @Synchronized
+    fun setBooklightSearchEnabled(enabled: Boolean) {
+        settings?.booklightSearchEnabled = enabled
+        if (!enabled) {
+            _booklightStatus.value = BooklightStatusSnapshot(syncing = booklightSyncOwners.isNotEmpty())
+        }
+        _booklightSearchEnabled.value = enabled
+    }
+
+    @Synchronized
+    fun setBooklightSyncActive(ownerKey: String, active: Boolean): Boolean {
+        val changed = if (active) {
+            booklightSyncOwners.add(ownerKey)
+        } else {
+            booklightSyncOwners.remove(ownerKey)
+        }
+        val syncing = booklightSyncOwners.isNotEmpty()
+        if (changed || _booklightStatus.value.syncing != syncing) {
+            _booklightStatus.value = _booklightStatus.value.copy(syncing = syncing)
+        }
+        return syncing
+    }
+
+    @Synchronized
+    fun updateBooklightStatus(f: (BooklightStatusSnapshot) -> BooklightStatusSnapshot) {
+        val next = f(_booklightStatus.value)
+        _booklightStatus.value = next.copy(syncing = booklightSyncOwners.isNotEmpty())
+    }
+
+    @Synchronized
+    internal fun isCurrentApp(context: Context): Boolean {
+        val current = appContext ?: return true
+        val candidate = context.applicationContext ?: context
+        return current === candidate
     }
 }

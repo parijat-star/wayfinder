@@ -728,6 +728,31 @@
     <string name="file_type_ext_format">Ficheiro %1$s</string>
     <string name="untitled_file_default">Sem título</string>
     <string name="settings_integrations_intro">Escolha quais contas na nuvem, dispositivos e secções aparecem na barra lateral. Ocultar uma secção mantém intactos os inícios de sessão e as montagens guardadas.</string>
+
+    <!-- Booklight AppSearch & command extension integration -->
+    <string name="booklight_search_title">Pesquisa Booklight</string>
+    <string name="booklight_search_off_subtitle">Partilhar metadados limpos de ficheiros e pastas com o Booklight neste dispositivo</string>
+    <string name="booklight_status_syncing">A atualizar o índice AppSearch no dispositivo…</string>
+    <string name="booklight_status_connected_plural">{0, plural, one {Ligado ao Booklight · # item indexado} other {Ligado ao Booklight · # itens indexados}}</string>
+    <string name="booklight_status_waiting_plural">{0, plural, one {Índice pronto · # item indexado (Booklight não instalado)} other {Índice pronto · # itens indexados (Booklight não instalado)}}</string>
+    <string name="booklight_status_untrusted_signer">Assinatura do Booklight não reconhecida — instale o Booklight oficial no Google Play</string>
+    <string name="booklight_action_rebuild_index">Reconstruir índice</string>
+    <string name="toast_booklight_index_updated_plural">{0, plural, one {Índice Booklight atualizado (# item)} other {Índice Booklight atualizado (# itens)}}</string>
+    <string name="toast_booklight_index_failed">Não foi possível atualizar o índice de pesquisa do Booklight</string>
+    <string name="palette_enable_booklight">Ativar pesquisa Booklight</string>
+    <string name="palette_disable_booklight">Desativar pesquisa Booklight</string>
+    <string name="palette_booklight_desc">Partilhar resultados locais de ficheiros e pastas com o Booklight</string>
+    <string name="palette_rebuild_booklight">Reconstruir índice de pesquisa Booklight</string>
+    <string name="palette_rebuild_booklight_desc">Atualizar itens do Wayfinder publicados no Android AppSearch</string>
+    <string name="booklight_scope_search">Pesquisar ficheiros</string>
+    <string name="booklight_scope_search_hint">Nome do ficheiro ou pasta…</string>
+    <string name="booklight_scope_search_keywords">ficheiros,files,wf</string>
+    <string name="booklight_cmd_new_window_keywords">janela,explorar,ficheiros</string>
+    <string name="booklight_cmd_recents_keywords">recentes,últimos,modificados</string>
+    <string name="booklight_cmd_downloads_keywords">transferência,transferências,downloads</string>
+    <string name="booklight_cmd_documents_keywords">docs,documentos</string>
+    <string name="booklight_cmd_starred_keywords">favoritos,com estrela,marcadores</string>
+
     <string name="settings_drive_connect_subtitle">Ligar Conta Google ou montar uma pasta do Drive</string>
     <string name="settings_accounts_connected_plural">{0, plural, one {# conta ligada} other {# contas ligadas}}</string>
     <string name="settings_saved_servers_plural">{0, plural, one {# servidor guardado} other {# servidores guardados}}</string>
