@@ -777,6 +777,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         fileOpsBar = settings.fileOpsBar,
         touchHold = settings.touchHold,
         hideStatusBar = SharedUi.hideStatusBar.value,
+        trashSound = settings.trashSound,
         secondaryWindow = secondaryWindow,
         picker = picker,
         createFileName = picker?.suggestedName.orEmpty(),
@@ -800,7 +801,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         sidebarVisibility = initialVisibility,
         showSafMountTip = settings.showSafMountTip,
         localizedVirtualLabels = buildLocalizedVirtualLabels(),
-        trashSound = settings.trashSound,
       )
     // Launch cache & Trash expiry sweep only after `_state.value.roots` is populated so secondary
     // volumes are included.
