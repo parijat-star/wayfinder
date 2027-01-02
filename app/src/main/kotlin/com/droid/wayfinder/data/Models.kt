@@ -228,34 +228,7 @@ enum class FileKind(val label: String) {
       add(Document, "doc", "docx", "odt", "rtf", "pages")
       add(Sheet, "xls", "xlsx", "ods", "csv", "numbers")
       add(Slides, "ppt", "pptx", "odp", "key")
-      add(
-        Archive,
-        "zip",
-        "rar",
-        "7z",
-        "tar",
-        "gz",
-        "bz2",
-        "xz",
-        "tgz",
-        "tbz2",
-        "tbz",
-        "txz",
-        "tlz4",
-        "taz",
-        "lz4",
-        "cbz",
-        "cb7",
-        "cbr",
-        "cbt",
-        "cpio",
-        "deb",
-        "ar",
-        "jar",
-        "aar",
-        "whl",
-        "epub",
-      )
+      add(Archive, "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz")
       add(
         Code,
         "kt",
@@ -312,10 +285,32 @@ enum class FileKind(val label: String) {
       add(Text, "txt", "log", "ini", "conf")
     }
 
+    private val extraArchiveExts =
+      setOf(
+        "tbz2",
+        "tbz",
+        "txz",
+        "tlz4",
+        "taz",
+        "lz4",
+        "cbz",
+        "cb7",
+        "cbr",
+        "cbt",
+        "cpio",
+        "deb",
+        "ar",
+        "jar",
+        "aar",
+        "whl",
+        "epub",
+      )
+
     fun fromName(name: String): FileKind {
       val dot = name.lastIndexOf('.')
       if (dot <= 0 || dot >= name.lastIndex) return Other
       val ext = name.substring(dot + 1).lowercase(Locale.ROOT)
+      if (ext in extraArchiveExts) return Archive
       return map[ext] ?: Other
     }
   }
