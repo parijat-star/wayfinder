@@ -1725,6 +1725,7 @@ private fun shortcutGroups(): List<Pair<String, List<Pair<String, String>>>> {
         stringResource(R.string.shortcut_row_back_forward) to
           stringResource(R.string.shortcut_chord_back_forward),
         stringResource(R.string.shortcut_up_one_level) to "Alt+↑",
+        stringResource(R.string.shortcut_go_home) to "Alt+Home",
         stringResource(R.string.shortcut_open) to stringResource(R.string.shortcut_chord_open),
         stringResource(R.string.shortcut_quick_look) to "Space",
         stringResource(R.string.shortcut_address_bar) to

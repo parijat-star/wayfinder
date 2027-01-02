@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.Icon
@@ -958,6 +959,7 @@ private fun TabPathIcon(path: String, s: AppState, selected: Boolean) {
           if (s.phoneConnected || FsPath.isDoc(path)) Icons.Outlined.Smartphone else pinIcon(path)
         path == FsPath.SMB_ROOT || FsPath.isRemote(path) -> Icons.Outlined.Dns
         path == FsPath.TRASH_ROOT -> Icons.Outlined.Delete
+        path == FsPath.HOME_ROOT -> Icons.Outlined.Home
         path == FsPath.RECENTS_ROOT -> Icons.Outlined.History
         path == FsPath.STARRED_ROOT -> Icons.Outlined.StarOutline
         FsPath.tagOf(path) != null -> Icons.AutoMirrored.Outlined.Label

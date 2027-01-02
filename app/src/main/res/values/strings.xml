@@ -7,6 +7,25 @@
     <string name="network_and_cloud_section" description="Section header in the left navigation sidebar above SMB, WebDAV, FTP, and cloud mounts. [CHAR_LIMIT=30]">Network &amp; cloud</string>
     <string name="color_tags_section" description="Section header in the left navigation sidebar and details pane above color tag options. [CHAR_LIMIT=25]">Color tags</string>
     <string name="nav_recents" description="Navigation item label in the sidebar and breadcrumb bar for recently modified files. [CHAR_LIMIT=20]">Recents</string>
+    <string name="nav_home" description="Navigation item label at the top of Quick access in the sidebar, tab title, and breadcrumb bar for the Home overview page. [CHAR_LIMIT=20]">Home</string>
+    <string name="palette_home_desc" description="Command palette subtitle describing the Home command. [CHAR_LIMIT=55]">Shortcuts to folders, storage, and recent files</string>
+    <string name="shortcut_go_home" description="Keyboard shortcuts dialog and system shortcut helper label for jumping to the Home page (Alt+Home). [CHAR_LIMIT=30]">Go to Home</string>
+    <string name="home_see_all" description="Action button in the Home page Recents header that opens the full Recents view. [CHAR_LIMIT=20]">See more</string>
+    <string name="home_scroll_previous" description="Tooltip and accessibility label for the left scroll button on the Home page Recents carousel. [CHAR_LIMIT=28]">Scroll left</string>
+    <string name="home_scroll_next" description="Tooltip and accessibility label for the right scroll button on the Home page Recents carousel. [CHAR_LIMIT=28]">Scroll right</string>
+    <string name="home_recents_empty_body" description="Inline message shown in the Home page Recents section when no recent media or document files exist. [CHAR_LIMIT=95]">Recent photos, videos, audio, and documents from the last 30 days appear here.</string>
+    <string name="home_section_folders" description="Section heading on the Home page above standard folder shortcut tiles such as Downloads and Documents. [CHAR_LIMIT=25]">Folders</string>
+    <string name="home_folder_screenshots" description="Folder shortcut tile label on the Home page for the Screenshots directory. [CHAR_LIMIT=25]">Screenshots</string>
+    <string name="home_section_files" description="Section heading on the Home page above user-pinned file shortcuts. [CHAR_LIMIT=25]">Files</string>
+    <string name="home_section_collections" description="Section heading on the Home page above Starred, Trash, and color tag shortcuts. [CHAR_LIMIT=25]">Collections</string>
+    <string name="home_section_storage" description="Section heading on the Home page above Internal storage, removable drives, Linux, Phone, and cloud mounts. [CHAR_LIMIT=28]">All storage</string>
+    <string name="home_storage_free_of_total" description="Subtitle on a Home page storage volume card showing available and total capacity. %1$s is free space and %2$s is total capacity (e.g. 408 GB free of 512 GB). [CHAR_LIMIT=40]">%1$s free of %2$s</string>
+    <string name="home_other_storage_title" description="Card title on the Home page under All storage for connecting or browsing cloud and network storage. [CHAR_LIMIT=28]">Other storage</string>
+    <string name="home_other_storage_subtitle" description="Card subtitle on the Home page under Other storage explaining cloud and network storage access. [CHAR_LIMIT=55]">Browse cloud storage and network shares</string>
+    <string name="settings_startup_title" description="Card title in Files &amp; view settings controlling which page Wayfinder opens on app launch. [CHAR_LIMIT=30]">On startup</string>
+    <string name="settings_startup_subtitle" description="Card subtitle in Files &amp; view settings explaining the startup location preference. [CHAR_LIMIT=85]">Choose what Wayfinder opens when you launch a new session.</string>
+    <string name="settings_startup_recent_folders" description="Option chip in On startup settings to restore the most recently opened tabs/folders from the last session. [CHAR_LIMIT=40]">Most recently opened folders</string>
+    <string name="settings_startup_home" description="Option chip in On startup settings to open the Home page when launching Wayfinder. [CHAR_LIMIT=20]">Home</string>
     <string name="nav_starred" description="Navigation item label in the sidebar and breadcrumb bar for user-starred files and folders. [CHAR_LIMIT=20]">Starred</string>
     <string name="nav_trash" description="Navigation item label in the sidebar and breadcrumb bar for the Trash bin. [CHAR_LIMIT=20]">Trash</string>
     <string name="search_placeholder" description="Accessibility label for the toolbar search input field used to filter files by name. [CHAR_LIMIT=32]">Search files</string>

@@ -3,6 +3,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <resources>
     <string name="network_and_cloud_section">Réseau et infonuagique</string>
+    <string name="home_other_storage_subtitle">Parcourir le stockage infonuagique et les partages réseau</string>
     <string name="palette_mount_provider">Monter un fournisseur infonuagique / stockage</string>
     <string name="dialog_delete_permanent_title">Supprimer définitivement?</string>
     <string name="shortcuts_trackpad_heading">Pavé tactile</string>

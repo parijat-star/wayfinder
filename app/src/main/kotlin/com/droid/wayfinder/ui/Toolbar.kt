@@ -69,6 +69,7 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Menu
@@ -228,6 +229,7 @@ fun Toolbar(
         tab.searchResults,
         tab.recentsFilter,
         tab.recentsNowMs,
+        tab.homeCategory,
         tab.selection,
         s.showHidden,
       ) {
@@ -272,10 +274,12 @@ fun Toolbar(
         CompactSelectionBar(vm, s, selectedEntries, selectionActions, wide, hasSubFilterRow)
       } else {
         Row(
-          Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+          Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).heightIn(min = 52.dp),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+          val isHomeDashboard = tab.path == FsPath.HOME_ROOT && tab.searchResults == null
+          val hideViewAndSort = isHomeDashboard && !s.onboarding.isSpotlight
           if (showExpandedCompactAddress) {
             ActionTooltip(stringResource(R.string.action_close_address)) {
               IconButton(
@@ -297,8 +301,8 @@ fun Toolbar(
             OverflowMenu(
               vm = vm,
               s = s,
-              showViewItems = true,
-              showSortItems = true,
+              showViewItems = !hideViewAndSort,
+              showSortItems = !hideViewAndSort,
               hasDesktopCaption = hasDesktopCaption,
               isCompactViewport = true,
               showCompactNavItems = isNarrowCompact,
@@ -338,8 +342,8 @@ fun Toolbar(
             OverflowMenu(
               vm = vm,
               s = s,
-              showViewItems = true,
-              showSortItems = true,
+              showViewItems = !hideViewAndSort,
+              showSortItems = !hideViewAndSort,
               hasDesktopCaption = hasDesktopCaption,
               isCompactViewport = true,
               showCompactNavItems = isNarrowCompact,
@@ -384,6 +388,11 @@ fun Toolbar(
               vm.up()
             }
             PathBar(vm, s, Modifier.weight(1f))
+            if (
+              wide > 960.dp && hideViewAndSort && selectionActions.showToolbarActions && !fileOpsRow
+            ) {
+              SelectionActions(vm, selectionActions)
+            }
             if (!isNarrowCompact) {
               val refreshTooltip =
                 stringResource(
@@ -449,19 +458,20 @@ fun Toolbar(
                 onEscapeCollapse = { searchFocusPending = false },
               )
             }
-            if (wide > 960.dp) {
+            if (wide > 960.dp && !hideViewAndSort) {
               if (selectionActions.showToolbarActions && !fileOpsRow)
                 SelectionActions(vm, selectionActions)
               else
                 ViewToggle(vm, tab.viewMode, s.dualPane, spotlightActive = s.onboarding.isSpotlight)
             }
-            if (wide > 760.dp) SortButton(vm, s)
+            if (wide > 760.dp && !hideViewAndSort) SortButton(vm, s)
             OverflowMenu(
               vm = vm,
               s = s,
               showViewItems =
-                wide <= 960.dp || (selectionActions.showToolbarActions && !fileOpsRow),
-              showSortItems = wide <= 760.dp,
+                !hideViewAndSort &&
+                  (wide <= 960.dp || (selectionActions.showToolbarActions && !fileOpsRow)),
+              showSortItems = !hideViewAndSort && wide <= 760.dp,
               hasDesktopCaption = hasDesktopCaption,
               isCompactViewport = isCompact,
               showCompactNavItems = isNarrowCompact,
@@ -564,6 +574,8 @@ internal fun resolveAddress(
     }
     t.equals("trash", true) -> return FsPath.TRASH_ROOT
     t.equals("network", true) -> return FsPath.SMB_ROOT
+    t.equals("home", true) || t.equals(FsPath.HOME_ROOT, true) || t.equals("home:", true) ->
+      return FsPath.HOME_ROOT
     t.equals("recents", true) || t == FsPath.RECENTS_ROOT -> return FsPath.RECENTS_ROOT
     t.equals("starred", true) || t == FsPath.STARRED_ROOT -> return FsPath.STARRED_ROOT
     t.startsWith(FsPath.TAG_PREFIX) && FsPath.tagOf(t) != null -> return t
@@ -648,11 +660,13 @@ internal fun resolveAddress(
     val normalizedSlashes = t.replace('\\', '/')
     val match =
       s.rootLabels.entries
+        .filter { (rootPath, _) -> rootPath != "__linux__" }
         .sortedByDescending { it.value.length }
-        .firstOrNull { (_, label) ->
+        .firstOrNull { (rootPath, label) ->
+          val allowSubpath = !FsPath.isVirtual(rootPath) || rootPath == FsPath.PHONE_ROOT
           label.isNotBlank() &&
             (normalizedSlashes.equals(label, ignoreCase = true) ||
-              normalizedSlashes.startsWith("$label/", ignoreCase = true))
+              (allowSubpath && normalizedSlashes.startsWith("$label/", ignoreCase = true)))
         }
     if (match != null) {
       val (rootPath, label) = match
@@ -1101,6 +1115,7 @@ private fun PathBar(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
                     when {
                       path == FsPath.SMB_ROOT -> Icons.Outlined.Dns
                       path == FsPath.TRASH_ROOT -> Icons.Outlined.Delete
+                      path == FsPath.HOME_ROOT -> Icons.Outlined.Home
                       path == FsPath.RECENTS_ROOT -> Icons.Outlined.History
                       path == FsPath.STARRED_ROOT -> Icons.Outlined.StarOutline
                       com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(path) ->
@@ -1259,6 +1274,7 @@ private fun AddressSuggestionsDropdown(
             } else {
               val icon =
                 when {
+                  item.path == FsPath.HOME_ROOT -> Icons.Outlined.Home
                   item.path == FsPath.RECENTS_ROOT -> Icons.Outlined.History
                   item.path == FsPath.STARRED_ROOT -> Icons.Outlined.StarOutline
                   item.path == FsPath.TRASH_ROOT -> Icons.Outlined.Delete
@@ -1945,7 +1961,8 @@ private fun CompactSelectionBar(
   Row(
     Modifier.fillMaxWidth()
       .background(cs.secondaryContainer)
-      .padding(horizontal = 8.dp, vertical = 6.dp),
+      .padding(horizontal = 8.dp, vertical = 6.dp)
+      .heightIn(min = 52.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     SelectionActionButton(
@@ -1998,7 +2015,14 @@ private fun CompactSelectionBar(
 fun FileOpsBar(vm: BrowserViewModel, s: AppState, compact: Boolean) {
   val tab = s.active
   val visibleEntries =
-    remember(tab.entries, tab.searchResults, tab.recentsFilter, tab.recentsNowMs, s.showHidden) {
+    remember(
+      tab.entries,
+      tab.searchResults,
+      tab.recentsFilter,
+      tab.recentsNowMs,
+      tab.homeCategory,
+      s.showHidden,
+    ) {
       tab.visible(s.showHidden)
     }
   val selectedEntries =

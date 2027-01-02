@@ -29,6 +29,10 @@ class Settings(context: Context) {
     get() = p.getInt("activeTab", 0)
     set(v) = p.edit().putInt("activeTab", v).apply()
 
+  var startupLocation: StartupLocation
+    get() = StartupLocation.parse(p.getString("startupLocation", null))
+    set(v) = p.edit().putString("startupLocation", v.serialize()).apply()
+
   var showHidden: Boolean
     get() = p.getBoolean("showHidden", false)
     set(v) = p.edit().putBoolean("showHidden", v).apply()
@@ -309,6 +313,11 @@ class Settings(context: Context) {
   var sidebarVisibility: SidebarVisibility
     get() = SidebarVisibility.parse(p.getString("hiddenSidebarModules", null))
     set(v) = p.edit().putString("hiddenSidebarModules", v.serialize()).apply()
+
+  /** Whether Safe Folder appears in the sidebar and Home Collections when registered. */
+  var showSafeFolderInSidebar: Boolean
+    get() = p.getBoolean("showSafeFolderInSidebar", true)
+    set(v) = p.edit().putBoolean("showSafeFolderInSidebar", v).apply()
 
   /**
    * Whether Wayfinder shares an on-device AppSearch file & folder index with Booklight

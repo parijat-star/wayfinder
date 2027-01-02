@@ -388,7 +388,7 @@ class MultiLocaleUiLayoutTest {
     }
     rule.waitForIdle()
 
-    val node = rule.onNodeWithText("Armazenamento interno")
+    val node = rule.onAllNodesWithText("Armazenamento interno")[0]
     node.assertIsDisplayed()
     assertTrue(node.fetchSemanticsNode().boundsInRoot.width > 0f)
   }

@@ -931,7 +931,10 @@ fun fileMenu(vm: BrowserViewModel, s: AppState, entry: FileEntry): List<MenuEntr
         },
       )
     }
-    if (single && (tab.searchResults != null || FsPath.isCollection(tab.path))) {
+    if (
+      single &&
+        (tab.searchResults != null || FsPath.isCollection(tab.path) || tab.path == FsPath.HOME_ROOT)
+    ) {
       add(
         item(vm.str(R.string.action_show_in_enclosing_folder), Icons.Outlined.FindInPage) {
           vm.showInEnclosingFolder(entry.path)
@@ -1095,6 +1098,13 @@ internal fun List<MenuEntry>.trimDividersPublic(): List<MenuEntry> = trimDivider
 fun backgroundMenu(vm: BrowserViewModel, s: AppState): List<MenuEntry> {
   val tab = s.active
   val virtual = FsPath.isReadOnly(tab.path)
+  if (tab.path == FsPath.HOME_ROOT && tab.searchResults == null)
+    return listOf(
+      item(vm.str(R.string.action_refresh), Icons.Outlined.Refresh, "F5") { vm.refresh() },
+      item(vm.str(R.string.action_open_in_new_window), Icons.Outlined.Web, "Ctrl+N") {
+        vm.newWindow()
+      },
+    )
   if (FsPath.isCollection(tab.path))
     return listOf(
       item(vm.str(R.string.action_select_all), Icons.Outlined.SelectAll, "Ctrl+A") {
@@ -1715,3 +1725,67 @@ fun sidebarSectionMenu(
       vm.showSettings(com.droid.wayfinder.data.SettingsSection.Integrations)
     },
   )
+
+internal fun homeSidebarMenu(
+  vm: BrowserViewModel,
+  s: AppState,
+  path: String,
+  pinned: Boolean,
+  showPinnedSidebarActions: Boolean = true,
+  isKnownFile: Boolean? = null,
+): List<MenuEntry> = buildList {
+  val isLocalFile = isKnownFile ?: (FsPath.isLocalFile(path) && java.io.File(path).isFile)
+  add(
+    item(
+      vm.str(R.string.action_open),
+      if (isLocalFile) Icons.AutoMirrored.Outlined.OpenInNew else Icons.Outlined.FolderOpen,
+    ) {
+      if (pinned) vm.openPinned(path) else vm.navigate(path)
+    },
+  )
+  if (isLocalFile) {
+    add(
+      item(vm.str(R.string.action_show_in_enclosing_folder), Icons.Outlined.FindInPage) {
+        vm.showInEnclosingFolder(path)
+      },
+    )
+  } else {
+    add(
+      item(vm.str(R.string.action_open_in_new_tab), Icons.Outlined.Tab) {
+        if (pinned) vm.openPinned(path, newTab = true) else vm.newTab(path, activate = true)
+      },
+    )
+    add(item(vm.str(R.string.action_open_in_new_window), Icons.Outlined.Web) { vm.newWindow(path) })
+  }
+  if (!FsPath.isVirtual(path) && !FsPath.isZip(path)) {
+    if (pinned) {
+      if (showPinnedSidebarActions) {
+        add(MenuEntry.Divider)
+        add(
+          item(vm.str(R.string.action_move_up), Icons.AutoMirrored.Outlined.DriveFileMove) {
+            vm.movePin(path, -1)
+          },
+        )
+        add(
+          item(vm.str(R.string.action_move_down), Icons.AutoMirrored.Outlined.DriveFileMove) {
+            vm.movePin(path, 1)
+          },
+        )
+        add(
+          item(vm.str(R.string.action_unpin_from_sidebar), Icons.Outlined.PushPin) {
+            vm.unpin(path)
+          },
+        )
+      }
+    } else
+      add(item(vm.str(R.string.action_pin_to_sidebar), Icons.Outlined.PushPin) { vm.pin(path) })
+  }
+  if (FsPath.isSmb(path) && FsPath.parseSmb(path).share == null) {
+    add(MenuEntry.Divider)
+    add(
+      item(vm.str(R.string.action_remove_server), Icons.Outlined.Close) {
+        vm.forgetServer(RemoteUri.credKeyOf(path) ?: FsPath.parseSmb(path).host)
+      },
+    )
+  }
+}

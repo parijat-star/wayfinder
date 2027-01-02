@@ -71,9 +71,12 @@ internal class FocusCoordinator {
   var activeFileListRequester: FocusRequester? = null
   private val sidebarItems = LinkedHashMap<FocusRequester, Float>()
   private val focusedAuxZones = HashSet<Any>()
-  var nonListZoneFocused by mutableStateOf(false)
+  var chromeZoneFocused by mutableStateOf(false)
   var contentAuxControlsFocused by mutableStateOf(false)
     private set
+
+  val nonListZoneFocused: Boolean
+    get() = chromeZoneFocused || contentAuxControlsFocused
 
   var firstSidebarItemFocused by mutableStateOf(false)
   var keyboardFocusVisible by mutableStateOf(false)

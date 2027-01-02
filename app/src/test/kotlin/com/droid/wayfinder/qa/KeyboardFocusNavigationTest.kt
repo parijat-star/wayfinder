@@ -13,7 +13,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
@@ -106,8 +106,7 @@ class KeyboardFocusNavigationTest {
     val initialFocused = rule.onAllNodes(isFocused()).fetchSemanticsNodes()
     assertEquals("Expected exactly 1 focused node on initial load", 1, initialFocused.size)
 
-    // 2. Pressing Tab from the main file pane transfers focus directly to the left Sidebar
-    // ("Recents")
+    // 2. Pressing Tab from the main file pane transfers focus directly to the left Sidebar ("Home")
     rule.onNode(isFocused()).performKeyInput { pressKey(Key.Tab) }
     idle(harness)
     val afterFirstTab = rule.onNode(isFocused()).fetchSemanticsNode()
@@ -118,11 +117,14 @@ class KeyboardFocusNavigationTest {
           ?.joinToString { it.text }
           .orEmpty()
     assertTrue(
-      "Expected Tab from FileList to focus Sidebar 'Recents', got '$focusedLabel'",
-      focusedLabel.contains("Recents"),
+      "Expected Tab from FileList to focus Sidebar 'Home', got '$focusedLabel'",
+      focusedLabel.contains("Home"),
     )
 
-    // 3. ArrowDown inside Sidebar moves focus to "Starred", and Enter navigates to Starred
+    // 3. ArrowDown inside Sidebar moves focus from "Home" -> "Recents" -> "Starred", and Enter
+    // navigates to Starred
+    rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionDown) }
+    idle(harness)
     rule.onNode(isFocused()).performKeyInput { pressKey(Key.DirectionDown) }
     idle(harness)
     rule.onNode(isFocused()).performKeyInput { pressKey(Key.Enter) }
@@ -339,7 +341,7 @@ class KeyboardFocusNavigationTest {
     assertTrue(testCoord.keyboardFocusVisible)
 
     // Touch/pointer interaction hides keyboard focus rings again
-    rule.onNodeWithText("Starred").performTouchInput { click() }
+    rule.onAllNodesWithText("Starred")[0].performTouchInput { click() }
     idle(harness)
     assertFalse(testCoord.keyboardFocusVisible)
 

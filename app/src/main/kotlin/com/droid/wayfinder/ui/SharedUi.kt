@@ -9,6 +9,7 @@ import com.droid.wayfinder.data.Marks
 import com.droid.wayfinder.data.Settings
 import com.droid.wayfinder.data.SidebarModule
 import com.droid.wayfinder.data.SidebarVisibility
+import com.droid.wayfinder.data.StartupLocation
 import com.droid.wayfinder.data.TagIndex
 import com.droid.wayfinder.data.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,16 +33,20 @@ object SharedUi {
   private var settings: Settings? = null
   private val _marks = MutableStateFlow(Marks())
   private val _theme = MutableStateFlow(ThemeMode.System)
+  private val _startupLocation = MutableStateFlow(StartupLocation.RecentFolders)
   private val _hideStatusBar = MutableStateFlow(false)
   private val _sidebarVisibility = MutableStateFlow(SidebarVisibility())
+  private val _showSafeFolderInSidebar = MutableStateFlow(true)
   private val _rootAccess = MutableStateFlow(false)
   private val _booklightSearchEnabled = MutableStateFlow(false)
   private val _booklightStatus = MutableStateFlow(BooklightStatusSnapshot())
   private val booklightSyncOwners = LinkedHashSet<String>()
   val marks: StateFlow<Marks> = _marks.asStateFlow()
   val theme: StateFlow<ThemeMode> = _theme.asStateFlow()
+  val startupLocation: StateFlow<StartupLocation> = _startupLocation.asStateFlow()
   val hideStatusBar: StateFlow<Boolean> = _hideStatusBar.asStateFlow()
   val sidebarVisibility: StateFlow<SidebarVisibility> = _sidebarVisibility.asStateFlow()
+  val showSafeFolderInSidebar: StateFlow<Boolean> = _showSafeFolderInSidebar.asStateFlow()
   val rootAccess: StateFlow<Boolean> = _rootAccess.asStateFlow()
   val booklightSearchEnabled: StateFlow<Boolean> = _booklightSearchEnabled.asStateFlow()
   val booklightStatus: StateFlow<BooklightStatusSnapshot> = _booklightStatus.asStateFlow()
@@ -50,8 +55,11 @@ object SharedUi {
   fun init(context: Context) {
     val ctx = context.applicationContext ?: context
     if (settings != null && appContext === ctx) {
+      _startupLocation.value = settings!!.startupLocation
       val s = settings!!
       _sidebarVisibility.value = s.sidebarVisibility
+      _showSafeFolderInSidebar.value = s.showSafeFolderInSidebar
+      _showSafeFolderInSidebar.value = s.showSafeFolderInSidebar
       _rootAccess.value = s.rootAccess
       _booklightSearchEnabled.value = s.booklightSearchEnabled
       return
@@ -62,6 +70,7 @@ object SharedUi {
     _marks.value = Marks.parse(s.marks)
     TagIndex.marks = _marks.value
     _theme.value = s.themeMode
+    _startupLocation.value = s.startupLocation
     _hideStatusBar.value = s.hideStatusBar
     _sidebarVisibility.value = s.sidebarVisibility
     _rootAccess.value = s.rootAccess
@@ -84,6 +93,12 @@ object SharedUi {
     settings?.themeMode = t
   }
 
+  @Synchronized
+  fun setStartupLocation(location: StartupLocation) {
+    _startupLocation.value = location
+    settings?.startupLocation = location
+  }
+
   fun setHideStatusBar(hide: Boolean) {
     _hideStatusBar.value = hide
     settings?.hideStatusBar = hide
@@ -104,6 +119,12 @@ object SharedUi {
     val next = _sidebarVisibility.updateAndGet { it.withVisible(module, visible) }
     settings?.sidebarVisibility = next
     return next
+  }
+
+  @Synchronized
+  fun setShowSafeFolderInSidebar(visible: Boolean) {
+    _showSafeFolderInSidebar.value = visible
+    settings?.showSafeFolderInSidebar = visible
   }
 
   @Synchronized

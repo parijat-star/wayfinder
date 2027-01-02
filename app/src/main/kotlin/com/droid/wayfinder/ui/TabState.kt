@@ -5,6 +5,8 @@ package com.droid.wayfinder.ui
 
 import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FsPath
+import com.droid.wayfinder.data.HomeDashboard
+import com.droid.wayfinder.data.HomeRecentsCategory
 import com.droid.wayfinder.data.RecentsFilter
 import com.droid.wayfinder.data.SearchFilter
 import com.droid.wayfinder.data.SortKey
@@ -43,6 +45,7 @@ data class TabState(
   val searchFilter: SearchFilter = SearchFilter(),
   val recentsFilter: RecentsFilter = RecentsFilter(),
   val recentsNowMs: Long = 0L,
+  val homeCategory: HomeRecentsCategory = HomeRecentsCategory.All,
 ) {
   val canGoBack
     get() = back.isNotEmpty()
@@ -56,6 +59,13 @@ data class TabState(
     locale: Locale = Locale.getDefault(),
     typeLabelProvider: (FileEntry) -> String = FileEntry::typeLabel,
   ): List<FileEntry> {
+    if (searchResults == null && path == FsPath.HOME_ROOT) {
+      return HomeDashboard.selectCarouselEntries(
+        entries = entries,
+        category = homeCategory,
+        showHidden = showHidden,
+      )
+    }
     val effectiveNow = if (now != 0L) now else entries.maxOfOrNull { it.modified } ?: 0L
     val base =
       when {
@@ -87,6 +97,7 @@ data class TabState(
         query = "",
         searchResults = null,
         error = null,
+        homeCategory = HomeRecentsCategory.All,
       )
 
   fun goBack(): TabState =
@@ -103,6 +114,7 @@ data class TabState(
         query = "",
         searchResults = null,
         error = null,
+        homeCategory = HomeRecentsCategory.All,
       )
 
   fun goForward(): TabState =
@@ -119,6 +131,7 @@ data class TabState(
         query = "",
         searchResults = null,
         error = null,
+        homeCategory = HomeRecentsCategory.All,
       )
 
   /** Windows/Finder-style click selection. */
