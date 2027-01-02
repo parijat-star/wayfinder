@@ -331,7 +331,6 @@ data class AppState(
   val touchHold: TouchHold = TouchHold.Auto,
   val startupLocation: com.droid.wayfinder.data.StartupLocation =
     com.droid.wayfinder.data.StartupLocation.RecentFolders,
-  val showSafeFolderInSidebar: Boolean = true,
   /** Optional Details-view columns. */
   val modifiedColumn: Boolean = true,
   val typeColumn: Boolean = true,
@@ -428,6 +427,8 @@ data class AppState(
   /** Visibility flags for optional sidebar integrations and sections. */
   val sidebarVisibility: com.droid.wayfinder.data.SidebarVisibility =
     com.droid.wayfinder.data.SidebarVisibility(),
+  /** Whether Safe Folder appears in the sidebar and Home Collections when registered. */
+  val showSafeFolderInSidebar: Boolean = true,
   /** Whether the pre-flight SAF folder-picker helper tip is enabled. */
   val showSafMountTip: Boolean = true,
   /**

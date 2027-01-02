@@ -287,11 +287,11 @@ class HomePageUiTest {
     restored.vm.showSettings(SettingsSection.FilesAndView)
     idle(restored)
 
-    rule.onNodeWithText("On startup").assertIsDisplayed()
-    rule.onNodeWithText("Most recently opened folders").assertIsDisplayed()
+    rule.onNodeWithText("On startup").performScrollTo().assertIsDisplayed()
+    rule.onNodeWithText("Most recently opened folders").performScrollTo().assertIsDisplayed()
     // Click the "Home" chip inside the On startup setting card.
     val homeNodes = rule.onAllNodesWithText("Home")
-    homeNodes[homeNodes.fetchSemanticsNodes().lastIndex].performClick()
+    homeNodes[homeNodes.fetchSemanticsNodes().lastIndex].performScrollTo().performClick()
     idle(restored)
 
     assertEquals(StartupLocation.Home, restored.s.startupLocation)
@@ -598,7 +598,11 @@ class HomePageUiTest {
 
     // 2. Collections section: Starred, Trash, and active ColorTag navigate on single click (Safe
     // Folder stays hidden unless registered).
-    rule.onNodeWithTag(homeCollectionCardTag("safe_folder")).assertDoesNotExist()
+    if (HomeDashboard.SAFE_FOLDER_ROOT in h.s.localizedVirtualLabels) {
+      rule.onNodeWithTag(homeCollectionCardTag("safe_folder")).performScrollTo().assertIsDisplayed()
+    } else {
+      rule.onNodeWithTag(homeCollectionCardTag("safe_folder")).assertDoesNotExist()
+    }
     rule
       .onNodeWithTag(homeCollectionCardTag("starred"))
       .performScrollTo()

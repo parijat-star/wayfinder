@@ -559,7 +559,7 @@ internal fun HomeView(
                     val st = vm.state.value
                     val entries =
                       if (shortcut.exists) {
-                        sidebarMenu(
+                        homeSidebarMenu(
                           vm = vm,
                           s = st,
                           path = shortcut.path,
@@ -608,7 +608,7 @@ internal fun HomeView(
                   onSecondary = { pos ->
                     menu.show(
                       pos,
-                      sidebarMenu(
+                      homeSidebarMenu(
                         vm = vm,
                         s = vm.state.value,
                         path = path,
@@ -658,7 +658,7 @@ internal fun HomeView(
               onSecondary = { pos ->
                 menu.show(
                   pos,
-                  sidebarMenu(
+                  homeSidebarMenu(
                     vm = vm,
                     s = vm.state.value,
                     path = path,
@@ -1499,7 +1499,7 @@ private fun HomeCollectionCard(
         onSecondary = { pos ->
           menu.show(
             pos,
-            sidebarMenu(
+            homeSidebarMenu(
               vm,
               vm.state.value,
               FsPath.STARRED_ROOT,
@@ -1563,7 +1563,7 @@ private fun HomeCollectionCard(
         onSecondary = { pos ->
           menu.show(
             pos,
-            sidebarMenu(
+            homeSidebarMenu(
               vm,
               vm.state.value,
               FsPath.TRASH_ROOT,
@@ -1595,7 +1595,7 @@ private fun HomeCollectionCard(
         onSecondary = { pos ->
           menu.show(
             pos,
-            sidebarMenu(
+            homeSidebarMenu(
               vm,
               vm.state.value,
               tagPath,
@@ -1810,7 +1810,13 @@ private fun rememberHomeStorageCards(
           onSecondary = { pos ->
             val st = vm.state.value
             val base =
-              sidebarMenu(vm, st, vol.path, vol.path in st.pins, showPinnedSidebarActions = false)
+              homeSidebarMenu(
+                vm,
+                st,
+                vol.path,
+                vol.path in st.pins,
+                showPinnedSidebarActions = false,
+              )
             menu.show(
               pos,
               if (isLinux) base + sidebarSectionMenu(vm, SidebarModule.LinuxFiles) else base,
@@ -1839,7 +1845,7 @@ private fun rememberHomeStorageCards(
             onSecondary = { pos ->
               val st = vm.state.value
               val base =
-                sidebarMenu(
+                homeSidebarMenu(
                   vm,
                   st,
                   linuxPath,
@@ -2006,8 +2012,13 @@ private fun rememberHomeStorageCards(
               onSecondary = { pos ->
                 val st = vm.state.value
                 val base =
-                  sidebarMenu(vm, st, m.path, m.path in st.pins, showPinnedSidebarActions = false) +
-                    mountMenu(vm, m)
+                  homeSidebarMenu(
+                    vm,
+                    st,
+                    m.path,
+                    m.path in st.pins,
+                    showPinnedSidebarActions = false,
+                  ) + mountMenu(vm, m)
                 menu.show(
                   pos,
                   if (isLinuxMount) base + sidebarSectionMenu(vm, SidebarModule.LinuxFiles)
@@ -2035,7 +2046,7 @@ private fun rememberHomeStorageCards(
                 val st = vm.state.value
                 menu.show(
                   pos,
-                  sidebarMenu(
+                  homeSidebarMenu(
                     vm,
                     st,
                     net.path,

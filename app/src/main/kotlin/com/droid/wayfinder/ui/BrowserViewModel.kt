@@ -419,6 +419,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       scope = viewModelScope,
       ioDispatcher = Dispatchers.IO,
       isTrashPath = trash::isInTrash,
+      trashItemCountProvider = { runCatching { trash.list().size }.getOrDefault(0) },
     )
 
   private fun refreshHomeDashboardAsync(sSnap: AppState = _state.value) {
@@ -756,6 +757,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         marks = SharedUi.marks.value,
         zoom = settings.zoom.coerceIn(0.7f, 1.6f),
         theme = SharedUi.theme.value,
+        startupLocation = SharedUi.startupLocation.value,
         modifiedColumn = settings.modifiedColumn,
         typeColumn = settings.typeColumn,
         sizeColumn = settings.sizeColumn,
@@ -767,8 +769,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         rootAccess = rootMode,
         fileOpsBar = settings.fileOpsBar,
         touchHold = settings.touchHold,
-        startupLocation = SharedUi.startupLocation.value,
-        showSafeFolderInSidebar = SharedUi.showSafeFolderInSidebar.value,
         hideStatusBar = SharedUi.hideStatusBar.value,
         secondaryWindow = secondaryWindow,
         picker = picker,
@@ -791,6 +791,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         linuxProviderAuthority = initialLinuxProvider,
         workProfiles = initialWorkProfiles,
         sidebarVisibility = initialVisibility,
+        showSafeFolderInSidebar = SharedUi.showSafeFolderInSidebar.value,
         showSafMountTip = settings.showSafMountTip,
         localizedVirtualLabels = buildLocalizedVirtualLabels(),
       )
@@ -856,10 +857,18 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
     viewModelScope.launch { SharedUi.theme.collect { t -> _state.update { it.copy(theme = t) } } }
     viewModelScope.launch {
+      SharedUi.startupLocation.collect { loc -> _state.update { it.copy(startupLocation = loc) } }
+    }
+    viewModelScope.launch {
       SharedUi.hideStatusBar.collect { h -> _state.update { it.copy(hideStatusBar = h) } }
     }
     viewModelScope.launch {
       SharedUi.sidebarVisibility.collect { vis -> onSidebarVisibilityUpdated(vis) }
+    }
+    viewModelScope.launch {
+      SharedUi.showSafeFolderInSidebar.collect { vis ->
+        _state.update { it.copy(showSafeFolderInSidebar = vis) }
+      }
     }
     viewModelScope.launch { SharedUi.rootAccess.collect { onRootAccessChanged() } }
     viewModelScope.launch {
@@ -897,14 +906,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             booklightSyncing = status.syncing,
           )
         }
-      }
-    }
-    viewModelScope.launch {
-      SharedUi.startupLocation.collect { loc -> _state.update { it.copy(startupLocation = loc) } }
-    }
-    viewModelScope.launch {
-      SharedUi.showSafeFolderInSidebar.collect { vis ->
-        _state.update { it.copy(showSafeFolderInSidebar = vis) }
       }
     }
 

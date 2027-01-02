@@ -33,34 +33,35 @@ object SharedUi {
   private var settings: Settings? = null
   private val _marks = MutableStateFlow(Marks())
   private val _theme = MutableStateFlow(ThemeMode.System)
+  private val _startupLocation = MutableStateFlow(StartupLocation.RecentFolders)
   private val _hideStatusBar = MutableStateFlow(false)
   private val _sidebarVisibility = MutableStateFlow(SidebarVisibility())
+  private val _showSafeFolderInSidebar = MutableStateFlow(true)
   private val _rootAccess = MutableStateFlow(false)
   private val _booklightSearchEnabled = MutableStateFlow(false)
   private val _booklightStatus = MutableStateFlow(BooklightStatusSnapshot())
   private val booklightSyncOwners = LinkedHashSet<String>()
-  private val _startupLocation = MutableStateFlow(StartupLocation.RecentFolders)
-  private val _showSafeFolderInSidebar = MutableStateFlow(true)
   val marks: StateFlow<Marks> = _marks.asStateFlow()
   val theme: StateFlow<ThemeMode> = _theme.asStateFlow()
+  val startupLocation: StateFlow<StartupLocation> = _startupLocation.asStateFlow()
   val hideStatusBar: StateFlow<Boolean> = _hideStatusBar.asStateFlow()
   val sidebarVisibility: StateFlow<SidebarVisibility> = _sidebarVisibility.asStateFlow()
+  val showSafeFolderInSidebar: StateFlow<Boolean> = _showSafeFolderInSidebar.asStateFlow()
   val rootAccess: StateFlow<Boolean> = _rootAccess.asStateFlow()
   val booklightSearchEnabled: StateFlow<Boolean> = _booklightSearchEnabled.asStateFlow()
   val booklightStatus: StateFlow<BooklightStatusSnapshot> = _booklightStatus.asStateFlow()
-  val startupLocation: StateFlow<StartupLocation> = _startupLocation.asStateFlow()
-  val showSafeFolderInSidebar: StateFlow<Boolean> = _showSafeFolderInSidebar.asStateFlow()
 
   @Synchronized
   fun init(context: Context) {
     val ctx = context.applicationContext ?: context
     if (settings != null && appContext === ctx) {
+      _startupLocation.value = settings!!.startupLocation
       val s = settings!!
       _sidebarVisibility.value = s.sidebarVisibility
+      _showSafeFolderInSidebar.value = s.showSafeFolderInSidebar
+      _showSafeFolderInSidebar.value = s.showSafeFolderInSidebar
       _rootAccess.value = s.rootAccess
       _booklightSearchEnabled.value = s.booklightSearchEnabled
-      _startupLocation.value = s.startupLocation
-      _showSafeFolderInSidebar.value = s.showSafeFolderInSidebar
       return
     }
     appContext = ctx
@@ -69,14 +70,13 @@ object SharedUi {
     _marks.value = Marks.parse(s.marks)
     TagIndex.marks = _marks.value
     _theme.value = s.themeMode
+    _startupLocation.value = s.startupLocation
     _hideStatusBar.value = s.hideStatusBar
     _sidebarVisibility.value = s.sidebarVisibility
     _rootAccess.value = s.rootAccess
     _booklightSearchEnabled.value = s.booklightSearchEnabled
     booklightSyncOwners.clear()
     _booklightStatus.value = BooklightStatusSnapshot()
-    _startupLocation.value = s.startupLocation
-    _showSafeFolderInSidebar.value = s.showSafeFolderInSidebar
   }
 
   fun updateMarks(f: (Marks) -> Marks) {
@@ -91,6 +91,12 @@ object SharedUi {
   fun setTheme(t: ThemeMode) {
     _theme.value = t
     settings?.themeMode = t
+  }
+
+  @Synchronized
+  fun setStartupLocation(location: StartupLocation) {
+    _startupLocation.value = location
+    settings?.startupLocation = location
   }
 
   fun setHideStatusBar(hide: Boolean) {
@@ -113,6 +119,12 @@ object SharedUi {
     val next = _sidebarVisibility.updateAndGet { it.withVisible(module, visible) }
     settings?.sidebarVisibility = next
     return next
+  }
+
+  @Synchronized
+  fun setShowSafeFolderInSidebar(visible: Boolean) {
+    _showSafeFolderInSidebar.value = visible
+    settings?.showSafeFolderInSidebar = visible
   }
 
   @Synchronized
@@ -150,17 +162,5 @@ object SharedUi {
     val current = appContext ?: return true
     val candidate = context.applicationContext ?: context
     return current === candidate
-  }
-
-  @Synchronized
-  fun setStartupLocation(location: StartupLocation) {
-    _startupLocation.value = location
-    settings?.startupLocation = location
-  }
-
-  @Synchronized
-  fun setShowSafeFolderInSidebar(visible: Boolean) {
-    _showSafeFolderInSidebar.value = visible
-    settings?.showSafeFolderInSidebar = visible
   }
 }
