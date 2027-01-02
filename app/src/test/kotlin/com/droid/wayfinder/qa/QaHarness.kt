@@ -100,10 +100,10 @@ class VmHarness(private val startExtras: Map<String, Any?> = emptyMap()) {
           st.secondary?.loading != true &&
           st.active.searching.not() &&
           !vm.isOpeningPin &&
+          !vm.isSyncingAppShortcuts &&
           !vm.isSyncingSystemClipboard &&
           !vm.isOpeningDirectTarget &&
-          !st.booklightSyncing &&
-          !vm.isSyncingAppShortcuts
+          !st.booklightSyncing
       val now = System.currentTimeMillis()
       if (quiet) {
         if (since < 0) since = now
