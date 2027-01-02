@@ -29,6 +29,75 @@
     <string name="empty_recents_title">कोई हाल की फ़ाइल नहीं</string>
     <string name="empty_starred_title">कोई स्टार किया आइटम नहीं</string>
     <string name="empty_search_title">कोई परिणाम नहीं</string>
+    <string name="nav_clean">सफ़ाई</string>
+    <string name="palette_clean_desc">डिस्क उपयोग का विश्लेषण करें और स्टोरेज खाली करें</string>
+    <string name="shortcut_open_clean">सफ़ाई खोलें</string>
+    <string name="clean_rescan">स्टोरेज फिर स्कैन करें</string>
+    <string name="clean_scanning_title">आंतरिक स्टोरेज का विश्लेषण हो रहा है…</string>
+    <string name="clean_scanning_progress_format">%1$s फ़ाइलें · %2$s</string>
+    <string name="clean_storage_used_of_total">%2$s में से %1$s उपयोग में · %3$s खाली</string>
+    <string name="clean_segment_files">फ़ाइलें (%1$s)</string>
+    <string name="clean_segment_system">सिस्टम और ऐप्स (%1$s)</string>
+    <string name="clean_segment_free">खाली (%1$s)</string>
+    <string name="clean_include_hidden">छुपी फ़ाइलें शामिल करें</string>
+    <string name="clean_tab_recommendations">सुझाव</string>
+    <string name="clean_tab_storage_map">स्टोरेज मैप</string>
+    <string name="clean_expand_map">मैप बड़ा करें</string>
+    <string name="clean_show_split_view">सुझाव दिखाएँ</string>
+    <string name="clean_color_by_folder">फ़ोल्डर के अनुसार रंग</string>
+    <string name="clean_color_by_type">फ़ाइल प्रकार के अनुसार रंग</string>
+    <string name="clean_zoom_into_folder">फ़ोल्डर में ज़ूम करें</string>
+    <string name="clean_zoom_out">ज़ूम आउट</string>
+    <string name="clean_root_files_label">रूट फ़ाइलें</string>
+    <string name="clean_smaller_files_plural">{0, plural, =1 {# छोटी फ़ाइल} other {# छोटी फ़ाइलें}}</string>
+    <string name="clean_inspector_share_format">%1$s · दृश्य का %2$s</string>
+    <string name="clean_inspector_hint">जाँचने के लिए किसी ब्लॉक को चुनें, या ज़ूम इन करने के लिए फ़ोल्डर पर डबल-क्लिक करें</string>
+    <string name="clean_empty_storage_map">इस फ़ोल्डर में दिखाने के लिए कोई फ़ाइल नहीं है</string>
+    <string name="clean_reclaimable_summary_format">%1$s तक जगह खाली की जा सकती है</string>
+    <string name="clean_all_tidy_subtitle">स्कैन की गई फ़ाइलों में कोई अनावश्यक डेटा नहीं मिला</string>
+    <string name="clean_action_review">समीक्षा करें और साफ़ करें</string>
+    <string name="clean_cat_junk_title">अस्थायी और जंक फ़ाइलें</string>
+    <string name="clean_cat_junk_desc">बची हुई अस्थायी फ़ाइलें, थंबनेल, अधूरे डाउनलोड और स्टेज किया गया कैश</string>
+    <string name="clean_cat_duplicates_title">डुप्लिकेट फ़ाइलें</string>
+    <string name="clean_cat_duplicates_desc">SHA-256 द्वारा सत्यापित समान प्रतियाँ — मूल फ़ाइलें सुरक्षित रहती हैं</string>
+    <string name="clean_cat_screenshots_title">पुराने स्क्रीनशॉट</string>
+    <string name="clean_cat_screenshots_desc">ऐसे स्क्रीनशॉट जिनकी अब आपको आवश्यकता नहीं हो सकती</string>
+    <string name="clean_cat_large_title">बड़ी फ़ाइलें</string>
+    <string name="clean_cat_large_desc">सबसे अधिक जगह लेने वाले बड़े वीडियो, आर्काइव और रिकॉर्डिंग</string>
+    <string name="clean_cat_downloads_title">पुरानी डाउनलोड फ़ाइलें</string>
+    <string name="clean_cat_downloads_desc">डाउनलोड की गई फ़ाइलें जिन्हें हाल ही में बदला नहीं गया है</string>
+    <string name="clean_cat_apks_title">डाउनलोड किए गए ऐप इंस्टॉलर</string>
+    <string name="clean_cat_apks_desc">स्टोरेज में बची हुई APK पैकेज फ़ाइलें</string>
+    <string name="clean_cat_unused_apps_title">अप्रयुक्त ऐप्स</string>
+    <string name="clean_cat_unused_apps_desc">Android सेटिंग्स में उन ऐप्स की समीक्षा करें और हटाएँ जिन्हें आपने हाल ही में नहीं खोला है</string>
+    <string name="clean_action_open_unused_apps">अप्रयुक्त ऐप्स प्रबंधित करें</string>
+    <string name="clean_toast_unused_apps_unavailable">इस डिवाइस पर Android ऐप सेटिंग्स नहीं खोली जा सकीं</string>
+    <string name="clean_filter_older_30d">30+ दिन</string>
+    <string name="clean_filter_older_90d">90+ दिन</string>
+    <string name="clean_filter_all_ages">सभी</string>
+    <string name="clean_filter_size_min_format">%1$s+</string>
+    <string name="clean_dup_original_badge">मूल · सुरक्षित</string>
+    <string name="clean_dup_select_copies">डुप्लिकेट चुनें</string>
+    <string name="clean_dup_all_selected_warning_plural">{0, plural, =1 {# समूह में सभी प्रतियाँ चुनी गई हैं — मूल फ़ाइल रखने के लिए एक को अनचेक करें।} other {# समूहों में सभी प्रतियाँ चुनी गई हैं — मूल फ़ाइलें रखने के लिए प्रति समूह एक को अनचेक करें।}}</string>
+    <string name="clean_junk_app_cache_row">Wayfinder अस्थायी और थंबनेल कैश</string>
+    <string name="clean_junk_trash_row_plural">{0, plural, =1 {ट्रैश खाली करें (# आइटम)} other {ट्रैश खाली करें (# आइटम)}}</string>
+    <string name="clean_move_size_to_trash">%1$s को ट्रैश में भेजें</string>
+    <string name="clean_clean_size_now">%1$s साफ़ करें</string>
+    <string name="clean_toast_cleaned_size">%1$s खाली किया गया</string>
+    <string name="clean_prompt_title">आंतरिक स्टोरेज का विश्लेषण करें</string>
+    <string name="clean_prompt_body">डिस्क उपयोग का विज़ुअल मैप बनाने और सफ़ाई के सुझाव पाने के लिए स्टोरेज स्कैन करें। लाखों फ़ाइलों वाले डिवाइस पर स्कैन पूरा होने में कुछ मिनट लग सकते हैं।</string>
+    <string name="clean_action_start_scan">स्टोरेज स्कैन करें</string>
+    <string name="clean_action_cancel_scan">स्कैन रद्द करें</string>
+    <string name="clean_last_scanned_just_now">अभी-अभी स्कैन किया गया</string>
+    <string name="clean_last_scanned_minutes_plural">{0, plural, =1 {पिछला स्कैन # मिनट पहले} other {पिछला स्कैन # मिनट पहले}}</string>
+    <string name="clean_last_scanned_hours_plural">{0, plural, =1 {पिछला स्कैन # घंटे पहले} other {पिछला स्कैन # घंटे पहले}}</string>
+    <string name="clean_stale_recommendations_title">सुझाव रोके गए हैं</string>
+    <string name="clean_stale_recommendations_body">फ़ाइल सफ़ाई के सुझाव छिपाए गए हैं क्योंकि पिछला स्कैन पुराना हो चुका है। पुरानी फ़ाइलों पर कार्रवाई से बचने के लिए स्टोरेज को फिर से स्कैन करें।</string>
+    <string name="clean_filter_empty_title">इस फ़िल्टर से कोई फ़ाइल मेल नहीं खाती</string>
+    <string name="clean_cat_trash_title">ट्रैश में मौजूद आइटम</string>
+    <string name="clean_cat_trash_desc">ट्रैश में हटाई गई फ़ाइलें स्थायी रूप से खाली होने तक स्टोरेज का उपयोग करती रहती हैं</string>
+    <string name="clean_action_open_trash">ट्रैश खोलें</string>
+    <string name="clean_trash_confirm_body_plural">{0, plural, =1 {ट्रैश से # आइटम ({1}) स्थायी रूप से हटाएं? इसे पूर्ववत नहीं किया जा सकता।} other {ट्रैश से # आइटम ({1}) स्थायी रूप से हटाएं? इसे पूर्ववत नहीं किया जा सकता।}}</string>
     <string name="action_open">खोलें</string>
     <string name="action_open_in_new_tab">नए टैब में खोलें</string>
     <string name="action_open_in_new_window">नई विंडो में खोलें</string>

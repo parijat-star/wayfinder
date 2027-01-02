@@ -29,6 +29,7 @@ object FsPath {
   const val TRASH_ROOT = "trash://"
   const val RECENTS_ROOT = "recents://"
   const val STARRED_ROOT = "starred://"
+  const val CLEAN_ROOT = "clean://"
   const val PHONE_ROOT = "phone://"
   const val TAG_PREFIX = "tag://"
 
@@ -54,7 +55,8 @@ object FsPath {
 
   fun isLocal(p: String) = p.startsWith("/")
 
-  fun isVirtual(p: String) = p == SMB_ROOT || p == TRASH_ROOT || isCollection(p) || p == PHONE_ROOT
+  fun isVirtual(p: String) =
+    p == SMB_ROOT || p == TRASH_ROOT || isCollection(p) || p == PHONE_ROOT || p == CLEAN_ROOT
 
   /** Virtual listings gathered from many folders (Recents, Starred, color tags). */
   fun isCollection(p: String) = p == RECENTS_ROOT || p == STARRED_ROOT || p.startsWith(TAG_PREFIX)
@@ -131,6 +133,7 @@ object FsPath {
       p == TRASH_ROOT -> "Trash"
       p == RECENTS_ROOT -> "Recents"
       p == STARRED_ROOT -> "Starred"
+      p == CLEAN_ROOT -> "Clean"
       p == PHONE_ROOT || (isPhone(p) && normalize(p) == PHONE_ROOT) -> "Phone"
       isPhone(p) -> normalize(p).removePrefix(PHONE_ROOT).substringAfterLast('/')
       isDoc(p) -> SystemDocumentsBridge.displayNameOf(p) ?: SystemDocumentsBridge.fallbackNameOf(p)

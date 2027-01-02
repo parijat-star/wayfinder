@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Circle
 import androidx.compose.material.icons.outlined.AppRegistration
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -62,6 +63,7 @@ import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Preview
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
@@ -945,6 +947,54 @@ fun paletteCommands(
         vm.navigate(FsPath.STARRED_ROOT)
       },
     )
+    if (s.picker == null) {
+      add(
+        c(
+          vm.str(R.string.nav_clean),
+          vm.str(R.string.palette_clean_desc),
+          "Alt+Shift+C",
+          Icons.Outlined.CleaningServices,
+        ) {
+          vm.navigate(FsPath.CLEAN_ROOT)
+        },
+      )
+    }
+    if (tab.path == FsPath.CLEAN_ROOT) {
+      val cleanSt = vm.cleanController.state.value
+      add(
+        c(
+          vm.str(R.string.clean_rescan),
+          vm.str(R.string.palette_clean_desc),
+          if (s.dualPane) "Ctrl+R" else "F5",
+          Icons.Outlined.Refresh,
+        ) {
+          vm.refresh()
+        },
+      )
+      val nextModeLabel =
+        if (cleanSt.colorMode == com.droid.wayfinder.data.TreemapColorMode.ByDirectory) {
+          vm.str(R.string.clean_color_by_type)
+        } else {
+          vm.str(R.string.clean_color_by_folder)
+        }
+      add(
+        c(nextModeLabel, vm.str(R.string.clean_tab_storage_map), null, Icons.Outlined.Palette) {
+          vm.cleanController.toggleColorMode()
+        },
+      )
+      if (cleanSt.canZoomOut) {
+        add(
+          c(
+            vm.str(R.string.clean_zoom_out),
+            vm.str(R.string.clean_tab_storage_map),
+            "Alt+↑",
+            Icons.Outlined.ZoomOut,
+          ) {
+            vm.cleanController.zoomOut()
+          },
+        )
+      }
+    }
     if (vis.phone && s.phoneConnected) {
       add(
         c(

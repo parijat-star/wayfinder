@@ -246,6 +246,10 @@ private fun Pane(
 
 @Composable
 private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active: Boolean) {
+  if (tab.path == FsPath.CLEAN_ROOT && tab.searchResults == null) {
+    CleanView(vm = vm, s = s, active = active)
+    return
+  }
   val locale = activeLocale()
   val res = LocalResources.current
   val visible =

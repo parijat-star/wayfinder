@@ -565,7 +565,8 @@ class DirectoryIndex(val entriesByPath: Map<String, IndexedDirectory> = emptyMap
       if (pickerMode == null) return true
       val norm = FsPath.normalize(path)
       return when (pickerMode) {
-        PickerMode.OpenFile -> norm != FsPath.TRASH_ROOT && norm != FsPath.SMB_ROOT
+        PickerMode.OpenFile ->
+          norm != FsPath.TRASH_ROOT && norm != FsPath.SMB_ROOT && norm != FsPath.CLEAN_ROOT
         PickerMode.OpenTree,
         PickerMode.CreateDocument ->
           !FsPath.isVirtual(norm) &&

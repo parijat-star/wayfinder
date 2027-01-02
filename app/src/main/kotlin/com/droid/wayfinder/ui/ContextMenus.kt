@@ -931,7 +931,12 @@ fun fileMenu(vm: BrowserViewModel, s: AppState, entry: FileEntry): List<MenuEntr
         },
       )
     }
-    if (single && (tab.searchResults != null || FsPath.isCollection(tab.path))) {
+    if (
+      single &&
+        (tab.searchResults != null ||
+          FsPath.isCollection(tab.path) ||
+          tab.path == FsPath.CLEAN_ROOT)
+    ) {
       add(
         item(vm.str(R.string.action_show_in_enclosing_folder), Icons.Outlined.FindInPage) {
           vm.showInEnclosingFolder(entry.path)
@@ -1095,6 +1100,19 @@ internal fun List<MenuEntry>.trimDividersPublic(): List<MenuEntry> = trimDivider
 fun backgroundMenu(vm: BrowserViewModel, s: AppState): List<MenuEntry> {
   val tab = s.active
   val virtual = FsPath.isReadOnly(tab.path)
+  if (tab.path == FsPath.CLEAN_ROOT)
+    return listOf(
+      item(
+        vm.str(R.string.clean_rescan),
+        Icons.Outlined.Refresh,
+        if (s.dualPane) "Ctrl+R" else "F5",
+      ) {
+        vm.refresh()
+      },
+      item(vm.str(R.string.action_open_in_new_window), Icons.Outlined.Web, "Ctrl+N") {
+        vm.newWindow()
+      },
+    )
   if (FsPath.isCollection(tab.path))
     return listOf(
       item(vm.str(R.string.action_select_all), Icons.Outlined.SelectAll, "Ctrl+A") {

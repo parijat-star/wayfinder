@@ -813,6 +813,11 @@ class MainActivity : ComponentActivity() {
     private val viewArchiveLock = Any()
     private val activeStagingDirs = HashSet<String>()
 
+    internal fun activeViewArchiveDirNames(): Set<String> =
+      synchronized(viewArchiveLock) {
+        activeStagingDirs.toSet()
+      }
+
     internal fun hasAccessNow(context: android.content.Context): Boolean =
       hasAccessOverride?.invoke()
         ?: runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)

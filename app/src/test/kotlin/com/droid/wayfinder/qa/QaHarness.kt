@@ -100,6 +100,7 @@ class VmHarness(private val startExtras: Map<String, Any?> = emptyMap()) {
           st.secondary?.loading != true &&
           st.active.searching.not() &&
           !vm.isOpeningPin &&
+          !vm.isSyncingAppShortcuts &&
           !vm.isSyncingSystemClipboard &&
           !vm.isOpeningDirectTarget &&
           !st.booklightSyncing

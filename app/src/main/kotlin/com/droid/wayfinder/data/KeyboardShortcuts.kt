@@ -93,6 +93,7 @@ object KeyboardShortcuts {
             if (!dualPane) {
               add(KeyboardShortcutEntry(R.string.shortcut_refresh_f5, KeyEvent.KEYCODE_F5))
             }
+            add(KeyboardShortcutEntry(R.string.shortcut_open_clean, KeyEvent.KEYCODE_C, ALT_SHIFT))
             add(
               KeyboardShortcutEntry(
                 R.string.shortcut_connect_server,

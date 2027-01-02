@@ -166,21 +166,31 @@ fun Dialogs(vm: BrowserViewModel, s: AppState) {
           action = stringResource(R.string.action_delete),
           onDismiss = vm::dismissDialog,
         ) {
-          vm.confirmDelete(d.paths)
+          vm.confirmDelete(d.paths, d.cleanExpected, d.cleanFromReview)
         }
       else
         AlertDialog(
           onDismissRequest = vm::dismissDialog,
           title = { Text(stringResource(R.string.dialog_delete_permanent_title)) },
           text = {
-            Text(
-              if (d.paths.size == 1)
+            val baseMsg =
+              if (d.paths.size == 1) {
                 stringResource(R.string.dialog_delete_single_message, FsPath.name(d.paths[0]))
-              else icuStringResource(R.string.dialog_delete_many_plural, d.paths.size),
-            )
+              } else {
+                icuStringResource(R.string.dialog_delete_many_plural, d.paths.size)
+              }
+            val note = d.warningNote
+            if (note.isNullOrBlank()) {
+              Text(baseMsg)
+            } else {
+              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(baseMsg)
+                Text(note, color = MaterialTheme.colorScheme.error)
+              }
+            }
           },
           confirmButton = {
-            TextButton({ vm.confirmDelete(d.paths) }) {
+            TextButton({ vm.confirmDelete(d.paths, d.cleanExpected, d.cleanFromReview) }) {
               Text(stringResource(R.string.action_delete))
             }
           },
@@ -1732,6 +1742,7 @@ private fun shortcutGroups(): List<Pair<String, List<Pair<String, String>>>> {
         stringResource(R.string.shortcut_autocomplete_address) to "↑↓ / Tab / → / Enter",
         stringResource(R.string.shortcut_search) to stringResource(R.string.shortcut_chord_search),
         stringResource(R.string.shortcut_refresh) to "F5 / Ctrl+R",
+        stringResource(R.string.shortcut_open_clean) to "Alt+Shift+C",
         stringResource(R.string.shortcut_connect_server) to "Ctrl+Shift+K",
       ),
     stringResource(R.string.shortcuts_group_quick_look) to
