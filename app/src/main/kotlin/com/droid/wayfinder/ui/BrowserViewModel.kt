@@ -24,6 +24,11 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.droid.wayfinder.data.AndroidFileObserverFactory
+import com.droid.wayfinder.data.ArchiveContainerKind
+import com.droid.wayfinder.data.ArchiveErrorException
+import com.droid.wayfinder.data.ArchiveErrorKind
+import com.droid.wayfinder.data.ArchiveFormat
+import com.droid.wayfinder.data.ArchiveFormats
 import com.droid.wayfinder.data.ColorTag
 import com.droid.wayfinder.data.Conflict
 import com.droid.wayfinder.data.ConnectConfig
@@ -71,6 +76,7 @@ import com.droid.wayfinder.data.PickerMode
 import com.droid.wayfinder.data.PickerRequest
 import com.droid.wayfinder.data.Progress
 import com.droid.wayfinder.data.Protocol
+import com.droid.wayfinder.data.Rar5Archive
 import com.droid.wayfinder.data.RecentFiles
 import com.droid.wayfinder.data.RecentsFilter
 import com.droid.wayfinder.data.RemoteAuthException
@@ -108,6 +114,7 @@ import com.droid.wayfinder.data.WebDavFileSystem
 import com.droid.wayfinder.data.WorkProfileTarget
 import com.droid.wayfinder.data.ZipCompressOptions
 import com.droid.wayfinder.data.ZipCrypto
+import com.droid.wayfinder.data.ZipFileSystem
 import com.droid.wayfinder.data.ZipPasswordRequiredException
 import com.droid.wayfinder.data.foldForSearch
 import com.droid.wayfinder.data.formatSize
@@ -2384,6 +2391,38 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           }
           if (tab.id == id && _state.value.tabById(id)?.path == path) promptAuth(e.host)
         }
+      } catch (e: ZipPasswordRequiredException) {
+        if (!silent) {
+          updateTab(id) {
+            if (it.path == path) {
+              it.copy(
+                loading = false,
+                entries = emptyList(),
+                error =
+                  TabError(
+                    e.message ?: str(com.droid.wayfinder.R.string.archive_password_protected),
+                  ),
+              )
+            } else {
+              it
+            }
+          }
+          if (tab.id == id) {
+            promptZipPassword(
+              archivePath = e.archivePath,
+              targetInnerPath = e.targetInnerPath,
+              error = zipPasswordErrorMessage(e),
+              onCancel = {
+                val cur = _state.value.tabById(id)
+                if (cur != null && cur.path == path && cur.back.isNotEmpty()) {
+                  back()
+                }
+              },
+            ) {
+              load(id, keepSelection = keepSelection, select = select, recordRecent = recordRecent)
+            }
+          }
+        }
       } catch (e: Exception) {
         if (!silent) {
           if (
@@ -2412,7 +2451,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                     )
                   } else {
                     TabError(
-                      e.message ?: str(com.droid.wayfinder.R.string.error_cannot_open_folder),
+                      formatArchiveError(e)
+                        ?: e.message
+                        ?: str(com.droid.wayfinder.R.string.error_cannot_open_folder),
                     )
                   },
               )
@@ -4277,9 +4318,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     when {
       entry.isDir && newTab -> newTab(entry.path, activate = false)
       entry.isDir -> navigate(entry.path)
-      isBrowsableArchive(entry) && refuseRootArchive(entry.path) -> {}
-      isBrowsableArchive(entry) && newTab -> newTab(FsPath.zipRoot(entry.path), activate = false)
-      isBrowsableArchive(entry) -> navigate(FsPath.zipRoot(entry.path))
+      isDirectBrowseArchive(entry) && refuseRootArchive(entry.path) -> {}
+      isDirectBrowseArchive(entry) && newTab -> newTab(FsPath.zipRoot(entry.path), activate = false)
+      isDirectBrowseArchive(entry) -> navigate(FsPath.zipRoot(entry.path))
       // APKs found via Recents / Starred / tags / search open their containing folder, with the APK
       // selected.
       com.droid.wayfinder.MainActivity.isApkName(entry.name) &&
@@ -4291,13 +4332,23 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
   }
 
   /**
-   * Local archives (.zip, .tar.gz, .tgz, .tar) open as read-only folders (archives inside archives
-   * aren't supported).
+   * Local standard archives (.zip, .7z, .rar, .tar.*, .cpio, .ar) that browse inline on
+   * double-click / Enter. Document and package containers (.epub, .cbz, .cbr, .cb7, .cbt, .jar,
+   * .aar, .whl, .deb) open with their default app instead while remaining browsable via the context
+   * menu and command palette.
+   */
+  fun isDirectBrowseArchive(e: FileEntry): Boolean {
+    if (e.isDir || !FsPath.isLocalFile(e.path)) return false
+    return ArchiveFormats.isDirectBrowseArchiveName(e.name)
+  }
+
+  /**
+   * Local multi-entry archives (.zip, .7z, .rar, .tar.*, .cpio, .deb, .epub, etc.) that support
+   * "Browse archive".
    */
   fun isBrowsableArchive(e: FileEntry): Boolean {
     if (e.isDir || !FsPath.isLocalFile(e.path)) return false
-    val n = e.name.lowercase()
-    return n.endsWith(".zip") || n.endsWith(".tar.gz") || n.endsWith(".tgz") || n.endsWith(".tar")
+    return ArchiveFormats.isBrowsableArchiveName(e.name)
   }
 
   /**
@@ -4309,6 +4360,19 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     toast(str(com.droid.wayfinder.R.string.toast_root_archive))
     return true
   }
+
+  /**
+   * True for items that "Extract archive here" can unpack (all browsable containers plus
+   * .gz/.bz2/.xz streams).
+   */
+  fun isExtractableArchive(e: FileEntry): Boolean {
+    if (e.isDir || e.isServer || e.isShare || FsPath.isVirtual(e.path) || FsPath.isZip(e.path))
+      return false
+    return com.droid.wayfinder.data.ArchiveFormats.isExtractableArchiveName(e.name)
+  }
+
+  /** Cached in-memory session password for [archivePath], or null if not unlocked. */
+  fun sessionArchivePassword(archivePath: String): String? = repo.zip.passwordFor(archivePath)
 
   fun isBrowsableZip(e: FileEntry) = isBrowsableArchive(e)
 
@@ -5214,6 +5278,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
           innerPath = resolvedInner,
           remoteStamp = remoteStamp,
         )
+        repo.zip.markPasswordVerified(archivePath, remoteStamp = remoteStamp)
         val action = pendingZipAction
         pendingZipAction = null
         pendingZipCancel = null
@@ -5239,7 +5304,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       } catch (e: Throwable) {
         clearStagedRemoteZip()
         dismissDialog()
-        toast(e.message ?: str(com.droid.wayfinder.R.string.toast_cannot_unlock_archive))
+        toast(
+          formatArchiveError(e)
+            ?: e.message
+            ?: str(com.droid.wayfinder.R.string.toast_cannot_unlock_archive),
+        )
       }
     }
   }
@@ -6869,7 +6938,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             toast(str(com.droid.wayfinder.R.string.local_network_tab_body))
           }
         } else {
-          toast(e.message ?: str(com.droid.wayfinder.R.string.toast_op_failed, title))
+          toast(
+            formatArchiveError(e)
+              ?: e.message
+              ?: str(com.droid.wayfinder.R.string.toast_op_failed, title),
+          )
         }
       } finally {
         opJobs.remove(id)
@@ -7895,6 +7968,30 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
   }
 
+  private var lastCompressFormat: ArchiveFormat = ArchiveFormat.ZIP
+
+  internal fun formatArchiveError(t: Throwable?): String? {
+    val err = t as? ArchiveErrorException ?: t?.cause as? ArchiveErrorException ?: return null
+    return when (err.kind) {
+      ArchiveErrorKind.RAR4_UNSUPPORTED ->
+        str(com.droid.wayfinder.R.string.error_archive_rar4_unsupported)
+      ArchiveErrorKind.SEVEN_Z_UNSUPPORTED_CODEC ->
+        str(
+          com.droid.wayfinder.R.string.error_archive_7z_codec_unsupported,
+          err.detail ?: "unknown",
+        )
+      ArchiveErrorKind.ARCHIVE_DAMAGED -> str(com.droid.wayfinder.R.string.error_archive_damaged)
+      ArchiveErrorKind.ARCHIVE_OUT_OF_MEMORY ->
+        str(com.droid.wayfinder.R.string.error_archive_out_of_memory)
+      ArchiveErrorKind.REMOTE_MULTIVOLUME_RAR ->
+        str(com.droid.wayfinder.R.string.error_archive_remote_multivolume_rar)
+      ArchiveErrorKind.ARCHIVE_KDF_LIMIT ->
+        str(com.droid.wayfinder.R.string.error_archive_kdf_limit)
+      ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT ->
+        str(com.droid.wayfinder.R.string.error_archive_dictionary_limit)
+    }
+  }
+
   fun requestCompress() {
     val paths = selectionPaths()
     if (
@@ -7905,9 +8002,17 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     )
       return
     val suggested =
-      if (paths.size == 1) FsPath.name(paths[0]).substringBeforeLast('.', FsPath.name(paths[0]))
-      else FsPath.name(tab.path).ifEmpty { str(com.droid.wayfinder.R.string.file_kind_archive) }
-    showDialog(Dialog.Compress(paths, suggested))
+      if (paths.size == 1) {
+        val singleName = FsPath.name(paths[0])
+        if (ArchiveFormats.isExtractableArchiveName(singleName)) {
+          ArchiveFormats.stripArchiveExtension(singleName)
+        } else {
+          singleName.substringBeforeLast('.', singleName)
+        }
+      } else {
+        FsPath.name(tab.path).ifEmpty { str(com.droid.wayfinder.R.string.file_kind_archive) }
+      }
+    showDialog(Dialog.Compress(paths, suggested, initialFormat = lastCompressFormat))
   }
 
   fun compress(
@@ -7925,7 +8030,16 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         sources.any { isLexicalUnsafeLocalMutationTarget(it) }
     )
       return
-    val wanted = name.trim().removeSuffix(".zip") + ".zip"
+    lastCompressFormat = options.format
+    val ext = options.format.extension
+    val rawTrimmed = name.trim()
+    val stem =
+      if (rawTrimmed.length > ext.length && rawTrimmed.endsWith(ext, ignoreCase = true)) {
+        rawTrimmed.dropLast(ext.length)
+      } else {
+        rawTrimmed
+      }
+    val wanted = stem + ext
     FsPath.nameError(wanted)?.let {
       toast(localizedNameError(app.resources, it))
       return
@@ -7943,7 +8057,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         ) {
           throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
         }
-        val fileName = ops.uniqueName(dir, wanted)
+        val fileName = ops.uniqueArchiveName(dir, stem, ext)
         ops.compress(sources, FsPath.child(dir, fileName), options, report)
       },
       involvedPaths = sources + dir,
@@ -7955,19 +8069,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
 
   private fun extractOutDir(dir: String, archivePath: String): String {
     val archiveName = FsPath.name(archivePath)
-    val base =
-      when {
-        archiveName.endsWith(".tar.gz", ignoreCase = true) -> archiveName.dropLast(7)
-        archiveName.endsWith(".tgz", ignoreCase = true) -> archiveName.dropLast(4)
-        archiveName.endsWith(".tar", ignoreCase = true) -> archiveName.dropLast(4)
-        archiveName.endsWith(".zip", ignoreCase = true) -> archiveName.dropLast(4)
-        else -> archiveName.substringBeforeLast('.', archiveName)
-      }
+    val base = ArchiveFormats.stripArchiveExtension(archiveName)
     return if (base.isNotEmpty() && FsPath.isSafeName(base)) FsPath.child(dir, base) else dir
   }
 
   fun extractSelection() {
-    val z = tab.selectedEntries(hidden).filter { isBrowsableArchive(it) }
+    val z = tab.selectedEntries(hidden).filter { isExtractableArchive(it) }
     val dir = tab.path
     if (
       z.isEmpty() ||
@@ -7987,11 +8094,31 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     extractArchives(z, dir, emptyList())
   }
 
+  private fun showExtractSummaryToast(skippedLinks: Int, renamedCollisions: Int) {
+    val parts = buildList {
+      if (skippedLinks > 0) {
+        add(icuStr(com.droid.wayfinder.R.string.toast_extract_skipped_links_plural, skippedLinks))
+      }
+      if (renamedCollisions > 0) {
+        add(
+          icuStr(
+            com.droid.wayfinder.R.string.toast_extract_renamed_collisions_plural,
+            renamedCollisions,
+          ),
+        )
+      }
+    }
+    if (parts.isNotEmpty()) toast(parts.joinToString(" · "))
+  }
+
   private fun extractArchives(
     remaining: List<FileEntry>,
     dir: String,
     doneSoFar: List<String>,
     preStagedRemote: Pair<String, File>? = null,
+    seenRarVolumes: Set<String> = emptySet(),
+    skippedLinksSoFar: Int = 0,
+    renamedCollisionsSoFar: Int = 0,
   ) {
     if (remaining.isEmpty()) {
       clearStagedRemoteZip()
@@ -7999,6 +8126,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         record(Undo.Created(doneSoFar))
         updateTab(tab.id) { it.copy(selection = doneSoFar.toSet()) }
       }
+      showExtractSummaryToast(skippedLinksSoFar, renamedCollisionsSoFar)
       return
     }
     if (
@@ -8016,6 +8144,9 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       return
     var idx = 0
     val newlyDone = ArrayList<String>()
+    val seenVolumes = LinkedHashSet<String>(seenRarVolumes)
+    var batchSkippedLinks = skippedLinksSoFar
+    var batchRenamedCollisions = renamedCollisionsSoFar
     launchOp(
       title = str(com.droid.wayfinder.R.string.op_extracting),
       work = { report ->
@@ -8032,6 +8163,19 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
               isUnsafeLocalMutationTarget(outDir, knownRoots)
           ) {
             throw java.io.IOException(str(com.droid.wayfinder.R.string.toast_cannot_copy_here))
+          }
+          var rarCanonKey: String? = null
+          if (
+            FsPath.isLocal(item.path) &&
+              ArchiveFormats.containerKindOf(item.name) == ArchiveContainerKind.RAR
+          ) {
+            val resolved = Rar5Archive.resolveFirstVolumeFile(File(item.path))
+            val canon = runCatching { resolved.canonicalPath }.getOrDefault(resolved.path)
+            if (canon in seenVolumes) {
+              idx++
+              continue
+            }
+            rarCanonKey = canon
           }
           val staged = preStagedRemote?.takeIf { it.first == item.path }?.second
           val remoteStamp =
@@ -8051,7 +8195,12 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
                 onProgress = report,
                 stagedLocalArchive = staged,
                 remoteStamp = remoteStamp,
+                onSummary = { summary ->
+                  batchSkippedLinks += summary.skippedLinks
+                  batchRenamedCollisions += summary.renamedCollisions
+                },
               )
+            if (rarCanonKey != null) seenVolumes.add(rarCanonKey)
             if (staged != null) {
               if (stagedRemoteZip?.second == staged) stagedRemoteZip = null
               runCatching { staged.delete() }
@@ -8086,9 +8235,18 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
               record(Undo.Created(combined))
               updateTab(tab.id) { it.copy(selection = combined.toSet()) }
             }
+            showExtractSummaryToast(batchSkippedLinks, batchRenamedCollisions)
           },
         ) {
-          extractArchives(rest, dir, combined, preStagedRemote = stagedRemoteZip)
+          extractArchives(
+            remaining = rest,
+            dir = dir,
+            doneSoFar = combined,
+            preStagedRemote = stagedRemoteZip,
+            seenRarVolumes = seenVolumes.toSet(),
+            skippedLinksSoFar = batchSkippedLinks,
+            renamedCollisionsSoFar = batchRenamedCollisions,
+          )
         }
       },
       involvedPaths = remaining.map { it.path } + dir,
@@ -8097,6 +8255,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         record(Undo.Created(out))
         updateTab(tab.id) { it.copy(selection = out.toSet()) }
       }
+      showExtractSummaryToast(batchSkippedLinks, batchRenamedCollisions)
     }
   }
 
@@ -8452,7 +8611,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
             patch {
               it.copy(
                 hashProgress =
-                  str(com.droid.wayfinder.R.string.quicklook_cant_read_file, e.message.orEmpty()),
+                  str(
+                    com.droid.wayfinder.R.string.quicklook_cant_read_file,
+                    formatArchiveError(e) ?: e.message.orEmpty(),
+                  ),
               )
             }
           }
@@ -8514,7 +8676,11 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       val allowed =
         when {
           isLocal -> isSafeLocalRegularFile(entry)
-          isArchive -> isSafeLocalArchiveEntry(entry)
+          isArchive ->
+            isSafeLocalArchiveEntry(entry) &&
+              !ZipFileSystem.isExpensiveThumbnailArchive(
+                FsPath.zipSplit(entry.path)?.first.orEmpty(),
+              )
           isDocOrSaf -> isLocalDocumentEntry(entry)
           else -> false
         }

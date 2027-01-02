@@ -414,8 +414,7 @@ private fun Body(vm: BrowserViewModel, e: FileEntry) {
         e.kind == FileKind.Pdf -> PdfPreview(e)
         e.kind == FileKind.Audio -> AudioPlayerPreview(vm, e, localUri)
         e.kind == FileKind.Text || e.kind == FileKind.Code || ext in TEXT_EXTS -> TextPreview(e)
-        ext == "zip" || ext == "tar" || ext == "tgz" || e.name.endsWith(".tar.gz", true) ->
-          ZipPreview(e)
+        com.droid.wayfinder.data.ArchiveFormats.isBrowsableArchiveName(e.name) -> ZipPreview(vm, e)
         else -> BinaryPreview(e)
       }
     }
@@ -542,14 +541,18 @@ private data class ZipListing(
 
 /** Zip archives show their entry list (name, uncompressed size). */
 @Composable
-private fun ZipPreview(e: FileEntry) {
+private fun ZipPreview(vm: BrowserViewModel, e: FileEntry) {
   val cs = MaterialTheme.colorScheme
   val listing by
     produceState<Result<ZipListing>?>(null, e.path) {
       value =
         withContext(Dispatchers.IO) {
           runCatching {
-            val s = com.droid.wayfinder.data.ZipFileSystem.summary(File(e.path))
+            val s =
+              com.droid.wayfinder.data.ZipFileSystem.summary(
+                f = File(e.path),
+                password = vm.sessionArchivePassword(e.path),
+              )
             ZipListing(s.entries, s.total, s.bytes, s.encrypted)
           }
         }
@@ -564,13 +567,9 @@ private fun ZipPreview(e: FileEntry) {
   val l =
     r.getOrNull()
       ?: run {
-        BinaryPreview(
-          e,
-          stringResource(
-            R.string.quicklook_cant_read_archive,
-            r.exceptionOrNull()?.message.orEmpty(),
-          ),
-        )
+        val err = r.exceptionOrNull()
+        val msg = vm.formatArchiveError(err) ?: err?.message.orEmpty()
+        BinaryPreview(e, stringResource(R.string.quicklook_cant_read_archive, msg))
         return
       }
   Column(Modifier.fillMaxSize()) {
@@ -610,6 +609,21 @@ private fun ZipPreview(e: FileEntry) {
   }
 }
 
+private fun sanitizeArchiveDisplayName(raw: String): String {
+  if (raw.isEmpty()) return raw
+  val sb = StringBuilder(raw.length)
+  for (ch in raw) {
+    when {
+      ch == '\r' || ch == '\n' || ch == '\t' -> sb.append(' ')
+      Character.getType(ch).let {
+        it == Character.CONTROL.toInt() || it == Character.FORMAT.toInt()
+      } -> Unit
+      else -> sb.append(ch)
+    }
+  }
+  return sb.toString()
+}
+
 @Composable
 private fun ListingRow(
   icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -617,13 +631,14 @@ private fun ListingRow(
   name: String,
   size: String,
 ) {
+  val safeName = remember(name) { sanitizeArchiveDisplayName(name) }
   Row(
     Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     Icon(icon, null, Modifier.size(18.dp), tint = tint)
     Text(
-      name,
+      safeName,
       Modifier.weight(1f).padding(horizontal = 10.dp),
       style = MaterialTheme.typography.bodyMedium,
       maxLines = 1,

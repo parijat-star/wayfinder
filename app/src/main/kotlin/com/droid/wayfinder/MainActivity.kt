@@ -817,24 +817,11 @@ class MainActivity : ComponentActivity() {
       hasAccessOverride?.invoke()
         ?: runCatching { Environment.isExternalStorageManager() }.getOrDefault(false)
 
-    private val ARCHIVE_MIMES =
-      setOf(
-        "application/zip",
-        "application/x-zip-compressed",
-        "application/gzip",
-        "application/x-gzip",
-        "application/x-tar",
-        "application/x-gtar",
-        "application/x-gtar-compressed",
-      )
+    private val ARCHIVE_MIMES: Set<String>
+      get() = com.droid.wayfinder.data.ArchiveFormats.BROWSABLE_ARCHIVE_MIMES
 
-    internal fun isSupportedArchiveName(name: String): Boolean {
-      val lower = name.lowercase()
-      return lower.endsWith(".zip") ||
-        lower.endsWith(".tar.gz") ||
-        lower.endsWith(".tgz") ||
-        lower.endsWith(".tar")
-    }
+    internal fun isSupportedArchiveName(name: String): Boolean =
+      com.droid.wayfinder.data.ArchiveFormats.isDirectBrowseArchiveName(name)
 
     internal const val APK_MIME = "application/vnd.android.package-archive"
 
@@ -1598,10 +1585,8 @@ class MainActivity : ComponentActivity() {
       }
     }
 
-    private fun isPlainGzipName(name: String): Boolean {
-      val lower = name.trim().lowercase()
-      return lower.endsWith(".gz") && !lower.endsWith(".tar.gz")
-    }
+    private fun isPlainGzipName(name: String): Boolean =
+      com.droid.wayfinder.data.ArchiveFormats.isPlainGzipName(name)
 
     private fun queryDisplayName(context: android.content.Context, uri: Uri): String? =
       runCatching {
@@ -1631,15 +1616,7 @@ class MainActivity : ComponentActivity() {
       fallbackSeg: String,
       mimeType: String?,
     ): String? = runCatching {
-      val defaultExt =
-        when (mimeType?.lowercase()) {
-          "application/x-gtar-compressed" -> ".tgz"
-          "application/gzip",
-          "application/x-gzip",
-          "application/x-gtar" -> ".tar.gz"
-          "application/x-tar" -> ".tar"
-          else -> ".zip"
-        }
+      val defaultExt = com.droid.wayfinder.data.ArchiveFormats.defaultExtensionForMime(mimeType)
       val fallbackArchiveName = "archive$defaultExt"
       val rawName =
         if (isSupportedArchiveName(fallbackSeg)) {

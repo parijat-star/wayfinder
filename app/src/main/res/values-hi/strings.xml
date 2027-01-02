@@ -36,7 +36,6 @@
     <string name="action_show_in_enclosing_folder">मूल फ़ोल्डर में दिखाएं</string>
     <string name="action_browse_archive">आर्काइव ब्राउज़ करें</string>
     <string name="action_extract_archive_here">आर्काइव यहां निकालें</string>
-    <string name="action_compress_to_zip">ZIP में कंप्रेस करें</string>
     <string name="action_cut">कट करें</string>
     <string name="action_copy">कॉपी करें</string>
     <string name="action_paste">पेस्ट करें</string>
@@ -602,6 +601,8 @@
     <string name="action_move_column_up">%1$s ऊपर ले जाएं</string>
     <string name="action_move_column_down">%1$s नीचे ले जाएं</string>
     <string name="compress_archive_name_label">आर्काइव नाम</string>
+    <string name="compress_format_label">फ़ॉर्मैट</string>
+    <string name="compress_title_format">%1$s में कंप्रेस करें</string>
     <string name="compress_advanced_options">उन्नत विकल्प</string>
     <string name="compress_level_label">कम्प्रेशन स्तर</string>
     <string name="compress_level_none">कोई नहीं</string>
@@ -612,6 +613,19 @@
     <string name="compress_password_confirm_label">पासवर्ड की पुष्टि करें</string>
     <string name="compress_password_hint">फ़ाइल सामग्री के लिए वैकल्पिक AES-256 एन्क्रिप्शन</string>
     <string name="compress_password_aes_note">AES-256 से एन्क्रिप्टेड। फ़ाइल के नाम दिखाई देते रहेंगे।</string>
+    <string name="compress_password_7z_encrypted_note">AES-256 से एन्क्रिप्टेड (फ़ाइल नामों सहित)।</string>
+    <string name="compress_encrypt_filenames_label">फ़ाइल नाम एन्क्रिप्ट करें</string>
+    <string name="compress_encrypt_filenames_desc">आर्काइव अनलॉक होने तक फ़ाइल और फ़ोल्डर के नाम छिपाएं</string>
+    <string name="compress_format_no_password_note">%1$s आर्काइव पासवर्ड एन्क्रिप्शन का समर्थन नहीं करते हैं।</string>
+    <string name="error_archive_rar4_unsupported">बहुत पुराने RAR (RAR 1.4/1.5) आर्काइव समर्थित नहीं हैं।</string>
+    <string name="error_archive_7z_codec_unsupported">यह 7z आर्काइव एक असमर्थित संपीड़न विधि (%1$s) का उपयोग करता है।</string>
+    <string name="error_archive_damaged">यह आर्काइव क्षतिग्रस्त या अधूरा है।</string>
+    <string name="error_archive_out_of_memory">अभी इस आर्काइव को खोलने के लिए पर्याप्त मेमोरी नहीं है।</string>
+    <string name="error_archive_remote_multivolume_rar">एक्सट्रैक्ट करने से पहले इस विभाजित RAR आर्काइव के सभी भागों को स्थानीय संग्रहण में कॉपी करें।</string>
+    <string name="error_archive_kdf_limit">इस आर्काइव की एन्क्रिप्शन सेटिंग्स सुरक्षा सीमा से अधिक हैं।</string>
+    <string name="error_archive_dictionary_limit">सुरक्षित रूप से डीकंप्रेस करने के लिए इस आर्काइव को बहुत अधिक मेमोरी चाहिए।</string>
+    <string name="toast_extract_skipped_links_plural">{0, plural, =1 {एक्सट्रैक्ट किया गया — सुरक्षा के लिए # सिंबॉलिक लिंक छोड़ा गया} other {एक्सट्रैक्ट किया गया — सुरक्षा के लिए # सिंबॉलिक लिंक छोड़े गए}}</string>
+    <string name="toast_extract_renamed_collisions_plural">{0, plural, =1 {एक्सट्रैक्ट किया गया — # डुप्लिकेट फ़ाइल नाम बदला गया} other {एक्सट्रैक्ट किया गया — # डुप्लिकेट फ़ाइल नाम बदले गए}}</string>
     <string name="compress_password_7zip_note">AES-256 से एन्क्रिप्टेड। 99 बाइट से बड़े पासवर्ड 7-Zip में नहीं खुल सकते।</string>
     <string name="compress_password_mismatch">पासवर्ड मेल नहीं खाते</string>
     <string name="compress_exclude_hidden_label">छिपी फ़ाइलें छोड़ें</string>

@@ -109,6 +109,7 @@ import com.droid.wayfinder.R
 import com.droid.wayfinder.data.ApkFormatters
 import com.droid.wayfinder.data.ApkInfo
 import com.droid.wayfinder.data.ApkSignatureStatus
+import com.droid.wayfinder.data.ArchiveFormat
 import com.droid.wayfinder.data.Conflict
 import com.droid.wayfinder.data.FileInfo
 import com.droid.wayfinder.data.FsPath
@@ -400,7 +401,7 @@ internal fun propertiesValueTextStyle(base: TextStyle, mono: Boolean): TextStyle
 
 private val LocalPropertiesStacked = compositionLocalOf { false }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun CompressDialog(
   d: Dialog.Compress,
@@ -413,14 +414,17 @@ private fun CompressDialog(
     remember(d.suggested) {
       mutableStateOf(TextFieldValue(d.suggested, TextRange(0, d.suggested.length)))
     }
+  var format by remember(d.initialFormat) { mutableStateOf(d.initialFormat) }
   var showAdvanced by remember { mutableStateOf(false) }
   var level by remember { mutableStateOf(ZipCompressionLevel.Normal) }
   var password by remember { mutableStateOf("") }
   var confirmPassword by remember { mutableStateOf("") }
   var showPassword by remember { mutableStateOf(false) }
+  var encryptFileNames by remember { mutableStateOf(true) }
   var excludeHidden by remember { mutableStateOf(false) }
 
-  val passwordMismatch = password.isNotEmpty() && confirmPassword != password
+  val supportsPassword = format.supportsPassword
+  val passwordMismatch = supportsPassword && password.isNotEmpty() && confirmPassword != password
   val canConfirm = tf.text.isNotBlank() && !passwordMismatch
   val submit = {
     if (canConfirm) {
@@ -428,8 +432,10 @@ private fun CompressDialog(
         tf.text,
         ZipCompressOptions(
           level = level,
-          password = password.ifEmpty { null },
+          password = if (supportsPassword) password.ifEmpty { null } else null,
           excludeHidden = excludeHidden,
+          format = format,
+          encryptFileNames = format == ArchiveFormat.SEVEN_Z && encryptFileNames,
         ),
       )
     }
@@ -446,185 +452,100 @@ private fun CompressDialog(
 
   val summaryParts = buildList {
     if (level != ZipCompressionLevel.Normal) add(levelLabel(level))
-    if (password.isNotEmpty()) add("AES-256")
+    if (supportsPassword && password.isNotEmpty()) add("AES-256")
     if (excludeHidden) add(stringResource(R.string.compress_exclude_hidden_label))
   }
 
-  AlertDialog(
+  val dialogTitle = stringResource(R.string.compress_title_format, format.label)
+  val dividerColor = cs.outlineVariant.copy(alpha = 0.65f)
+
+  BasicAlertDialog(
     onDismissRequest = onDismiss,
     properties = DialogProperties(usePlatformDefaultWidth = false),
-    modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 520.dp).fillMaxWidth(),
-    title = { Text(stringResource(R.string.action_compress_to_zip)) },
-    text = {
+    modifier =
+      Modifier.padding(horizontal = 16.dp, vertical = 16.dp).widthIn(max = 520.dp).fillMaxWidth(),
+  ) {
+    Surface(
+      shape = AlertDialogDefaults.shape,
+      color = AlertDialogDefaults.containerColor,
+      tonalElevation = AlertDialogDefaults.TonalElevation,
+      modifier = Modifier.fillMaxWidth(),
+    ) {
       DisableDialogAutofill()
-      DialogSecureFlag(enabled = password.isNotEmpty() || showPassword)
+      DialogSecureFlag(enabled = supportsPassword && (password.isNotEmpty() || showPassword))
       LaunchedEffect(Unit) { fr.requestFocus() }
       val compressScroll = rememberScrollState()
-      Box(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
-        Column(
-          Modifier.fillMaxWidth().verticalScroll(compressScroll),
-          verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-          OutlinedTextField(
-            value = tf,
-            onValueChange = { tf = it },
-            modifier = Modifier.fillMaxWidth().focusRequester(fr),
-            singleLine = true,
-            label = { Text(stringResource(R.string.compress_archive_name_label)) },
-            suffix = { Text(".zip") },
-            keyboardOptions =
-              KeyboardOptions(imeAction = if (showAdvanced) ImeAction.Next else ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { submit() }),
-          )
-
-          Row(
-            modifier =
-              Modifier.fillMaxWidth()
-                .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable(role = Role.Button) { showAdvanced = !showAdvanced }
-                .focusRing(RoundedCornerShape(10.dp))
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            Icon(Icons.Outlined.Tune, null, Modifier.size(18.dp), tint = cs.primary)
-            Column(Modifier.weight(1f)) {
-              Text(
-                stringResource(R.string.compress_advanced_options),
-                style = MaterialTheme.typography.labelLarge,
-                color = cs.primary,
-              )
-              if (!showAdvanced && summaryParts.isNotEmpty()) {
-                Text(
-                  summaryParts.joinToString(" · "),
-                  style = MaterialTheme.typography.bodySmall,
-                  color = cs.onSurfaceVariant,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
-              }
-            }
-            Icon(
-              if (showAdvanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-              contentDescription =
-                stringResource(
-                  if (showAdvanced) R.string.action_collapse else R.string.action_expand,
-                ),
-              modifier = Modifier.size(20.dp),
-              tint = cs.onSurfaceVariant,
-            )
-          }
-
-          if (showAdvanced) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-              Text(
-                stringResource(R.string.compress_level_label),
-                style = MaterialTheme.typography.labelMedium,
-                color = cs.onSurfaceVariant,
-              )
-              FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-              ) {
-                ZipCompressionLevel.entries.forEach { candidate ->
-                  FilterChip(
-                    selected = candidate == level,
-                    onClick = { level = candidate },
-                    // Material 3's default FilterChip elevation applies 1.dp shadowElevation on
-                    // hover
-                    // even for transparent unselected chips, causing HWUI's opaque-occluder shadow
-                    // cutout to show a white inner rectangle surrounded by gray edges.
-                    elevation = null,
-                    label = {
-                      Text(levelLabel(candidate), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    },
+      Column(
+        Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 16.dp),
+      ) {
+        Text(
+          text = dialogTitle,
+          style = MaterialTheme.typography.headlineSmall,
+          color = AlertDialogDefaults.titleContentColor,
+          modifier = Modifier.padding(horizontal = 24.dp).padding(bottom = 16.dp),
+        )
+        CompositionLocalProvider(LocalContentColor provides AlertDialogDefaults.textContentColor) {
+          Box(
+            Modifier.weight(1f, fill = false)
+              .fillMaxWidth()
+              .heightIn(max = 520.dp)
+              .drawWithContent {
+                drawContent()
+                val strokePx = 1.dp.toPx()
+                if (compressScroll.canScrollBackward) {
+                  drawLine(
+                    color = dividerColor,
+                    start = Offset(0f, strokePx / 2f),
+                    end = Offset(size.width, strokePx / 2f),
+                    strokeWidth = strokePx,
                   )
                 }
-              }
-
-              val togglePwLabel =
-                stringResource(
-                  if (showPassword) R.string.action_hide_password
-                  else R.string.action_show_password,
-                )
-              val visTransform =
-                if (showPassword) VisualTransformation.None else PasswordVisualTransformation()
-              val passwordTooLongFor7Zip = password.toByteArray(Charsets.UTF_8).size > 99
-              OutlinedTextField(
-                value = password,
-                onValueChange = {
-                  password = it
-                  if (it.isEmpty()) confirmPassword = ""
-                },
-                modifier =
-                  Modifier.fillMaxWidth().semantics {
-                    contentDataType = ContentDataType.None
-                    isSensitiveData = true
-                  },
-                singleLine = true,
-                label = { Text(stringResource(R.string.compress_password_optional_label)) },
-                visualTransformation = visTransform,
-                trailingIcon = {
-                  ActionTooltip(togglePwLabel) {
-                    IconButton(
-                      onClick = { showPassword = !showPassword },
-                      modifier = Modifier.size(48.dp).focusRing(CircleShape),
-                    ) {
-                      Icon(
-                        if (showPassword) Icons.Outlined.VisibilityOff
-                        else Icons.Outlined.Visibility,
-                        contentDescription = togglePwLabel,
-                        modifier = Modifier.size(20.dp),
-                      )
-                    }
-                  }
-                },
-                supportingText = {
-                  Text(
-                    stringResource(
-                      when {
-                        password.isEmpty() -> R.string.compress_password_hint
-                        passwordTooLongFor7Zip -> R.string.compress_password_7zip_note
-                        else -> R.string.compress_password_aes_note
-                      },
-                    ),
+                if (compressScroll.canScrollForward) {
+                  val y = size.height - strokePx / 2f
+                  drawLine(
+                    color = dividerColor,
+                    start = Offset(0f, y),
+                    end = Offset(size.width, y),
+                    strokeWidth = strokePx,
                   )
-                },
+                }
+              },
+          ) {
+            Column(
+              Modifier.fillMaxWidth().verticalScroll(compressScroll).padding(horizontal = 24.dp),
+              verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              OutlinedTextField(
+                value = tf,
+                onValueChange = { tf = it },
+                modifier = Modifier.fillMaxWidth().focusRequester(fr),
+                singleLine = true,
+                label = { Text(stringResource(R.string.compress_archive_name_label)) },
+                suffix = { Text(format.extension) },
                 keyboardOptions =
-                  KeyboardOptions(
-                    autoCorrectEnabled = false,
-                    keyboardType = KeyboardType.Password,
-                    imeAction = if (password.isNotEmpty()) ImeAction.Next else ImeAction.Done,
-                  ),
+                  KeyboardOptions(imeAction = if (showAdvanced) ImeAction.Next else ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { submit() }),
               )
 
-              if (password.isNotEmpty()) {
-                OutlinedTextField(
-                  value = confirmPassword,
-                  onValueChange = { confirmPassword = it },
-                  modifier =
-                    Modifier.fillMaxWidth().semantics {
-                      contentDataType = ContentDataType.None
-                      isSensitiveData = true
-                    },
-                  singleLine = true,
-                  label = { Text(stringResource(R.string.compress_password_confirm_label)) },
-                  visualTransformation = visTransform,
-                  isError = confirmPassword.isNotEmpty() && passwordMismatch,
-                  supportingText =
-                    if (confirmPassword.isNotEmpty() && passwordMismatch) {
-                      { Text(stringResource(R.string.compress_password_mismatch)) }
-                    } else null,
-                  keyboardOptions =
-                    KeyboardOptions(
-                      autoCorrectEnabled = false,
-                      keyboardType = KeyboardType.Password,
-                      imeAction = ImeAction.Done,
-                    ),
-                  keyboardActions = KeyboardActions(onDone = { submit() }),
+              Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                  stringResource(R.string.compress_format_label),
+                  style = MaterialTheme.typography.labelMedium,
+                  color = cs.onSurfaceVariant,
                 )
+                FlowRow(
+                  horizontalArrangement = Arrangement.spacedBy(8.dp),
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  ArchiveFormat.entries.forEach { candidate ->
+                    FilterChip(
+                      selected = candidate == format,
+                      onClick = { format = candidate },
+                      elevation = null,
+                      label = { Text(candidate.label, maxLines = 1, softWrap = false) },
+                    )
+                  }
+                }
               }
 
               Row(
@@ -632,46 +553,250 @@ private fun CompressDialog(
                   Modifier.fillMaxWidth()
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .toggleable(
-                      value = excludeHidden,
-                      role = Role.Checkbox,
-                      onValueChange = { excludeHidden = it },
-                    )
+                    .clickable(role = Role.Button) { showAdvanced = !showAdvanced }
                     .focusRing(RoundedCornerShape(10.dp))
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
               ) {
-                Checkbox(checked = excludeHidden, onCheckedChange = null)
+                Icon(Icons.Outlined.Tune, null, Modifier.size(18.dp), tint = cs.primary)
                 Column(Modifier.weight(1f)) {
                   Text(
-                    stringResource(R.string.compress_exclude_hidden_label),
-                    style = MaterialTheme.typography.bodyMedium,
+                    stringResource(R.string.compress_advanced_options),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = cs.primary,
                   )
+                  if (!showAdvanced && summaryParts.isNotEmpty()) {
+                    Text(
+                      summaryParts.joinToString(" · "),
+                      style = MaterialTheme.typography.bodySmall,
+                      color = cs.onSurfaceVariant,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+                Icon(
+                  if (showAdvanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                  contentDescription =
+                    stringResource(
+                      if (showAdvanced) R.string.action_collapse else R.string.action_expand,
+                    ),
+                  modifier = Modifier.size(20.dp),
+                  tint = cs.onSurfaceVariant,
+                )
+              }
+
+              if (showAdvanced) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                   Text(
-                    stringResource(R.string.compress_exclude_hidden_desc),
-                    style = MaterialTheme.typography.bodySmall,
+                    stringResource(R.string.compress_level_label),
+                    style = MaterialTheme.typography.labelMedium,
                     color = cs.onSurfaceVariant,
                   )
+                  FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                  ) {
+                    ZipCompressionLevel.entries.forEach { candidate ->
+                      FilterChip(
+                        selected = candidate == level,
+                        onClick = { level = candidate },
+                        // Material 3's default FilterChip elevation applies 1.dp shadowElevation on
+                        // hover
+                        // even for transparent unselected chips, causing HWUI's opaque-occluder
+                        // shadow
+                        // cutout to show a white inner rectangle surrounded by gray edges.
+                        elevation = null,
+                        label = {
+                          Text(
+                            levelLabel(candidate),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                          )
+                        },
+                      )
+                    }
+                  }
+
+                  if (supportsPassword) {
+                    val togglePwLabel =
+                      stringResource(
+                        if (showPassword) R.string.action_hide_password
+                        else R.string.action_show_password,
+                      )
+                    val visTransform =
+                      if (showPassword) VisualTransformation.None
+                      else PasswordVisualTransformation()
+                    val passwordTooLongFor7Zip =
+                      format == ArchiveFormat.ZIP && password.toByteArray(Charsets.UTF_8).size > 99
+                    OutlinedTextField(
+                      value = password,
+                      onValueChange = {
+                        password = it
+                        if (it.isEmpty()) confirmPassword = ""
+                      },
+                      modifier =
+                        Modifier.fillMaxWidth().semantics {
+                          contentDataType = ContentDataType.None
+                          isSensitiveData = true
+                        },
+                      singleLine = true,
+                      label = { Text(stringResource(R.string.compress_password_optional_label)) },
+                      visualTransformation = visTransform,
+                      trailingIcon = {
+                        ActionTooltip(togglePwLabel) {
+                          IconButton(
+                            onClick = { showPassword = !showPassword },
+                            modifier = Modifier.size(48.dp).focusRing(CircleShape),
+                          ) {
+                            Icon(
+                              if (showPassword) Icons.Outlined.VisibilityOff
+                              else Icons.Outlined.Visibility,
+                              contentDescription = togglePwLabel,
+                              modifier = Modifier.size(20.dp),
+                            )
+                          }
+                        }
+                      },
+                      supportingText = {
+                        Text(
+                          stringResource(
+                            when {
+                              password.isEmpty() -> R.string.compress_password_hint
+                              format == ArchiveFormat.SEVEN_Z && encryptFileNames ->
+                                R.string.compress_password_7z_encrypted_note
+                              passwordTooLongFor7Zip -> R.string.compress_password_7zip_note
+                              else -> R.string.compress_password_aes_note
+                            },
+                          ),
+                        )
+                      },
+                      keyboardOptions =
+                        KeyboardOptions(
+                          autoCorrectEnabled = false,
+                          keyboardType = KeyboardType.Password,
+                          imeAction = if (password.isNotEmpty()) ImeAction.Next else ImeAction.Done,
+                        ),
+                      keyboardActions = KeyboardActions(onDone = { submit() }),
+                    )
+
+                    if (password.isNotEmpty()) {
+                      OutlinedTextField(
+                        value = confirmPassword,
+                        onValueChange = { confirmPassword = it },
+                        modifier =
+                          Modifier.fillMaxWidth().semantics {
+                            contentDataType = ContentDataType.None
+                            isSensitiveData = true
+                          },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.compress_password_confirm_label)) },
+                        visualTransformation = visTransform,
+                        isError = confirmPassword.isNotEmpty() && passwordMismatch,
+                        supportingText =
+                          if (confirmPassword.isNotEmpty() && passwordMismatch) {
+                            { Text(stringResource(R.string.compress_password_mismatch)) }
+                          } else null,
+                        keyboardOptions =
+                          KeyboardOptions(
+                            autoCorrectEnabled = false,
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done,
+                          ),
+                        keyboardActions = KeyboardActions(onDone = { submit() }),
+                      )
+                      if (format == ArchiveFormat.SEVEN_Z) {
+                        Row(
+                          modifier =
+                            Modifier.fillMaxWidth()
+                              .heightIn(min = 48.dp)
+                              .clip(RoundedCornerShape(10.dp))
+                              .toggleable(
+                                value = encryptFileNames,
+                                role = Role.Checkbox,
+                                onValueChange = { encryptFileNames = it },
+                              )
+                              .focusRing(RoundedCornerShape(10.dp))
+                              .padding(horizontal = 4.dp, vertical = 4.dp),
+                          verticalAlignment = Alignment.CenterVertically,
+                          horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                          Checkbox(checked = encryptFileNames, onCheckedChange = null)
+                          Column(Modifier.weight(1f)) {
+                            Text(
+                              stringResource(R.string.compress_encrypt_filenames_label),
+                              style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                              stringResource(R.string.compress_encrypt_filenames_desc),
+                              style = MaterialTheme.typography.bodySmall,
+                              color = cs.onSurfaceVariant,
+                            )
+                          }
+                        }
+                      }
+                    }
+                  } else {
+                    Text(
+                      stringResource(R.string.compress_format_no_password_note, format.label),
+                      style = MaterialTheme.typography.bodySmall,
+                      color = cs.onSurfaceVariant,
+                    )
+                  }
+
+                  Row(
+                    modifier =
+                      Modifier.fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .toggleable(
+                          value = excludeHidden,
+                          role = Role.Checkbox,
+                          onValueChange = { excludeHidden = it },
+                        )
+                        .focusRing(RoundedCornerShape(10.dp))
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                  ) {
+                    Checkbox(checked = excludeHidden, onCheckedChange = null)
+                    Column(Modifier.weight(1f)) {
+                      Text(
+                        stringResource(R.string.compress_exclude_hidden_label),
+                        style = MaterialTheme.typography.bodyMedium,
+                      )
+                      Text(
+                        stringResource(R.string.compress_exclude_hidden_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant,
+                      )
+                    }
+                  }
                 }
               }
             }
+            VerticalScrollbar(
+              compressScroll,
+              Modifier.align(Alignment.TopEnd).padding(end = 4.dp),
+              tag = "compressDialog",
+            )
           }
         }
-        VerticalScrollbar(compressScroll, Modifier.align(Alignment.TopEnd), tag = "compressDialog")
+        Row(
+          Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(top = 16.dp),
+          horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        ) {
+          TextButton(onClick = onDismiss) {
+            Text(stringResource(R.string.action_cancel))
+          }
+          TextButton(onClick = submit, enabled = canConfirm) {
+            Text(stringResource(R.string.action_compress))
+          }
+        }
       }
-    },
-    confirmButton = {
-      TextButton(onClick = submit, enabled = canConfirm) {
-        Text(stringResource(R.string.action_compress))
-      }
-    },
-    dismissButton = {
-      TextButton(onClick = onDismiss) {
-        Text(stringResource(R.string.action_cancel))
-      }
-    },
-  )
+    }
+  }
 }
 
 @Composable

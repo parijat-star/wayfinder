@@ -452,13 +452,7 @@ object CollectionWidgets {
   fun sanitizeDisplayName(raw: String): String = AppShortcuts.sanitizeLabel(raw)
 
   /** True for local archives Wayfinder can browse inline as virtual folders. */
-  fun isBrowsableArchiveName(name: String): Boolean {
-    val lower = name.trim().lowercase(Locale.ROOT)
-    return lower.endsWith(".zip") ||
-      lower.endsWith(".tar.gz") ||
-      lower.endsWith(".tgz") ||
-      lower.endsWith(".tar")
-  }
+  fun isBrowsableArchiveName(name: String): Boolean = ArchiveFormats.isBrowsableArchiveName(name)
 
   /** True for Android package archive extensions handled by Wayfinder's reveal/installer flow. */
   fun isApkFileName(name: String): Boolean {

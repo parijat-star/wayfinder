@@ -36,7 +36,6 @@
     <string name="action_show_in_enclosing_folder">Zobraziť v nadradenom priečinku</string>
     <string name="action_browse_archive">Prehliadať archív</string>
     <string name="action_extract_archive_here">Rozbaliť archív sem</string>
-    <string name="action_compress_to_zip">Komprimovať do ZIP</string>
     <string name="action_cut">Vystrihnúť</string>
     <string name="action_copy">Kopírovať</string>
     <string name="action_paste">Vložiť</string>
@@ -602,6 +601,8 @@
     <string name="action_move_column_up">Posunúť stĺpec %1$s nahor</string>
     <string name="action_move_column_down">Posunúť stĺpec %1$s nadol</string>
     <string name="compress_archive_name_label">Názov archívu</string>
+    <string name="compress_format_label">Formát</string>
+    <string name="compress_title_format">Komprimovať do %1$s</string>
     <string name="compress_advanced_options">Rozšírené možnosti</string>
     <string name="compress_level_label">Úroveň kompresie</string>
     <string name="compress_level_none">Žiadna</string>
@@ -612,6 +613,19 @@
     <string name="compress_password_confirm_label">Potvrdiť heslo</string>
     <string name="compress_password_hint">Voliteľné šifrovanie obsahu súborov AES-256</string>
     <string name="compress_password_aes_note">Šifrované pomocou AES-256. Názvy súborov zostávajú viditeľné.</string>
+    <string name="compress_password_7z_encrypted_note">Šifrované pomocou AES-256 (vrátane názvov súborov).</string>
+    <string name="compress_encrypt_filenames_label">Zašifrovať názvy súborov</string>
+    <string name="compress_encrypt_filenames_desc">Skryť názvy súborov a priečinkov, kým sa archív neodomkne</string>
+    <string name="compress_format_no_password_note">Archívy %1$s nepodporujú šifrovanie heslom.</string>
+    <string name="error_archive_rar4_unsupported">Veľmi staré archívy RAR (RAR 1.4/1.5) nie sú podporované.</string>
+    <string name="error_archive_7z_codec_unsupported">Tento archív 7z používa nepodporovanú metódu kompresie (%1$s).</string>
+    <string name="error_archive_damaged">Tento archív je poškodený alebo neúplný.</string>
+    <string name="error_archive_out_of_memory">Na otvorenie tohto archívu momentálne nie je dostatok pamäte.</string>
+    <string name="error_archive_remote_multivolume_rar">Pred rozbalením skopírujte všetky časti tohto rozdeleného archívu RAR do miestneho úložiska.</string>
+    <string name="error_archive_kdf_limit">Nastavenia šifrovania tohto archívu prekračujú bezpečnostný limit.</string>
+    <string name="error_archive_dictionary_limit">Rozbalenie tohto archívu vyžaduje príliš veľa pamäte.</string>
+    <string name="toast_extract_skipped_links_plural">{0, plural, =1 {Rozbalené — z bezpečnostných dôvodov preskočený # symbolický odkaz} few {Rozbalené — z bezpečnostných dôvodov preskočené # symbolické odkazy} other {Rozbalené — z bezpečnostných dôvodov preskočených # symbolických odkazov}}</string>
+    <string name="toast_extract_renamed_collisions_plural">{0, plural, =1 {Rozbalené — premenovaný # duplicitný názov súboru} few {Rozbalené — premenované # duplicitné názvy súborov} other {Rozbalené — premenovaných # duplicitných názvov súborov}}</string>
     <string name="compress_password_7zip_note">Šifrované cez AES-256. Heslá nad 99 bajtov sa nemusia dať otvoriť v 7-Zip.</string>
     <string name="compress_password_mismatch">Heslá sa nezhodujú</string>
     <string name="compress_exclude_hidden_label">Vynechať skryté súbory</string>

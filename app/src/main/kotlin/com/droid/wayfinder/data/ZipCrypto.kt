@@ -37,19 +37,28 @@ enum class ZipCompressionLevel(val deflateLevel: Int) {
   Maximum(Deflater.BEST_COMPRESSION),
 }
 
-/** Optional settings for creating a ZIP archive. */
+/** Optional settings for creating an archive (`.zip`, `.7z`, or `.tar.gz`). */
 data class ZipCompressOptions(
   val level: ZipCompressionLevel = ZipCompressionLevel.Normal,
-  /** When non-null and non-empty, file entries are encrypted using WinZip AES-256 (AE-2). */
+  /**
+   * When non-null and non-empty (and supported by [format]), encrypts archive entries with AES-256.
+   */
   val password: String? = null,
   /** When true, skips files and folders that are hidden or start with `.`. */
   val excludeHidden: Boolean = false,
+  /** Output archive container format. Defaults to [ArchiveFormat.ZIP]. */
+  val format: ArchiveFormat = ArchiveFormat.ZIP,
+  /**
+   * When true (default) and creating a password-protected 7z archive, also encrypts the archive
+   * header (`-mhe=on`) so filenames, sizes, and folder structure stay hidden until unlocked.
+   */
+  val encryptFileNames: Boolean = true,
 ) {
   val effectivePassword: String?
-    get() = password?.takeIf { it.isNotEmpty() }
+    get() = if (format.supportsPassword) password?.takeIf { it.isNotEmpty() } else null
 
   override fun toString(): String =
-    "ZipCompressOptions(level=$level, password=${if (effectivePassword != null) "***" else "null"}, excludeHidden=$excludeHidden)"
+    "ZipCompressOptions(format=$format, level=$level, password=${if (effectivePassword != null) "***" else "null"}, encryptFileNames=$encryptFileNames, excludeHidden=$excludeHidden)"
 }
 
 /**
@@ -453,51 +462,72 @@ object ZipCrypto {
     return type == 0 || type == 0x8000 || type == 0x4000
   }
 
-  /** Returns true if any safe non-directory entry in [file] is encrypted. */
-  fun isArchiveEncrypted(file: File): Boolean = wrapZipIo {
-    openZipFile(file).use { z ->
-      val en = z.entries
-      var count = 0
-      while (en.hasMoreElements()) {
-        if (++count > ZipFileSystem.MAX_ENTRIES) return@use false
-        val e = en.nextElement()
-        if (!isSafeZipEntry(e)) continue
-        if (
-          !e.isDirectory && (e.generalPurposeBit.usesEncryption() || e.method == METHOD_WINZIP_AES)
-        )
-          return@use true
-      }
-      false
+  /** Returns true if any safe non-directory entry (or archive header) in [file] is encrypted. */
+  fun isArchiveEncrypted(file: File, archivePath: String = file.path): Boolean =
+    when (
+      ArchiveFormats.containerKindOf(archivePath) ?: ArchiveFormats.containerKindOf(file.name)
+    ) {
+      ArchiveContainerKind.SEVEN_Z -> SevenZSupport.isArchiveEncrypted(file, archivePath)
+      ArchiveContainerKind.RAR -> Rar5Archive.isArchiveEncrypted(file, archivePath)
+      ArchiveContainerKind.TAR,
+      ArchiveContainerKind.CPIO,
+      ArchiveContainerKind.AR -> false
+      ArchiveContainerKind.ZIP,
+      null ->
+        wrapZipIo {
+          openZipFile(file).use { z ->
+            val en = z.entries
+            var count = 0
+            while (en.hasMoreElements()) {
+              if (++count > ZipFileSystem.MAX_ENTRIES) return@use false
+              val e = en.nextElement()
+              if (!isSafeZipEntry(e)) continue
+              if (
+                !e.isDirectory &&
+                  (e.generalPurposeBit.usesEncryption() || e.method == METHOD_WINZIP_AES)
+              )
+                return@use true
+            }
+            false
+          }
+        }
     }
-  }
 
   /**
    * Returns the normalized inner path of the first safe encrypted entry in physical archive order
-   * matching [accept], or null if none exists. Used when extracting remote multi-password ZIPs so
-   * password verification targets the exact entry extraction will encounter next.
+   * matching [accept], or null if none exists (or if the archive header itself is encrypted).
    */
   fun firstEncryptedInnerPath(file: File, accept: (String) -> Boolean = { true }): String? =
-    wrapZipIo {
-      openZipFile(file).use { z ->
-        val en = z.entriesInPhysicalOrder
-        var count = 0
-        while (en.hasMoreElements()) {
-          if (++count > ZipFileSystem.MAX_ENTRIES) break
-          val e = en.nextElement()
-          if (!isSafeZipEntry(e) || e.isDirectory) continue
-          if (detectEncryption(e) == ZipEntryEncryption.None) continue
-          val safe = FileInfo.safeZipEntryPath(decodeEntryName(e)) ?: continue
-          if (accept(safe)) return@use safe
+    when (ArchiveFormats.containerKindOf(file.name)) {
+      ArchiveContainerKind.SEVEN_Z -> SevenZSupport.firstEncryptedInnerPath(file, accept = accept)
+      ArchiveContainerKind.RAR -> Rar5Archive.firstEncryptedInnerPath(file, accept = accept)
+      ArchiveContainerKind.TAR,
+      ArchiveContainerKind.CPIO,
+      ArchiveContainerKind.AR -> null
+      ArchiveContainerKind.ZIP,
+      null ->
+        wrapZipIo {
+          openZipFile(file).use { z ->
+            val en = z.entriesInPhysicalOrder
+            var count = 0
+            while (en.hasMoreElements()) {
+              if (++count > ZipFileSystem.MAX_ENTRIES) break
+              val e = en.nextElement()
+              if (!isSafeZipEntry(e) || e.isDirectory) continue
+              if (detectEncryption(e) == ZipEntryEncryption.None) continue
+              val safe = FileInfo.safeZipEntryPath(decodeEntryName(e)) ?: continue
+              if (accept(safe)) return@use safe
+            }
+            null
+          }
         }
-        null
-      }
     }
 
   /**
-   * Verifies [password] against [file] before starting extraction or file transfer. When
-   * [targetInnerPath] is provided (e.g., for multi-password ZIPs), verifies against the matching
-   * encrypted entry (or an encrypted entry under that folder) instead of an arbitrary entry in the
-   * archive.
+   * Verifies [password] against [file] (`.zip`, `.7z`, or `.rar`) before starting extraction or
+   * file transfer. When [targetInnerPath] is provided (e.g., for multi-password ZIPs), verifies
+   * against the matching encrypted entry (or an encrypted entry under that folder) instead of an
+   * arbitrary entry in the archive.
    *
    * Throws [ZipPasswordRequiredException] (`wrongPassword = true`) if the password is incorrect, or
    * another [IOException] if the archive is unreadable or uses an unsupported encryption method.
@@ -508,6 +538,23 @@ object ZipCrypto {
     password: String,
     targetInnerPath: String? = null,
   ) {
+    when (
+      ArchiveFormats.containerKindOf(archivePath) ?: ArchiveFormats.containerKindOf(file.name)
+    ) {
+      ArchiveContainerKind.SEVEN_Z -> {
+        SevenZSupport.verifyPassword(file, archivePath, password, targetInnerPath)
+        return
+      }
+      ArchiveContainerKind.RAR -> {
+        Rar5Archive.verifyPassword(file, archivePath, password, targetInnerPath)
+        return
+      }
+      ArchiveContainerKind.TAR,
+      ArchiveContainerKind.CPIO,
+      ArchiveContainerKind.AR -> return
+      ArchiveContainerKind.ZIP,
+      null -> Unit
+    }
     wrapZipIo {
       openZipFile(file).use { z ->
         var chosen: ZipArchiveEntry? = null

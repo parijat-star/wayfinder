@@ -36,7 +36,6 @@
     <string name="action_show_in_enclosing_folder">Mostrar en la carpeta contenedora</string>
     <string name="action_browse_archive">Explorar archivo comprimido</string>
     <string name="action_extract_archive_here">Extraer archivo comprimido aquí</string>
-    <string name="action_compress_to_zip">Comprimir en ZIP</string>
     <string name="action_cut">Cortar</string>
     <string name="action_copy">Copiar</string>
     <string name="action_paste">Pegar</string>
@@ -602,6 +601,8 @@
     <string name="action_move_column_up">Subir %1$s</string>
     <string name="action_move_column_down">Bajar %1$s</string>
     <string name="compress_archive_name_label">Nombre del comprimido</string>
+    <string name="compress_format_label">Formato</string>
+    <string name="compress_title_format">Comprimir en %1$s</string>
     <string name="compress_advanced_options">Opciones avanzadas</string>
     <string name="compress_level_label">Nivel de compresión</string>
     <string name="compress_level_none">Ninguno</string>
@@ -612,6 +613,19 @@
     <string name="compress_password_confirm_label">Confirmar contraseña</string>
     <string name="compress_password_hint">Cifrado AES-256 opcional para el contenido</string>
     <string name="compress_password_aes_note">Cifrado con AES-256. Los nombres siguen visibles.</string>
+    <string name="compress_password_7z_encrypted_note">Cifrado con AES-256 (incluidos los nombres de archivo).</string>
+    <string name="compress_encrypt_filenames_label">Cifrar nombres de archivo</string>
+    <string name="compress_encrypt_filenames_desc">Ocultar nombres de archivos y carpetas hasta desbloquear el archivo</string>
+    <string name="compress_format_no_password_note">Los archivos comprimidos %1$s no admiten cifrado con contraseña.</string>
+    <string name="error_archive_rar4_unsupported">Los archivos comprimidos RAR muy antiguos (RAR 1.4/1.5) no son compatibles.</string>
+    <string name="error_archive_7z_codec_unsupported">Este archivo comprimido 7z utiliza un método de compresión no compatible (%1$s).</string>
+    <string name="error_archive_damaged">Este archivo comprimido está dañado o incompleto.</string>
+    <string name="error_archive_out_of_memory">No hay suficiente memoria para abrir este archivo comprimido ahora mismo.</string>
+    <string name="error_archive_remote_multivolume_rar">Copia todas las partes de este archivo comprimido RAR dividido al almacenamiento local antes de extraerlo.</string>
+    <string name="error_archive_kdf_limit">La configuración de cifrado de este archivo comprimido supera el límite de seguridad.</string>
+    <string name="error_archive_dictionary_limit">Este archivo comprimido requiere demasiada memoria para descomprimirse de forma segura.</string>
+    <string name="toast_extract_skipped_links_plural">{0, plural, =1 {Extraído — se omitió # enlace simbólico por seguridad} other {Extraído — se omitieron # enlaces simbólicos por seguridad}}</string>
+    <string name="toast_extract_renamed_collisions_plural">{0, plural, =1 {Extraído — se renombró # nombre de archivo duplicado} other {Extraído — se renombraron # nombres de archivo duplicados}}</string>
     <string name="compress_password_7zip_note">Cifrado con AES-256. Las contraseñas de más de 99 bytes pueden no abrirse en 7-Zip.</string>
     <string name="compress_password_mismatch">Las contraseñas no coinciden</string>
     <string name="compress_exclude_hidden_label">Excluir archivos ocultos</string>

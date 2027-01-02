@@ -94,16 +94,7 @@ class FileOpsBarUiTest {
     }
     val always = listOf("New folder", "New text file", "Copy path", "Properties", "Select all")
     val needSelection =
-      listOf(
-        "Cut",
-        "Copy",
-        "Duplicate",
-        "Rename",
-        "Delete",
-        "Open with…",
-        "Share",
-        "Compress to ZIP",
-      )
+      listOf("Cut", "Copy", "Duplicate", "Rename", "Delete", "Open with…", "Share", "Compress")
     always.forEach { button(it).assertIsEnabled() }
     (needSelection + listOf("Paste", "Extract archive here")).forEach {
       button(it).assertIsNotEnabled()
@@ -161,7 +152,7 @@ class FileOpsBarUiTest {
 
     h.select("a.txt")
     idle()
-    button("Compress to ZIP").assertIsDisplayed()
+    button("Compress").assertIsDisplayed()
     rule.onAllNodesWithContentDescription("Details view").assertCountEquals(0)
   }
 
@@ -279,7 +270,7 @@ class FileOpsBarUiTest {
     h.vm.selectAll()
     check(
       on = listOf("Copy", "Select all"),
-      off = listOf("Cut", "Delete", "Rename", "Paste", "New folder", "Compress to ZIP"),
+      off = listOf("Cut", "Delete", "Rename", "Paste", "New folder", "Compress"),
     )
 
     h.navigate(FsPath.RECENTS_ROOT)

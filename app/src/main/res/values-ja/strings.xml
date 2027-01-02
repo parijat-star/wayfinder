@@ -36,7 +36,6 @@
     <string name="action_show_in_enclosing_folder">親フォルダで表示</string>
     <string name="action_browse_archive">アーカイブを参照</string>
     <string name="action_extract_archive_here">ここに展開</string>
-    <string name="action_compress_to_zip">ZIP に圧縮</string>
     <string name="action_cut">切り取り</string>
     <string name="action_copy">コピー</string>
     <string name="action_paste">貼り付け</string>
@@ -602,6 +601,8 @@
     <string name="action_move_column_up">%1$s を上へ移動</string>
     <string name="action_move_column_down">%1$s を下へ移動</string>
     <string name="compress_archive_name_label">アーカイブ名</string>
+    <string name="compress_format_label">形式</string>
+    <string name="compress_title_format">%1$s に圧縮</string>
     <string name="compress_advanced_options">詳細オプション</string>
     <string name="compress_level_label">圧縮レベル</string>
     <string name="compress_level_none">なし</string>
@@ -612,6 +613,19 @@
     <string name="compress_password_confirm_label">パスワードの確認</string>
     <string name="compress_password_hint">ファイル内容を AES-256 で暗号化します（任意）</string>
     <string name="compress_password_aes_note">AES-256 で暗号化されます。ファイル名は表示されたままになります。</string>
+    <string name="compress_password_7z_encrypted_note">AES-256 で暗号化されます（ファイル名を含む）。</string>
+    <string name="compress_encrypt_filenames_label">ファイル名を暗号化</string>
+    <string name="compress_encrypt_filenames_desc">アーカイブをロック解除するまでファイル名とフォルダ名を隠す</string>
+    <string name="compress_format_no_password_note">%1$s アーカイブはパスワード暗号化に対応していません。</string>
+    <string name="error_archive_rar4_unsupported">非常に古い RAR（RAR 1.4/1.5）アーカイブには対応していません。</string>
+    <string name="error_archive_7z_codec_unsupported">この 7z アーカイブは未対応の圧縮方式（%1$s）を使用しています。</string>
+    <string name="error_archive_damaged">このアーカイブは破損しているか不完全です。</string>
+    <string name="error_archive_out_of_memory">メモリ不足のため、現在このアーカイブを開けません。</string>
+    <string name="error_archive_remote_multivolume_rar">分割 RAR アーカイブを展開する前に、すべてのパートをローカルストレージにコピーしてください。</string>
+    <string name="error_archive_kdf_limit">このアーカイブの暗号化設定は安全上限を超えています。</string>
+    <string name="error_archive_dictionary_limit">このアーカイブは安全に展開するには大きすぎるメモリを必要とします。</string>
+    <string name="toast_extract_skipped_links_plural">{0, plural, other {展開完了 — 安全のため # 件のシンボリックリンクをスキップしました}}</string>
+    <string name="toast_extract_renamed_collisions_plural">{0, plural, other {展開完了 — # 件の重複ファイル名を変更しました}}</string>
     <string name="compress_password_7zip_note">AES-256 で暗号化されます。99 バイトを超えるパスワードは 7-Zip で開けない場合があります。</string>
     <string name="compress_password_mismatch">パスワードが一致しません</string>
     <string name="compress_exclude_hidden_label">隠しファイルを除外</string>

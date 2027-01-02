@@ -7,9 +7,16 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Date
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import org.apache.commons.compress.archivers.ar.ArArchiveInputStream
+import org.apache.commons.compress.archivers.cpio.CpioArchiveInputStream
+import org.apache.commons.compress.archivers.tar.TarArchiveEntry
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
+import org.apache.commons.compress.compressors.gzip.GzipParameters
 
 /**
  * Routes paths to the right [FileSystem] (local, SMB, read-only zip, and by URI scheme the WebDAV /
@@ -54,6 +61,15 @@ enum class Conflict {
   Skip,
 }
 
+/**
+ * Non-fatal summary of links skipped or case-colliding names disambiguated during archive
+ * extraction.
+ */
+data class ExtractSummary(
+  var skippedLinks: Int = 0,
+  var renamedCollisions: Int = 0,
+)
+
 data class Progress(
   val title: String,
   val doneBytes: Long = 0,
@@ -89,15 +105,7 @@ class FileOperations(
       val prefix = ".$prefixTag-${System.nanoTime()}-"
       val full = prefix + targetName
       if (full.toByteArray(Charsets.UTF_8).size <= FsPath.MAX_NAME_BYTES) return full
-      val ext =
-        when {
-          targetName.endsWith(".tar.gz", ignoreCase = true) && targetName.length > 7 ->
-            targetName.substring(targetName.length - 7)
-          else -> {
-            val dot = targetName.lastIndexOf('.')
-            if (dot > 0 && targetName.length - dot <= 32) targetName.substring(dot) else ""
-          }
-        }
+      val ext = ArchiveFormats.compoundExtensionOf(targetName)
       val stem =
         if (ext.isNotEmpty()) targetName.substring(0, targetName.length - ext.length)
         else targetName
@@ -142,6 +150,18 @@ class FileOperations(
       if (++n > MAX_NAME_ATTEMPTS) throw IOException("Couldn't find a free name for $name")
     }
     return "$base ($n)$ext"
+  }
+
+  /** Like [uniqueName], but keeps compound archive extensions intact (e.g. `backup (1).tar.gz`). */
+  fun uniqueArchiveName(dir: String, stem: String, extension: String): String {
+    val fs = repo.fs(dir)
+    val first = "$stem$extension"
+    if (!fs.exists(FsPath.child(dir, first))) return first
+    var n = 1
+    while (fs.exists(FsPath.child(dir, "$stem ($n)$extension"))) {
+      if (++n > MAX_NAME_ATTEMPTS) throw IOException("Couldn't find a free name for $first")
+    }
+    return "$stem ($n)$extension"
   }
 
   /** Names in [sources] that already exist in [destDir]. */
@@ -687,6 +707,18 @@ class FileOperations(
     zipPath: String,
     options: ZipCompressOptions = ZipCompressOptions(),
     onProgress: (Progress) -> Unit,
+  ): String =
+    when (options.format) {
+      ArchiveFormat.ZIP -> compressToZip(sources, zipPath, options, onProgress)
+      ArchiveFormat.SEVEN_Z -> compressToSevenZ(sources, zipPath, options, onProgress)
+      ArchiveFormat.TAR_GZ -> compressToTarGz(sources, zipPath, options, onProgress)
+    }
+
+  private suspend fun compressToZip(
+    sources: List<String>,
+    zipPath: String,
+    options: ZipCompressOptions,
+    onProgress: (Progress) -> Unit,
   ): String {
     val (total, items) =
       measure(sources, excludeHidden = options.excludeHidden, skipAllLinks = true)
@@ -757,6 +789,267 @@ class FileOperations(
     return zipPath
   }
 
+  private suspend fun compressToSevenZ(
+    sources: List<String>,
+    archivePath: String,
+    options: ZipCompressOptions,
+    onProgress: (Progress) -> Unit,
+  ): String {
+    val (total, items) =
+      measure(sources, excludeHidden = options.excludeHidden, skipAllLinks = true)
+    var state = Progress("Compressing", 0, total, 0, items)
+    onProgress(state)
+    val self = FsPath.normalize(archivePath)
+    val directLocal = FsPath.isLocal(archivePath) && FileRepository.localTestOverride == null
+    val targetFile = if (directLocal) File(archivePath) else null
+    val encryptHeader = options.effectivePassword != null && options.encryptFileNames
+    // When header encryption (-mhe=on) is enabled, stage inside app-private stagingDir() (cleaned
+    // by CacheJanitor)
+    // so a mid-operation crash before header encryption never leaves plaintext filenames in the
+    // user's folder.
+    val stageFile =
+      if (targetFile != null && !encryptHeader) {
+        val parent = targetFile.parentFile ?: throw IOException("Invalid destination folder")
+        parent.mkdirs()
+        File(parent, buildTempSiblingName("wf-7z", targetFile.name))
+      } else {
+        File.createTempFile("wf-7z-", ".7z", stagingDir())
+      }
+    val selfStage = runCatching { FsPath.normalize(stageFile.path) }.getOrNull()
+    var lastReport = 0L
+    var committedLocal = false
+    var touchedArchiveTarget = false
+    try {
+      SevenZSupport.openOutput(stageFile, options.level, options.effectivePassword).use { szOut ->
+        suspend fun add(path: String, entryName: String, depth: Int) {
+          check()
+          val norm = FsPath.normalize(path)
+          if (norm == self || (selfStage != null && norm == selfStage)) return
+          val fs = repo.fs(path)
+          val st = fs.stat(path) ?: return
+          if (isSymlinkSource(path, st)) return
+          if (options.excludeHidden && isHiddenEntry(path, st)) return
+          if (st.isDir) {
+            if (depth >= FsPath.MAX_DEPTH) throw IOException("Folders are nested too deeply")
+            SevenZSupport.putDirectory(szOut, entryName, st.modified)
+            for (c in fs.list(path)) {
+              if (!FsPath.isSafeName(c.name)) continue
+              if (isSymlinkSource(c.path, c)) continue
+              if (options.excludeHidden && (c.isHidden || c.name.startsWith("."))) continue
+              add(c.path, "$entryName/${c.name}", depth + 1)
+            }
+          } else {
+            SevenZSupport.putFile(
+              out = szOut,
+              name = entryName,
+              modifiedMs = st.modified,
+              openInput = { fs.openInput(path) },
+              checkCancel = { check() },
+              onBytesRead = { n ->
+                state = state.copy(doneBytes = state.doneBytes + n, current = st.name)
+                val now = System.nanoTime()
+                if (now - lastReport > 60_000_000L) {
+                  onProgress(state)
+                  lastReport = now
+                }
+              },
+            )
+            state = state.copy(doneItems = state.doneItems + 1, current = st.name)
+            onProgress(state)
+          }
+        }
+        for (s in sources) add(s, FsPath.name(s), 0)
+        szOut.finish()
+      }
+      if (encryptHeader) {
+        options.effectivePassword?.let { pw ->
+          check()
+          SevenZSupport.encryptArchiveHeader(stageFile, pw)
+        }
+      }
+
+      if (targetFile != null) {
+        targetFile.parentFile?.mkdirs()
+        if (encryptHeader) {
+          // Header-encrypted stageFile lives in app cache (possibly a different filesystem): copy
+          // via sibling temp then atomic rename.
+          val sibling =
+            File(targetFile.parentFile!!, buildTempSiblingName("wf-7z-fin", targetFile.name))
+          try {
+            Files.copy(stageFile.toPath(), sibling.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            Files.move(sibling.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            committedLocal = true
+          } finally {
+            if (!committedLocal) runCatching { sibling.delete() }
+          }
+        } else {
+          Files.move(stageFile.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+          committedLocal = true
+        }
+      } else {
+        touchedArchiveTarget = true
+        repo.fs(archivePath).openOutput(archivePath).useCommit { rawOut ->
+          try {
+            stageFile.inputStream().buffered(64 * 1024).use { inp ->
+              val buf = ByteArray(128 * 1024)
+              while (true) {
+                check()
+                val n = inp.read(buf)
+                if (n < 0) break
+                rawOut.write(buf, 0, n)
+              }
+            }
+          } catch (t: Throwable) {
+            (rawOut as? AbortableOutputStream)?.abort()
+            throw t
+          }
+        }
+      }
+      return archivePath
+    } catch (e: Throwable) {
+      if (!committedLocal) runCatching { stageFile.delete() }
+      if (touchedArchiveTarget) runCatching { repo.fs(archivePath).delete(archivePath) }
+      throw e
+    } finally {
+      if (!committedLocal || encryptHeader) runCatching { stageFile.delete() }
+    }
+  }
+
+  private suspend fun compressToTarGz(
+    sources: List<String>,
+    archivePath: String,
+    options: ZipCompressOptions,
+    onProgress: (Progress) -> Unit,
+  ): String {
+    val (total, items) =
+      measure(sources, excludeHidden = options.excludeHidden, skipAllLinks = true)
+    var state = Progress("Compressing", 0, total, 0, items)
+    onProgress(state)
+    val self = FsPath.normalize(archivePath)
+    var lastReport = 0L
+    val gzParams = GzipParameters().apply { compressionLevel = options.level.deflateLevel }
+    var openedTarget = false
+    try {
+      repo.fs(archivePath).openOutput(archivePath).useCommit { rawOut ->
+        openedTarget = true
+        try {
+          GzipCompressorOutputStream(rawOut.buffered(64 * 1024), gzParams).use { gzOut ->
+            TarArchiveOutputStream(gzOut, "UTF-8")
+              .apply {
+                setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
+                setBigNumberMode(TarArchiveOutputStream.BIGNUMBER_POSIX)
+              }
+              .use { tarOut ->
+                val buf = ByteArray(128 * 1024)
+                suspend fun add(path: String, entryName: String, depth: Int) {
+                  check()
+                  if (FsPath.normalize(path) == self) return
+                  val fs = repo.fs(path)
+                  val st = fs.stat(path) ?: return
+                  if (isSymlinkSource(path, st)) return
+                  if (options.excludeHidden && isHiddenEntry(path, st)) return
+                  if (st.isDir) {
+                    if (depth >= FsPath.MAX_DEPTH)
+                      throw IOException("Folders are nested too deeply")
+                    val dirName = if (entryName.endsWith("/")) entryName else "$entryName/"
+                    val entry =
+                      TarArchiveEntry(dirName).apply {
+                        mode = TarArchiveEntry.DEFAULT_DIR_MODE
+                        if (st.modified > 0L) modTime = Date(st.modified)
+                      }
+                    tarOut.putArchiveEntry(entry)
+                    tarOut.closeArchiveEntry()
+                    for (c in fs.list(path)) {
+                      if (!FsPath.isSafeName(c.name)) continue
+                      if (isSymlinkSource(c.path, c)) continue
+                      if (options.excludeHidden && (c.isHidden || c.name.startsWith("."))) continue
+                      add(c.path, "$entryName/${c.name}", depth + 1)
+                    }
+                  } else {
+                    var stagedEntryFile: File? = null
+                    try {
+                      val exactSize =
+                        if (st.size >= 0L && (FsPath.isLocal(path) || st.size > 0L)) {
+                          st.size
+                        } else {
+                          val tmp = File.createTempFile("wf-tar-entry-", ".tmp", stagingDir())
+                          stagedEntryFile = tmp
+                          fs.openInput(path).use { inp ->
+                            tmp.outputStream().buffered(64 * 1024).use { out ->
+                              while (true) {
+                                check()
+                                val n = inp.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                              }
+                            }
+                          }
+                          tmp.length()
+                        }
+                      val posixMode =
+                        if (
+                          FsPath.isLocal(path) &&
+                            FileRepository.localTestOverride == null &&
+                            File(path).canExecute()
+                        ) {
+                          0b111_101_101 // 0755
+                        } else {
+                          TarArchiveEntry.DEFAULT_FILE_MODE // 0644
+                        }
+                      val entry =
+                        TarArchiveEntry(entryName).apply {
+                          size = exactSize
+                          mode = posixMode
+                          if (st.modified > 0L) modTime = Date(st.modified)
+                        }
+                      tarOut.putArchiveEntry(entry)
+                      var writtenEntry = 0L
+                      val inp = stagedEntryFile?.inputStream() ?: fs.openInput(path)
+                      inp.use { stream ->
+                        while (true) {
+                          check()
+                          val n = stream.read(buf)
+                          if (n < 0) break
+                          writtenEntry += n
+                          if (writtenEntry > exactSize) {
+                            throw IOException("File changed while compressing: ${st.name}")
+                          }
+                          tarOut.write(buf, 0, n)
+                          state = state.copy(doneBytes = state.doneBytes + n, current = st.name)
+                          val now = System.nanoTime()
+                          if (now - lastReport > 60_000_000L) {
+                            onProgress(state)
+                            lastReport = now
+                          }
+                        }
+                      }
+                      if (writtenEntry != exactSize) {
+                        throw IOException("File changed while compressing: ${st.name}")
+                      }
+                      tarOut.closeArchiveEntry()
+                    } finally {
+                      stagedEntryFile?.let { runCatching { it.delete() } }
+                    }
+                    state = state.copy(doneItems = state.doneItems + 1, current = st.name)
+                    onProgress(state)
+                  }
+                }
+                for (s in sources) add(s, FsPath.name(s), 0)
+                tarOut.finish()
+              }
+          }
+        } catch (t: Throwable) {
+          (rawOut as? AbortableOutputStream)?.abort()
+          throw t
+        }
+      }
+    } catch (e: Throwable) {
+      if (openedTarget) runCatching { repo.fs(archivePath).delete(archivePath) }
+      throw e
+    }
+    return archivePath
+  }
+
   /**
    * Stages a remote/SAF archive into [stagingRoot] (under `CacheJanitor`) with a hard cap of
    * [maxBytes] so random-access decryption and password verification can run locally without
@@ -770,10 +1063,12 @@ class FileOperations(
     val declared = repo.fs(archivePath).stat(archivePath)?.size ?: 0L
     if (declared > maxBytes) {
       throw IOException(
-        "Remote archive exceeds the ${maxBytes shr 20} MB limit for encrypted extraction",
+        "Remote archive exceeds the ${maxBytes shr 20} MB limit for remote archive extraction",
       )
     }
-    val destFile = File.createTempFile("wf-extract-", ".zip", stagingDir())
+    val stageSuffix =
+      ArchiveFormats.compoundExtensionOf(FsPath.name(archivePath)).ifEmpty { ".zip" }
+    val destFile = File.createTempFile("wf-extract-", stageSuffix, stagingDir())
     try {
       var state = Progress("Extracting", 0, declared, current = FsPath.name(archivePath))
       var lastReport = 0L
@@ -787,7 +1082,7 @@ class FileOperations(
             if (n < 0) break
             if (n.toLong() > maxBytes - copied) {
               throw IOException(
-                "Remote archive exceeds the ${maxBytes shr 20} MB limit for encrypted extraction",
+                "Remote archive exceeds the ${maxBytes shr 20} MB limit for remote archive extraction",
               )
             }
             out.write(buf, 0, n)
@@ -813,10 +1108,10 @@ class FileOperations(
 
   /**
    * Extracts [zipPath] into a new folder inside [destDir]; returns that folder. Entries that would
-   * escape the folder (zip-slip) or collide on normalized paths abort the extraction, and [limits]
-   * stop zip bombs (too many entries / too much output). Password-protected ZIPs use [password] or
-   * the in-memory session password cached on [FileRepository.zip], throwing
-   * [ZipPasswordRequiredException] if a password is required or incorrect.
+   * escape the folder (zip-slip) abort the extraction, and [limits] stop zip bombs (too many
+   * entries / too much output). Password-protected archives use [password] or the in-memory session
+   * password cached on [FileRepository.zip]. Non-fatal warnings (skipped symlinks, disambiguated
+   * case collisions) are reported via [onSummary].
    */
   suspend fun extract(
     zipPath: String,
@@ -827,16 +1122,23 @@ class FileOperations(
     stagedLocalArchive: File? = null,
     remoteStamp: Long? = null,
     maxRemoteArchiveBytes: Long = MAX_REMOTE_ARCHIVE_BYTES,
+    onSummary: (ExtractSummary) -> Unit = {},
   ): String {
     val archiveName = FsPath.name(zipPath)
+    ArchiveFormats.singleStreamKindOf(archiveName)?.let { singleKind ->
+      return extractSingleCompressedStream(
+        zipPath,
+        archiveName,
+        singleKind,
+        destDir,
+        onProgress,
+        limits,
+      )
+    }
+    val summary = ExtractSummary()
     val base =
-      when {
-        archiveName.endsWith(".tar.gz", ignoreCase = true) -> archiveName.dropLast(7)
-        archiveName.endsWith(".tgz", ignoreCase = true) -> archiveName.dropLast(4)
-        archiveName.endsWith(".tar", ignoreCase = true) -> archiveName.dropLast(4)
-        archiveName.endsWith(".zip", ignoreCase = true) -> archiveName.dropLast(4)
-        else -> archiveName.substringBeforeLast('.', archiveName)
-      }
+      FileInfo.sanitizeFileName(ArchiveFormats.stripArchiveExtension(archiveName), "archive")
+    val containerKind = ArchiveFormats.containerKindOf(archiveName) ?: ArchiveContainerKind.ZIP
     val useLocalStage = FsPath.isLocal(destDir) && FileRepository.localTestOverride == null
     val workDir =
       if (useLocalStage) {
@@ -846,33 +1148,163 @@ class FileOperations(
       }
     val fs = repo.fs(workDir)
     val archiveStat = if (stagedLocalArchive == null) repo.fs(zipPath).stat(zipPath) else null
-    val total = stagedLocalArchive?.length() ?: archiveStat?.size ?: 0L
+    val total =
+      when {
+        containerKind == ArchiveContainerKind.RAR &&
+          FsPath.isLocal(zipPath) &&
+          FileRepository.localTestOverride == null &&
+          File(zipPath).isFile -> Rar5Archive.totalVolumeBytes(File(zipPath))
+        else -> stagedLocalArchive?.length() ?: archiveStat?.size ?: 0L
+      }
     val effectiveRemoteStamp = remoteStamp ?: archiveStat?.let { it.modified * 31 + it.size }
     ensureDir(workDir)
     val workCanonical = if (FsPath.isLocal(workDir)) File(workDir).canonicalPath + "/" else null
 
     fun commitWorkDir(): String {
-      if (!useLocalStage) return workDir
-      val finalDir = FsPath.child(destDir, uniqueName(destDir, base))
-      if (!File(workDir).renameTo(File(finalDir))) {
-        throw IOException("Couldn't finalize extracted folder")
-      }
-      return finalDir
+      val resultPath =
+        if (!useLocalStage) {
+          workDir
+        } else {
+          val finalDir = FsPath.child(destDir, uniqueName(destDir, base))
+          if (!File(workDir).renameTo(File(finalDir))) {
+            throw IOException("Couldn't finalize extracted folder")
+          }
+          finalDir
+        }
+      onSummary(summary)
+      return resultPath
     }
 
-    val isTar =
-      archiveName.endsWith(".tar.gz", ignoreCase = true) ||
-        archiveName.endsWith(".tgz", ignoreCase = true) ||
-        archiveName.endsWith(".tar", ignoreCase = true)
-
-    if (isTar) {
-      try {
-        extractTar(zipPath, workDir, workCanonical, total, limits, onProgress)
-        return commitWorkDir()
-      } catch (t: Throwable) {
-        runCatching { fs.delete(workDir) }
-        throw t
+    when (containerKind) {
+      ArchiveContainerKind.TAR -> {
+        try {
+          extractTar(zipPath, workDir, workCanonical, total, limits, summary, onProgress)
+          return commitWorkDir()
+        } catch (t: Throwable) {
+          runCatching { fs.delete(workDir) }
+          throw t
+        }
       }
+      ArchiveContainerKind.CPIO -> {
+        try {
+          extractCpio(zipPath, workDir, workCanonical, total, limits, summary, onProgress)
+          return commitWorkDir()
+        } catch (t: Throwable) {
+          runCatching { fs.delete(workDir) }
+          throw t
+        }
+      }
+      ArchiveContainerKind.AR -> {
+        try {
+          extractAr(zipPath, workDir, workCanonical, total, limits, summary, onProgress)
+          return commitWorkDir()
+        } catch (t: Throwable) {
+          runCatching { fs.delete(workDir) }
+          throw t
+        }
+      }
+      ArchiveContainerKind.SEVEN_Z -> {
+        var ownedTemp: File? = null
+        try {
+          val local7z =
+            when {
+              stagedLocalArchive != null && stagedLocalArchive.isFile -> stagedLocalArchive
+              FsPath.isLocal(zipPath) &&
+                FileRepository.localTestOverride == null &&
+                File(zipPath).isFile -> File(zipPath)
+              else ->
+                stageRemoteArchive(zipPath, onProgress, maxBytes = maxRemoteArchiveBytes).also {
+                  ownedTemp = it
+                }
+            }
+          extractSevenZFile(
+            file = local7z,
+            archivePath = zipPath,
+            outDir = workDir,
+            outCanonical = workCanonical,
+            total = local7z.length(),
+            limits = limits,
+            password = password,
+            remoteStamp =
+              if (FsPath.isLocal(zipPath) && FileRepository.localTestOverride == null) null
+              else effectiveRemoteStamp,
+            summary = summary,
+            onProgress = onProgress,
+          )
+          return commitWorkDir()
+        } catch (t: Throwable) {
+          runCatching { fs.delete(workDir) }
+          if (t is ZipPasswordRequiredException && t.wrongPassword)
+            repo.zip.clearPassword(zipPath, t.targetInnerPath)
+          throw t
+        } finally {
+          ownedTemp?.let { runCatching { it.delete() } }
+        }
+      }
+      ArchiveContainerKind.RAR -> {
+        var ownedTemp: File? = null
+        val isRemoteRar =
+          !(FsPath.isLocal(zipPath) &&
+            FileRepository.localTestOverride == null &&
+            File(zipPath).isFile)
+        try {
+          val localRar =
+            when {
+              stagedLocalArchive != null && stagedLocalArchive.isFile -> stagedLocalArchive
+              !isRemoteRar -> File(zipPath)
+              Rar5Archive.looksLikeMultiVolumePartName(archiveName) ->
+                throw ArchiveErrorException(
+                  kind = ArchiveErrorKind.REMOTE_MULTIVOLUME_RAR,
+                  message =
+                    "Copy all parts of this multi-volume RAR to local storage before extracting",
+                )
+              else ->
+                stageRemoteArchive(zipPath, onProgress, maxBytes = maxRemoteArchiveBytes).also {
+                  ownedTemp = it
+                }
+            }
+          val rarBytes =
+            if (ownedTemp == null && stagedLocalArchive == null)
+              Rar5Archive.totalVolumeBytes(localRar)
+            else localRar.length()
+          extractRar5File(
+            file = localRar,
+            archivePath = zipPath,
+            outDir = workDir,
+            outCanonical = workCanonical,
+            total = rarBytes,
+            limits = limits,
+            password = password,
+            remoteStamp = if (isRemoteRar) effectiveRemoteStamp else null,
+            summary = summary,
+            onProgress = onProgress,
+          )
+          return commitWorkDir()
+        } catch (t: Throwable) {
+          runCatching { fs.delete(workDir) }
+          if (t is ZipPasswordRequiredException && t.wrongPassword)
+            repo.zip.clearPassword(zipPath, t.targetInnerPath)
+          if (
+            isRemoteRar &&
+              t is IOException &&
+              t !is ArchiveErrorException &&
+              t !is ZipPasswordRequiredException &&
+              (t.message.orEmpty().contains("Missing next RAR volume", ignoreCase = true) ||
+                t.message.orEmpty().contains("Please open the first volume", ignoreCase = true))
+          ) {
+            throw ArchiveErrorException(
+              kind = ArchiveErrorKind.REMOTE_MULTIVOLUME_RAR,
+              message =
+                "Copy all parts of this multi-volume RAR to local storage before extracting",
+              cause = t,
+            )
+          }
+          throw t
+        } finally {
+          ownedTemp?.let { runCatching { it.delete() } }
+        }
+      }
+      ArchiveContainerKind.ZIP -> Unit
     }
 
     // Pre-staged remote archive (reused from ViewModel password verification).
@@ -887,6 +1319,7 @@ class FileOperations(
           limits = limits,
           password = password,
           remoteStamp = effectiveRemoteStamp,
+          summary = summary,
           onProgress = onProgress,
         )
         return commitWorkDir()
@@ -914,6 +1347,7 @@ class FileOperations(
           limits = limits,
           password = password,
           remoteStamp = null,
+          summary = summary,
           onProgress = onProgress,
         )
         return commitWorkDir()
@@ -943,6 +1377,7 @@ class FileOperations(
           limits = limits,
           password = password,
           remoteStamp = effectiveRemoteStamp,
+          summary = summary,
           onProgress = onProgress,
         )
         return commitWorkDir()
@@ -989,6 +1424,120 @@ class FileOperations(
       }
     }
     return workDir
+  }
+
+  private fun resolveExtractEntryPath(
+    rel: String,
+    isDir: Boolean,
+    seenExactFiles: MutableSet<String>,
+    seenLowerFiles: MutableSet<String>,
+    seenLowerDirs: MutableSet<String>,
+    allowExactFileOverwrite: Boolean,
+    localKernelCheck: Boolean,
+    outDir: String,
+    summary: ExtractSummary,
+    allowCaseDisambiguation: Boolean = true,
+  ): Pair<String, Boolean> {
+    val lower = rel.lowercase(java.util.Locale.ROOT)
+    var prefix = lower.substringBeforeLast('/', "")
+    while (prefix.isNotEmpty()) {
+      if (prefix in seenLowerFiles) {
+        throw IOException("Duplicate or conflicting entry path in archive: $rel")
+      }
+      seenLowerDirs += prefix
+      prefix = prefix.substringBeforeLast('/', "")
+    }
+    if (isDir) {
+      if (lower in seenLowerFiles) {
+        throw IOException("Duplicate or conflicting entry path in archive: $rel")
+      }
+      seenLowerDirs += lower
+      return rel to false
+    }
+    if (lower in seenLowerDirs) {
+      throw IOException("Duplicate or conflicting entry path in archive: $rel")
+    }
+    if (rel in seenExactFiles) {
+      if (allowExactFileOverwrite) {
+        return rel to true
+      }
+      throw IOException("Duplicate or conflicting entry path in archive: $rel")
+    }
+    val collidesCaseOnly =
+      lower in seenLowerFiles || (localKernelCheck && File(FsPath.child(outDir, rel)).exists())
+    if (!collidesCaseOnly) {
+      seenExactFiles += rel
+      seenLowerFiles += lower
+      return rel to false
+    }
+    if (!allowCaseDisambiguation) {
+      throw IOException("Duplicate or conflicting entry path in archive: $rel")
+    }
+    // Disambiguate case-only collisions (e.g. Linux tarball with `README` + `readme` on Android
+    // storage).
+    val dirPart = rel.substringBeforeLast('/', "")
+    val leaf = rel.substringAfterLast('/')
+    val dot = leaf.lastIndexOf('.')
+    val stem = if (dot > 0) leaf.substring(0, dot) else leaf
+    val ext = if (dot > 0) leaf.substring(dot) else ""
+    for (idx in 2..10_000) {
+      val candLeaf = "$stem ($idx)$ext"
+      val candRel = if (dirPart.isEmpty()) candLeaf else "$dirPart/$candLeaf"
+      val candLower = candRel.lowercase(java.util.Locale.ROOT)
+      if (
+        candLower !in seenLowerFiles &&
+          candLower !in seenLowerDirs &&
+          (!localKernelCheck || !File(FsPath.child(outDir, candRel)).exists())
+      ) {
+        seenExactFiles += candRel
+        seenLowerFiles += candLower
+        summary.renamedCollisions++
+        return candRel to false
+      }
+    }
+    throw IOException("Duplicate or conflicting entry path in archive: $rel")
+  }
+
+  private suspend fun copyExtractedHardLink(
+    fs: FileSystem,
+    srcPath: String,
+    dstPath: String,
+    outCanonical: String?,
+    total: Long,
+    limits: ExtractLimits,
+    writtenSoFar: Long,
+    buf: ByteArray,
+  ): Long {
+    if (outCanonical != null) {
+      if (
+        !File(srcPath).canonicalPath.startsWith(outCanonical) ||
+          !File(dstPath).canonicalPath.startsWith(outCanonical)
+      ) {
+        throw IOException("Unsafe hard-link path in archive")
+      }
+      if (FileInfo.isSymlink(srcPath)) {
+        throw IOException("Refusing to follow symbolic link during extraction")
+      }
+    }
+    var written = writtenSoFar
+    fs.openInput(srcPath).use { inp ->
+      fs.openOutput(dstPath).useCommit { out ->
+        try {
+          while (true) {
+            check()
+            val n = inp.read(buf)
+            if (n < 0) break
+            written += n
+            limits.check(written, total)
+            out.write(buf, 0, n)
+          }
+        } catch (t: Throwable) {
+          (out as? AbortableOutputStream)?.abort()
+          throw t
+        }
+      }
+    }
+    return written
   }
 
   private fun recordNormalizedEntryPath(
@@ -1064,17 +1613,18 @@ class FileOperations(
     limits: ExtractLimits,
     password: String?,
     remoteStamp: Long?,
+    summary: ExtractSummary,
     onProgress: (Progress) -> Unit,
   ) {
     val fs = repo.fs(outDir)
     val localKernelCheck = FsPath.isLocal(outDir) && FileRepository.localTestOverride == null
-    val foldCase = !localKernelCheck
     var state = Progress("Extracting", 0, total)
     var entries = 0
     var written = 0L
     var lastReport = 0L
-    val seenFiles = HashSet<String>()
-    val seenDirs = HashSet<String>()
+    val seenExactFiles = HashSet<String>()
+    val seenLowerFiles = HashSet<String>()
+    val seenLowerDirs = HashSet<String>()
     ZipCrypto.wrapZipIo {
       ZipCrypto.openZipFile(file).use { z ->
         val en = z.entriesInPhysicalOrder
@@ -1083,26 +1633,34 @@ class FileOperations(
           val e = en.nextElement()
           if (++entries > limits.maxEntries)
             throw IOException("This archive has too many entries (over ${limits.maxEntries})")
-          if (!ZipCrypto.isSafeZipEntry(e)) continue
+          if (!ZipCrypto.isSafeZipEntry(e)) {
+            if (e.isUnixSymlink) summary.skippedLinks++
+            continue
+          }
           val decoded = ZipCrypto.decodeEntryName(e)
-          // Zip-slip protection: reject entries that would land outside outDir.
-          val rel = FileInfo.safeZipEntryPath(decoded)
-          if (rel == null && decoded.replace('\\', '/').split('/').any { it == ".." }) {
+          val rawRel = FileInfo.safeZipEntryPath(decoded)
+          if (rawRel == null && decoded.replace('\\', '/').split('/').any { it == ".." }) {
             throw IOException("Unsafe path in archive: $decoded")
           }
-          if (rel == null) continue
+          if (rawRel == null) continue
+          val (rel, _) =
+            resolveExtractEntryPath(
+              rel = rawRel,
+              isDir = e.isDirectory,
+              seenExactFiles = seenExactFiles,
+              seenLowerFiles = seenLowerFiles,
+              seenLowerDirs = seenLowerDirs,
+              allowExactFileOverwrite = false,
+              localKernelCheck = localKernelCheck,
+              outDir = outDir,
+              summary = summary,
+              allowCaseDisambiguation = false,
+            )
           val segs = rel.split('/')
           val target = FsPath.child(outDir, rel)
           if (outCanonical != null && !File(target).canonicalPath.startsWith(outCanonical)) {
             throw IOException("Unsafe path in archive: $decoded")
           }
-          recordNormalizedEntryPath(
-            rel,
-            e.isDirectory,
-            seenFiles,
-            seenDirs,
-            caseInsensitive = foldCase,
-          )
           if (e.isDirectory) {
             ensureExtractDir(outDir, target, rel, localKernelCheck)
           } else {
@@ -1110,7 +1668,7 @@ class FileOperations(
             checkLocalExtractFileTarget(target, rel, localKernelCheck)
             val pwLookup =
               if (password == null) {
-                repo.zip.lookupPassword(archivePath, innerPath = rel, remoteStamp = remoteStamp)
+                repo.zip.lookupPassword(archivePath, innerPath = rawRel, remoteStamp = remoteStamp)
               } else null
             val entryPassword = password ?: pwLookup?.password
             val isFallbackPw = pwLookup?.isArchiveFallback == true
@@ -1122,7 +1680,7 @@ class FileOperations(
                   archivePath = archivePath,
                   password = entryPassword,
                   verifyCrc = true,
-                  targetInnerPath = rel,
+                  targetInnerPath = rawRel,
                 )
                 .use { zin ->
                   fs.openOutput(target).useCommit { out ->
@@ -1157,89 +1715,894 @@ class FileOperations(
     }
   }
 
-  private suspend fun extractTar(
+  private suspend fun extractSingleCompressedStream(
+    archivePath: String,
+    archiveName: String,
+    kind: SingleStreamKind,
+    destDir: String,
+    onProgress: (Progress) -> Unit,
+    limits: ExtractLimits,
+  ): String {
+    val rawStem = ArchiveFormats.stripArchiveExtension(archiveName)
+    val safeStem = FileInfo.sanitizeFileName(rawStem, "extracted")
+    val fs = repo.fs(destDir)
+    val total = repo.fs(archivePath).stat(archivePath)?.size ?: 0L
+    var state = Progress("Extracting", 0, total, current = safeStem)
+    onProgress(state)
+    val useLocalStage = FsPath.isLocal(destDir) && FileRepository.localTestOverride == null
+    val workTarget =
+      if (useLocalStage) {
+        FsPath.child(destDir, uniqueName(destDir, buildTempSiblingName("wf-extract", safeStem)))
+      } else {
+        FsPath.child(destDir, uniqueName(destDir, safeStem))
+      }
+    var written = 0L
+    var lastReport = 0L
+    try {
+      repo.fs(archivePath).openInput(archivePath).use { rawIn ->
+        ZipFileSystem.openSingleCompressedStream(
+            rawInput = rawIn,
+            kind = kind,
+            archiveName = FsPath.name(archivePath),
+            archiveSize = total,
+            limits = limits,
+          )
+          .use { stream ->
+            fs.openOutput(workTarget).useCommit { out ->
+              try {
+                val buf = ByteArray(128 * 1024)
+                while (true) {
+                  check()
+                  val n = stream.read(buf)
+                  if (n < 0) break
+                  written += n
+                  limits.check(written, total)
+                  out.write(buf, 0, n)
+                  state = state.copy(doneBytes = (state.doneBytes + n / 2).coerceAtMost(total))
+                  val now = System.nanoTime()
+                  if (now - lastReport > 60_000_000L) {
+                    onProgress(state)
+                    lastReport = now
+                  }
+                }
+              } catch (t: Throwable) {
+                (out as? AbortableOutputStream)?.abort()
+                throw t
+              }
+            }
+          }
+      }
+      if (!useLocalStage) return workTarget
+      val finalTarget = FsPath.child(destDir, uniqueName(destDir, safeStem))
+      if (!File(workTarget).renameTo(File(finalTarget))) {
+        throw IOException("Couldn't finalize extracted file")
+      }
+      return finalTarget
+    } catch (e: IOException) {
+      runCatching { fs.delete(workTarget) }
+      throw e
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      runCatching { fs.delete(workTarget) }
+      throw e
+    } catch (e: Exception) {
+      runCatching { fs.delete(workTarget) }
+      throw IOException("Can't read this compressed file: ${e.message}", e)
+    }
+  }
+
+  private suspend fun extractSevenZFile(
+    file: File,
     archivePath: String,
     outDir: String,
     outCanonical: String?,
     total: Long,
     limits: ExtractLimits,
+    password: String?,
+    remoteStamp: Long?,
+    summary: ExtractSummary,
     onProgress: (Progress) -> Unit,
   ) {
     val fs = repo.fs(outDir)
     val localKernelCheck = FsPath.isLocal(outDir) && FileRepository.localTestOverride == null
-    val foldCase = !localKernelCheck
     var state = Progress("Extracting", 0, total)
     var entries = 0
     var written = 0L
-    val seenFiles = HashSet<String>()
-    val seenDirs = HashSet<String>()
-    val isGz =
-      archivePath.endsWith(".tar.gz", ignoreCase = true) ||
-        archivePath.endsWith(".tgz", ignoreCase = true)
+    var lastReport = 0L
+    val seenExactFiles = HashSet<String>()
+    val seenLowerFiles = HashSet<String>()
+    val seenLowerDirs = HashSet<String>()
+
+    val pwLookup =
+      if (password == null) {
+        repo.zip.lookupPassword(archivePath, remoteStamp = remoteStamp)
+      } else null
+    val effectivePw = password ?: pwLookup?.password
+    val isFallbackPw = pwLookup?.isArchiveFallback == true
+
+    val probe = SevenZSupport.probeEncryption(file)
+    var passwordVerified =
+      probe.headerEncrypted ||
+        (effectivePw != null && repo.zip.isPasswordVerified(archivePath, remoteStamp))
+
+    var lease: ArchiveMemoryBudget.Lease? = null
     try {
-      repo.fs(archivePath).openInput(archivePath).buffered(64 * 1024).use { raw ->
-        val inStream: java.io.InputStream =
-          if (isGz) {
-            BoundedInputStream(
-              input =
-                org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream(raw, true),
-              limit = limits.maxTotalBytes,
-              what = FsPath.name(archivePath),
-              archiveSize = total,
-              limits = limits,
-            )
-          } else {
-            raw
+      SevenZSupport.openSevenZWithEstimate(file, archivePath, effectivePw).use { opened ->
+        val sz = opened.file
+        lease = ArchiveMemoryBudget.acquire(opened.maxEstimatedDictBytes)
+        val buf = ByteArray(128 * 1024)
+        var e = sz.nextEntry
+        while (e != null) {
+          check()
+          if (++entries > limits.maxEntries) {
+            throw IOException("This archive has too many entries (over ${limits.maxEntries})")
           }
-        org.apache.commons.compress.archivers.tar.TarArchiveInputStream(inStream, "UTF-8").use { tin
-          ->
-          var e = tin.nextEntry
-          while (e != null) {
-            check()
-            if (++entries > limits.maxEntries)
-              throw IOException("This archive has too many entries (over ${limits.maxEntries})")
-            val rel = FileInfo.safeZipEntryPath(e.name)
-            if (rel == null && e.name.replace('\\', '/').split('/').any { it == ".." })
-              throw IOException("Unsafe path in archive: ${e.name}")
-            if (ZipFileSystem.isSafeTarEntry(e) && rel != null) {
-              val segs = rel.split('/')
-              val target = FsPath.child(outDir, rel)
-              if (
-                outCanonical != null && !java.io.File(target).canonicalPath.startsWith(outCanonical)
+          if (!SevenZSupport.isSafeEntry(e)) {
+            if (SevenZSupport.isSkippedLinkEntry(e)) summary.skippedLinks++
+            e = sz.nextEntry
+            continue
+          }
+          val rawName = e.name.orEmpty()
+          val rawRel = FileInfo.safeZipEntryPath(rawName)
+          if (rawRel == null && rawName.replace('\\', '/').split('/').any { it == ".." }) {
+            throw IOException("Unsafe path in archive: $rawName")
+          }
+          if (rawRel != null) {
+            val (rel, _) =
+              resolveExtractEntryPath(
+                rel = rawRel,
+                isDir = e.isDirectory,
+                seenExactFiles = seenExactFiles,
+                seenLowerFiles = seenLowerFiles,
+                seenLowerDirs = seenLowerDirs,
+                allowExactFileOverwrite = false,
+                localKernelCheck = localKernelCheck,
+                outDir = outDir,
+                summary = summary,
               )
-                throw IOException("Unsafe path in archive: ${e.name}")
-              recordNormalizedEntryPath(
-                rel,
-                e.isDirectory,
-                seenFiles,
-                seenDirs,
-                caseInsensitive = foldCase,
-              )
-              if (e.isDirectory) ensureExtractDir(outDir, target, rel, localKernelCheck)
-              else {
-                FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
-                checkLocalExtractFileTarget(target, rel, localKernelCheck)
-                fs.openOutput(target).useCommit { out ->
-                  val buf = ByteArray(128 * 1024)
+            val target = FsPath.child(outDir, rel)
+            if (outCanonical != null && !File(target).canonicalPath.startsWith(outCanonical)) {
+              throw IOException("Unsafe path in archive: $rawName")
+            }
+            if (e.isDirectory) {
+              ensureExtractDir(outDir, target, rel, localKernelCheck)
+            } else {
+              FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
+              checkLocalExtractFileTarget(target, rel, localKernelCheck)
+              val encrypted = SevenZSupport.isEntryEncrypted(e)
+              if (encrypted && effectivePw == null) {
+                throw ZipPasswordRequiredException(
+                  archivePath = archivePath,
+                  wrongPassword = false,
+                  targetInnerPath = rawRel,
+                )
+              }
+              var entryRead = 0L
+              fs.openOutput(target).useCommit { out ->
+                try {
                   while (true) {
                     check()
-                    val n = tin.read(buf)
+                    val n =
+                      try {
+                        sz.read(buf)
+                      } catch (t: Throwable) {
+                        if (
+                          t is org.tukaani.xz.MemoryLimitException ||
+                            t is org.apache.commons.compress.MemoryLimitException
+                        ) {
+                          val capMb = ArchiveMemoryBudget.maxPerDecoderKb() / 1024
+                          throw ArchiveErrorException(
+                            kind = ArchiveErrorKind.ARCHIVE_DICTIONARY_LIMIT,
+                            message = "7z dictionary exceeds $capMb MB memory safety limit",
+                            detail = capMb.toString(),
+                            cause = t,
+                          )
+                        }
+                        if (t is OutOfMemoryError) {
+                          throw ArchiveErrorException(
+                            kind = ArchiveErrorKind.ARCHIVE_OUT_OF_MEMORY,
+                            message = "Not enough memory to extract this 7z archive",
+                            cause = t,
+                          )
+                        }
+                        if (encrypted && effectivePw != null) {
+                          if (passwordVerified) {
+                            throw ArchiveErrorException(
+                              kind = ArchiveErrorKind.ARCHIVE_DAMAGED,
+                              message = "This 7z archive appears to be damaged",
+                              cause = t,
+                            )
+                          }
+                          if (SevenZSupport.isLikelyWrongPasswordError(t)) {
+                            throw ZipPasswordRequiredException(
+                                archivePath = archivePath,
+                                wrongPassword = true,
+                                targetInnerPath = rawRel,
+                              )
+                              .also { it.initCause(t) }
+                          }
+                        }
+                        if (t is IOException) throw t
+                        throw IOException("Can't read $rel: ${t.message}", t)
+                      }
                     if (n < 0) break
+                    entryRead += n
                     written += n
                     limits.check(written, total)
                     out.write(buf, 0, n)
                     state =
                       state.copy(
                         doneBytes = (state.doneBytes + n / 2).coerceAtMost(total),
-                        current = segs.last(),
+                        current = rel.substringAfterLast('/'),
                       )
-                    onProgress(state)
+                    val now = System.nanoTime()
+                    if (now - lastReport > 60_000_000L) {
+                      onProgress(state)
+                      lastReport = now
+                    }
                   }
+                  if (e.size >= 0L && entryRead != e.size) {
+                    throw ArchiveErrorException(
+                      kind = ArchiveErrorKind.ARCHIVE_DAMAGED,
+                      message = "Truncated 7z entry: $rel",
+                    )
+                  }
+                } catch (t: Throwable) {
+                  (out as? AbortableOutputStream)?.abort()
+                  throw t
                 }
               }
+              if (encrypted && effectivePw != null && e.hasStream() && e.size > 0L) {
+                passwordVerified = true
+                repo.zip.markPasswordVerified(archivePath, remoteStamp)
+              }
+              onProgress(state)
             }
-            e = tin.nextEntry
           }
+          e = sz.nextEntry
+        }
+      }
+    } catch (pwErr: ZipPasswordRequiredException) {
+      throw pwErr.withArchiveFallback(isFallbackPw)
+    } finally {
+      lease?.close()
+    }
+  }
+
+  private suspend fun extractRar5File(
+    file: File,
+    archivePath: String,
+    outDir: String,
+    outCanonical: String?,
+    total: Long,
+    limits: ExtractLimits,
+    password: String?,
+    remoteStamp: Long?,
+    summary: ExtractSummary,
+    onProgress: (Progress) -> Unit,
+  ) {
+    val fs = repo.fs(outDir)
+    val localKernelCheck = FsPath.isLocal(outDir) && FileRepository.localTestOverride == null
+    var state = Progress("Extracting", 0, total)
+    var entries = 0
+    var written = 0L
+    var lastReport = 0L
+    val seenExactFiles = HashSet<String>()
+    val seenLowerFiles = HashSet<String>()
+    val seenLowerDirs = HashSet<String>()
+    val extractedFilePaths = HashMap<String, String>()
+    val pendingCopies = ArrayList<Triple<String, String, String>>()
+
+    val pwLookup =
+      if (password == null) {
+        repo.zip.lookupPassword(archivePath, remoteStamp = remoteStamp)
+      } else null
+    val effectivePw = password ?: pwLookup?.password
+    val isFallbackPw = pwLookup?.isArchiveFallback == true
+
+    var budgetLease: ArchiveMemoryBudget.Lease? = null
+    var rar5Decompressor: Rar5Decompressor? = null
+    var rar4Decompressor: Rar4Decompressor? = null
+    var parsedCatalog: Rar5Archive.ParsedCatalog? = null
+    try {
+      val catalog =
+        Rar5Archive.parseCatalog(
+            rawFile = file,
+            archivePath = archivePath,
+            password = effectivePw,
+            deriveFileKeys = true,
+          )
+          .also { parsedCatalog = it }
+      val maxWin =
+        catalog.entries
+          .filter {
+            !it.isDir &&
+              it.method != 0 &&
+              !(it.isRar4 && it.method == 0x30) &&
+              it.redirectCopyTarget == null
+          }
+          .maxOfOrNull { e ->
+            val w =
+              if (!e.isSolid && !e.unknownUnpackedSize && e.windowSize > e.unpackedSize)
+                e.unpackedSize
+              else e.windowSize
+            maxOf(w, 256L shl 10)
+          } ?: 0L
+      if (maxWin > 0L) {
+        budgetLease = ArchiveMemoryBudget.acquire(maxWin)
+      }
+      if (!catalog.isRar4) rar5Decompressor = Rar5Decompressor()
+      if (catalog.isRar4) rar4Decompressor = Rar4Decompressor()
+      fun openEntry(e: Rar5Archive.LogicalEntry, verifyChecksum: Boolean): java.io.InputStream =
+        if (catalog.isRar4) {
+          Rar4Archive.openDecodedEntryStream(
+            entry = e,
+            archivePath = archivePath,
+            passwordSupplied = effectivePw != null,
+            decompressor = rar4Decompressor,
+            verifyChecksum = verifyChecksum,
+            acquireBudgetLease = false,
+          )
+        } else {
+          Rar5Archive.openDecodedEntryStream(
+            entry = e,
+            decompressor = rar5Decompressor!!,
+            archivePath = archivePath,
+            passwordSupplied = effectivePw != null,
+            verifyChecksum = verifyChecksum,
+            existingBudgetLease = budgetLease,
+          )
+        }
+      val buf = ByteArray(128 * 1024)
+      for (e in catalog.entries) {
+        check()
+        if (++entries > limits.maxEntries) {
+          throw IOException("This archive has too many entries (over ${limits.maxEntries})")
+        }
+        if (e.hasTraversal) {
+          throw IOException("Unsafe path in archive: ${e.rawName}")
+        }
+        if (!e.isSafe || e.safePath == null) {
+          if (e.isSkippedLink) summary.skippedLinks++
+          val isStored = if (e.isRar4) e.method == 0x30 else e.method == 0
+          if (!e.isDir && !isStored && (e.archiveIsSolid || e.isSolid)) {
+            openEntry(e, verifyChecksum = false).use { skipped ->
+              while (true) {
+                check()
+                val n = skipped.read(buf)
+                if (n < 0) break
+                written += n
+                limits.check(written, total)
+              }
+            }
+          }
+          continue
+        }
+        val rawRel = e.safePath
+        val (rel, _) =
+          resolveExtractEntryPath(
+            rel = rawRel,
+            isDir = e.isDir,
+            seenExactFiles = seenExactFiles,
+            seenLowerFiles = seenLowerFiles,
+            seenLowerDirs = seenLowerDirs,
+            allowExactFileOverwrite = false,
+            localKernelCheck = localKernelCheck,
+            outDir = outDir,
+            summary = summary,
+          )
+        val target = FsPath.child(outDir, rel)
+        if (outCanonical != null && !File(target).canonicalPath.startsWith(outCanonical)) {
+          throw IOException("Unsafe path in archive: ${e.rawName}")
+        }
+        if (e.isDir) {
+          ensureExtractDir(outDir, target, rel, localKernelCheck)
+        } else if (e.redirectCopyTarget != null) {
+          FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
+          checkLocalExtractFileTarget(target, rel, localKernelCheck)
+          val srcOnDisk = extractedFilePaths[e.redirectCopyTarget]
+          if (srcOnDisk != null) {
+            written =
+              copyExtractedHardLink(
+                fs,
+                srcOnDisk,
+                target,
+                outCanonical,
+                total,
+                limits,
+                written,
+                buf,
+              )
+            extractedFilePaths[rawRel] = target
+            onProgress(state.copy(current = rel.substringAfterLast('/')))
+          } else {
+            pendingCopies += Triple(rawRel, target, e.redirectCopyTarget)
+          }
+        } else {
+          FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
+          checkLocalExtractFileTarget(target, rel, localKernelCheck)
+          openEntry(e, verifyChecksum = true).use { rin ->
+            fs.openOutput(target).useCommit { out ->
+              try {
+                while (true) {
+                  check()
+                  val n = rin.read(buf)
+                  if (n < 0) break
+                  written += n
+                  limits.check(written, total)
+                  out.write(buf, 0, n)
+                  state =
+                    state.copy(
+                      doneBytes = (state.doneBytes + n / 2).coerceAtMost(total),
+                      current = rel.substringAfterLast('/'),
+                    )
+                  val now = System.nanoTime()
+                  if (now - lastReport > 60_000_000L) {
+                    onProgress(state)
+                    lastReport = now
+                  }
+                }
+              } catch (t: Throwable) {
+                (out as? AbortableOutputStream)?.abort()
+                throw t
+              }
+            }
+          }
+          extractedFilePaths[rawRel] = target
+          onProgress(state)
+        }
+      }
+      var remainingCopies = pendingCopies.toList()
+      repeat(4) {
+        if (remainingCopies.isEmpty()) return@repeat
+        val nextRound = mutableListOf<Triple<String, String, String>>()
+        var progressed = false
+        for ((dstRawRel, dstTarget, targetRel) in remainingCopies) {
+          check()
+          val srcOnDisk = extractedFilePaths[targetRel]
+          if (srcOnDisk != null) {
+            if (FsPath.normalize(srcOnDisk) != FsPath.normalize(dstTarget)) {
+              written =
+                copyExtractedHardLink(
+                  fs,
+                  srcOnDisk,
+                  dstTarget,
+                  outCanonical,
+                  total,
+                  limits,
+                  written,
+                  buf,
+                )
+            }
+            extractedFilePaths[dstRawRel] = dstTarget
+            progressed = true
+          } else {
+            nextRound += Triple(dstRawRel, dstTarget, targetRel)
+          }
+        }
+        remainingCopies = nextRound
+        if (!progressed) return@repeat
+      }
+      summary.skippedLinks += remainingCopies.size
+    } catch (pwErr: ZipPasswordRequiredException) {
+      throw pwErr.withArchiveFallback(isFallbackPw)
+    } finally {
+      rar5Decompressor?.close()
+      rar4Decompressor?.close()
+      budgetLease?.close()
+      parsedCatalog?.wipeSecrets()
+    }
+  }
+
+  private suspend fun extractTar(
+    archivePath: String,
+    outDir: String,
+    outCanonical: String?,
+    total: Long,
+    limits: ExtractLimits,
+    summary: ExtractSummary,
+    onProgress: (Progress) -> Unit,
+  ) {
+    val fs = repo.fs(outDir)
+    val localKernelCheck = FsPath.isLocal(outDir) && FileRepository.localTestOverride == null
+    var state = Progress("Extracting", 0, total)
+    var entries = 0
+    var written = 0L
+    var lastReport = 0L
+    val seenExactFiles = HashSet<String>()
+    val seenLowerFiles = HashSet<String>()
+    val seenLowerDirs = HashSet<String>()
+    val extractedFilePaths = HashMap<String, String>()
+    val buf = ByteArray(128 * 1024)
+    try {
+      repo.fs(archivePath).openInput(archivePath).use { raw ->
+        ZipFileSystem.openTarStream(
+            rawInput = raw,
+            archiveName = FsPath.name(archivePath),
+            archiveSize = total,
+            limits = limits,
+          )
+          .use { tarStream ->
+            var e = tarStream.nextEntry
+            while (e != null) {
+              check()
+              if (++entries > limits.maxEntries)
+                throw IOException("This archive has too many entries (over ${limits.maxEntries})")
+              if (e.isSymbolicLink) {
+                summary.skippedLinks++
+                e = tarStream.nextEntry
+                continue
+              }
+              val rawRel = FileInfo.safeZipEntryPath(e.name)
+              if (rawRel == null && e.name.replace('\\', '/').split('/').any { it == ".." }) {
+                throw IOException("Unsafe path in archive: ${e.name}")
+              }
+              if (ZipFileSystem.isSafeTarHardLink(e) && rawRel != null) {
+                val linkRel = FileInfo.safeZipEntryPath(e.linkName.orEmpty())
+                val srcOnDisk = linkRel?.let { extractedFilePaths[it] }
+                if (srcOnDisk != null) {
+                  val (rel, overwrite) =
+                    resolveExtractEntryPath(
+                      rel = rawRel,
+                      isDir = false,
+                      seenExactFiles = seenExactFiles,
+                      seenLowerFiles = seenLowerFiles,
+                      seenLowerDirs = seenLowerDirs,
+                      allowExactFileOverwrite = true,
+                      localKernelCheck = localKernelCheck,
+                      outDir = outDir,
+                      summary = summary,
+                    )
+                  val target = FsPath.child(outDir, rel)
+                  if (
+                    outCanonical != null && !File(target).canonicalPath.startsWith(outCanonical)
+                  ) {
+                    throw IOException("Unsafe path in archive: ${e.name}")
+                  }
+                  if (FsPath.normalize(srcOnDisk) != FsPath.normalize(target)) {
+                    FsPath.parent(target)?.let {
+                      ensureExtractDir(outDir, it, rel, localKernelCheck)
+                    }
+                    if (overwrite) runCatching { fs.delete(target) }
+                    else checkLocalExtractFileTarget(target, rel, localKernelCheck)
+                    written =
+                      copyExtractedHardLink(
+                        fs,
+                        srcOnDisk,
+                        target,
+                        outCanonical,
+                        total,
+                        limits,
+                        written,
+                        buf,
+                      )
+                  }
+                  extractedFilePaths[rawRel] = target
+                } else {
+                  summary.skippedLinks++
+                }
+              } else if (ZipFileSystem.isSafeTarEntry(e) && rawRel != null) {
+                val (rel, overwrite) =
+                  resolveExtractEntryPath(
+                    rel = rawRel,
+                    isDir = e.isDirectory,
+                    seenExactFiles = seenExactFiles,
+                    seenLowerFiles = seenLowerFiles,
+                    seenLowerDirs = seenLowerDirs,
+                    allowExactFileOverwrite = true, // standard tar -r last-entry-wins semantics
+                    localKernelCheck = localKernelCheck,
+                    outDir = outDir,
+                    summary = summary,
+                  )
+                val segs = rel.split('/')
+                val target = FsPath.child(outDir, rel)
+                if (outCanonical != null && !File(target).canonicalPath.startsWith(outCanonical)) {
+                  throw IOException("Unsafe path in archive: ${e.name}")
+                }
+                if (e.isDirectory) {
+                  ensureExtractDir(outDir, target, rel, localKernelCheck)
+                } else {
+                  FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
+                  if (overwrite) runCatching { fs.delete(target) }
+                  else checkLocalExtractFileTarget(target, rel, localKernelCheck)
+                  var entryRead = 0L
+                  fs.openOutput(target).useCommit { out ->
+                    try {
+                      while (true) {
+                        check()
+                        val n = tarStream.read(buf)
+                        if (n < 0) break
+                        entryRead += n
+                        written += n
+                        limits.check(written, total)
+                        out.write(buf, 0, n)
+                        state =
+                          state.copy(
+                            doneBytes = (state.doneBytes + n / 2).coerceAtMost(total),
+                            current = segs.last(),
+                          )
+                        val now = System.nanoTime()
+                        if (now - lastReport > 60_000_000L) {
+                          onProgress(state)
+                          lastReport = now
+                        }
+                      }
+                      if (e.size >= 0L && entryRead != e.size) {
+                        throw IOException("Truncated TAR archive entry: ${e.name}")
+                      }
+                    } catch (t: Throwable) {
+                      (out as? AbortableOutputStream)?.abort()
+                      throw t
+                    }
+                  }
+                  extractedFilePaths[rawRel] = target
+                  onProgress(state)
+                }
+              }
+              e = tarStream.nextEntry
+            }
+          }
+      }
+    } catch (e: IOException) {
+      throw e
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      throw IOException("Can't read this archive: ${e.message}", e)
+    }
+  }
+
+  private suspend fun extractCpio(
+    archivePath: String,
+    outDir: String,
+    outCanonical: String?,
+    total: Long,
+    limits: ExtractLimits,
+    summary: ExtractSummary,
+    onProgress: (Progress) -> Unit,
+  ) {
+    val fs = repo.fs(outDir)
+    val localKernelCheck = FsPath.isLocal(outDir) && FileRepository.localTestOverride == null
+    var state = Progress("Extracting", 0, total)
+    var entries = 0
+    var written = 0L
+    var lastReport = 0L
+    val seenExactFiles = HashSet<String>()
+    val seenLowerFiles = HashSet<String>()
+    val seenLowerDirs = HashSet<String>()
+    // CPIO newc hard-link groups: store deferred targets for 0-byte earlier links sharing (dev,
+    // inode).
+    val cpioDeferredLinks = HashMap<String, MutableList<String>>()
+    val cpioGroupDataPath = HashMap<String, String>()
+    val buf = ByteArray(128 * 1024)
+    try {
+      val raw = repo.fs(archivePath).openInput(archivePath).buffered(64 * 1024)
+      val cin =
+        try {
+          CpioArchiveInputStream(raw, "UTF-8")
+        } catch (t: Throwable) {
+          runCatching { raw.close() }
+          throw t
+        }
+      cin.use { cpioStream ->
+        var e = cpioStream.nextEntry
+        while (e != null) {
+          check()
+          if (++entries > limits.maxEntries)
+            throw IOException("This archive has too many entries (over ${limits.maxEntries})")
+          if (e.isSymbolicLink) {
+            summary.skippedLinks++
+            e = cpioStream.nextEntry
+            continue
+          }
+          val rawRel = FileInfo.safeZipEntryPath(e.name)
+          if (rawRel == null && e.name.replace('\\', '/').split('/').any { it == ".." }) {
+            throw IOException("Unsafe path in archive: ${e.name}")
+          }
+          if (ZipFileSystem.isSafeCpioEntry(e) && rawRel != null) {
+            val (rel, _) =
+              resolveExtractEntryPath(
+                rel = rawRel,
+                isDir = e.isDirectory,
+                seenExactFiles = seenExactFiles,
+                seenLowerFiles = seenLowerFiles,
+                seenLowerDirs = seenLowerDirs,
+                allowExactFileOverwrite = false,
+                localKernelCheck = localKernelCheck,
+                outDir = outDir,
+                summary = summary,
+              )
+            val target = FsPath.child(outDir, rel)
+            if (outCanonical != null && !File(target).canonicalPath.startsWith(outCanonical)) {
+              throw IOException("Unsafe path in archive: ${e.name}")
+            }
+            if (e.isDirectory) {
+              ensureExtractDir(outDir, target, rel, localKernelCheck)
+            } else {
+              FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
+              checkLocalExtractFileTarget(target, rel, localKernelCheck)
+              val linkKey = ZipFileSystem.cpioHardLinkKey(e)
+
+              if (linkKey != null && e.size == 0L) {
+                val existingData = cpioGroupDataPath[linkKey]
+                if (existingData != null) {
+                  written =
+                    copyExtractedHardLink(
+                      fs,
+                      existingData,
+                      target,
+                      outCanonical,
+                      total,
+                      limits,
+                      written,
+                      buf,
+                    )
+                } else {
+                  cpioDeferredLinks.getOrPut(linkKey) { mutableListOf() }.add(target)
+                }
+              } else {
+                var entryRead = 0L
+                fs.openOutput(target).useCommit { out ->
+                  try {
+                    while (true) {
+                      check()
+                      val n = cpioStream.read(buf)
+                      if (n < 0) break
+                      entryRead += n
+                      written += n
+                      limits.check(written, total)
+                      out.write(buf, 0, n)
+                      state =
+                        state.copy(
+                          doneBytes = (state.doneBytes + n / 2).coerceAtMost(total),
+                          current = rel.substringAfterLast('/'),
+                        )
+                      val now = System.nanoTime()
+                      if (now - lastReport > 60_000_000L) {
+                        onProgress(state)
+                        lastReport = now
+                      }
+                    }
+                    if (e.size >= 0L && entryRead != e.size) {
+                      throw IOException("Truncated CPIO archive entry: ${e.name}")
+                    }
+                  } catch (t: Throwable) {
+                    (out as? AbortableOutputStream)?.abort()
+                    throw t
+                  }
+                }
+                if (linkKey != null) {
+                  cpioGroupDataPath[linkKey] = target
+                  cpioDeferredLinks.remove(linkKey)?.forEach { deferredTarget ->
+                    written =
+                      copyExtractedHardLink(
+                        fs,
+                        target,
+                        deferredTarget,
+                        outCanonical,
+                        total,
+                        limits,
+                        written,
+                        buf,
+                      )
+                  }
+                }
+                onProgress(state)
+              }
+            }
+          }
+          e = cpioStream.nextEntry
+        }
+        // Any remaining deferred hard-link targets belong to genuinely 0-byte linked files.
+        for (targets in cpioDeferredLinks.values) {
+          for (tPath in targets) {
+            check()
+            fs.openOutput(tPath).useCommit { /* empty 0-byte file */ }
+          }
+        }
+      }
+    } catch (e: IOException) {
+      throw e
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      throw IOException("Can't read this archive: ${e.message}", e)
+    }
+  }
+
+  private suspend fun extractAr(
+    archivePath: String,
+    outDir: String,
+    outCanonical: String?,
+    total: Long,
+    limits: ExtractLimits,
+    summary: ExtractSummary,
+    onProgress: (Progress) -> Unit,
+  ) {
+    val fs = repo.fs(outDir)
+    val localKernelCheck = FsPath.isLocal(outDir) && FileRepository.localTestOverride == null
+    var state = Progress("Extracting", 0, total)
+    var entries = 0
+    var written = 0L
+    var lastReport = 0L
+    val seenExactFiles = HashSet<String>()
+    val seenLowerFiles = HashSet<String>()
+    val seenLowerDirs = HashSet<String>()
+    val buf = ByteArray(128 * 1024)
+    try {
+      val raw = repo.fs(archivePath).openInput(archivePath).buffered(64 * 1024)
+      val ain =
+        try {
+          ArArchiveInputStream(raw)
+        } catch (t: Throwable) {
+          runCatching { raw.close() }
+          throw t
+        }
+      ain.use { arStream ->
+        var e = arStream.nextEntry
+        while (e != null) {
+          check()
+          if (++entries > limits.maxEntries)
+            throw IOException("This archive has too many entries (over ${limits.maxEntries})")
+          val rawRel = FileInfo.safeZipEntryPath(e.name)
+          if (rawRel == null && e.name.replace('\\', '/').split('/').any { it == ".." }) {
+            throw IOException("Unsafe path in archive: ${e.name}")
+          }
+          if (rawRel != null) {
+            val (rel, _) =
+              resolveExtractEntryPath(
+                rel = rawRel,
+                isDir = e.isDirectory,
+                seenExactFiles = seenExactFiles,
+                seenLowerFiles = seenLowerFiles,
+                seenLowerDirs = seenLowerDirs,
+                allowExactFileOverwrite = false,
+                localKernelCheck = localKernelCheck,
+                outDir = outDir,
+                summary = summary,
+              )
+            val target = FsPath.child(outDir, rel)
+            if (outCanonical != null && !File(target).canonicalPath.startsWith(outCanonical)) {
+              throw IOException("Unsafe path in archive: ${e.name}")
+            }
+            if (e.isDirectory) {
+              ensureExtractDir(outDir, target, rel, localKernelCheck)
+            } else {
+              FsPath.parent(target)?.let { ensureExtractDir(outDir, it, rel, localKernelCheck) }
+              checkLocalExtractFileTarget(target, rel, localKernelCheck)
+              var entryRead = 0L
+              fs.openOutput(target).useCommit { out ->
+                try {
+                  while (true) {
+                    check()
+                    val n = arStream.read(buf)
+                    if (n < 0) break
+                    entryRead += n
+                    written += n
+                    limits.check(written, total)
+                    out.write(buf, 0, n)
+                    state =
+                      state.copy(
+                        doneBytes = (state.doneBytes + n / 2).coerceAtMost(total),
+                        current = rel.substringAfterLast('/'),
+                      )
+                    val now = System.nanoTime()
+                    if (now - lastReport > 60_000_000L) {
+                      onProgress(state)
+                      lastReport = now
+                    }
+                  }
+                  if (e.length >= 0L && entryRead != e.length) {
+                    throw IOException("Truncated archive entry: ${e.name}")
+                  }
+                } catch (t: Throwable) {
+                  (out as? AbortableOutputStream)?.abort()
+                  throw t
+                }
+              }
+              onProgress(state)
+            }
+          }
+          e = arStream.nextEntry
         }
       }
     } catch (e: IOException) {

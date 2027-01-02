@@ -285,10 +285,32 @@ enum class FileKind(val label: String) {
       add(Text, "txt", "log", "ini", "conf")
     }
 
+    private val extraArchiveExts =
+      setOf(
+        "tbz2",
+        "tbz",
+        "txz",
+        "tlz4",
+        "taz",
+        "lz4",
+        "cbz",
+        "cb7",
+        "cbr",
+        "cbt",
+        "cpio",
+        "deb",
+        "ar",
+        "jar",
+        "aar",
+        "whl",
+        "epub",
+      )
+
     fun fromName(name: String): FileKind {
       val dot = name.lastIndexOf('.')
       if (dot <= 0 || dot >= name.lastIndex) return Other
       val ext = name.substring(dot + 1).lowercase(Locale.ROOT)
+      if (ext in extraArchiveExts) return Archive
       return map[ext] ?: Other
     }
   }

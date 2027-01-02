@@ -104,7 +104,7 @@ class SelectionToolbarUiTest {
     listOf(
       "Cut",
       "Copy",
-      "Compress to ZIP",
+      "Compress",
       "Share",
       "Delete",
     )
@@ -149,7 +149,7 @@ class SelectionToolbarUiTest {
       rule.onAllNodesWithContentDescription(badDesc).assertCountEquals(0)
     }
     // Icon-only: no visible action label text in the toolbar.
-    listOf("Cut", "Copy", "Compress to ZIP", "Share", "Delete").forEach { label ->
+    listOf("Cut", "Copy", "Compress", "Share", "Delete").forEach { label ->
       rule.onAllNodesWithText(label, useUnmergedTree = true).assertCountEquals(0)
     }
   }
@@ -218,7 +218,7 @@ class SelectionToolbarUiTest {
     assertEquals(Clipboard(listOf(onePath, twoPath), cut = false), h.s.clipboard)
 
     // 3. Compress to ZIP
-    rule.onNodeWithContentDescription("Compress to ZIP").performClick()
+    rule.onNodeWithContentDescription("Compress").performClick()
     idle()
     val compressDialog = h.s.dialog as? Dialog.Compress
     assertTrue("Expected Compress dialog to open", compressDialog != null)
@@ -253,7 +253,7 @@ class SelectionToolbarUiTest {
 
     rule.onNodeWithContentDescription("Cut").assertIsEnabled()
     rule.onNodeWithContentDescription("Copy").assertIsEnabled()
-    rule.onNodeWithContentDescription("Compress to ZIP").assertIsEnabled()
+    rule.onNodeWithContentDescription("Compress").assertIsEnabled()
     rule.onNodeWithContentDescription("Share").assertIsNotEnabled()
     rule.onNodeWithContentDescription("Delete").assertIsEnabled()
   }
@@ -402,7 +402,7 @@ class SelectionToolbarUiTest {
 
     rule.onNodeWithContentDescription("Cut").assertIsNotEnabled()
     rule.onNodeWithContentDescription("Copy").assertIsEnabled()
-    rule.onNodeWithContentDescription("Compress to ZIP").assertIsNotEnabled()
+    rule.onNodeWithContentDescription("Compress").assertIsNotEnabled()
     rule.onNodeWithContentDescription("Share").assertIsNotEnabled()
     rule.onNodeWithContentDescription("Delete").assertIsNotEnabled()
 
@@ -414,7 +414,7 @@ class SelectionToolbarUiTest {
 
     rule.onNodeWithContentDescription("Cut").assertIsEnabled()
     rule.onNodeWithContentDescription("Copy").assertIsEnabled()
-    rule.onNodeWithContentDescription("Compress to ZIP").assertIsNotEnabled()
+    rule.onNodeWithContentDescription("Compress").assertIsNotEnabled()
     rule.onNodeWithContentDescription("Share").assertIsEnabled()
     rule.onNodeWithContentDescription("Delete").assertIsEnabled()
   }
@@ -596,7 +596,7 @@ class SelectionToolbarUiTest {
     // rename, Select all)
     rule.onNodeWithContentDescription("More").performClick()
     idle()
-    rule.onNodeWithText("Compress to ZIP").assertIsDisplayed()
+    rule.onNodeWithText("Compress").assertIsDisplayed()
     rule.onNodeWithText("Batch rename 2 items…").assertIsDisplayed()
     rule.onNodeWithText("Select all").performScrollTo().performClick()
     idle()

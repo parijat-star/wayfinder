@@ -420,7 +420,7 @@ fun paletteCommands(
     )
     add(
       c(
-        vm.str(R.string.action_compress_to_zip),
+        vm.str(R.string.action_compress),
         vm.str(R.string.palette_compress_desc),
         null,
         Icons.Outlined.Archive,
@@ -1171,7 +1171,18 @@ fun paletteCommands(
           vm.extractSelection()
         },
       )
-    } else if (tab.selectedEntries(s.showHidden).any { vm.isBrowsableArchive(it) }) {
+    } else if (one != null && vm.isExtractableArchive(one)) {
+      add(
+        c(
+          vm.str(R.string.action_extract_archive_here),
+          vm.str(R.string.palette_extract_one_desc, one.name),
+          null,
+          Icons.Outlined.Unarchive,
+        ) {
+          vm.extractSelection()
+        },
+      )
+    } else if (tab.selectedEntries(s.showHidden).any { vm.isExtractableArchive(it) }) {
       add(
         c(
           vm.str(R.string.action_extract_archive_here),
