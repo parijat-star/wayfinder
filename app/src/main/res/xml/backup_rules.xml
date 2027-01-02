@@ -4,6 +4,7 @@
     <exclude domain="sharedpref" path="smb_servers.xml" />
     <exclude domain="sharedpref" path="onedrive_accounts.xml" />
     <exclude domain="sharedpref" path="dropbox_accounts.xml" />
+    <exclude domain="sharedpref" path="safe_folder_auth.xml" />
     <exclude domain="sharedpref" path="intent_guard.xml" />
     <exclude domain="sharedpref" path="booklight_appsearch.xml" />
     <exclude domain="sharedpref" path="settings.xml" />

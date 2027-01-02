@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.droid.wayfinder.data.FileEntry
+import com.droid.wayfinder.data.FsPath
 import java.io.File
 
 internal const val APK_THUMB_LOADED_TAG = "wayfinder_apk_thumb_loaded"
@@ -78,6 +79,7 @@ internal fun EntryThumbnail(
     if (!loaded) Icon(e.icon(), null, Modifier.size(iconSize), tint = e.tint())
     if (file != null) {
       val ctx = LocalContext.current
+      val isSafe = FsPath.isSafe(e.path)
       val imageMod =
         if (isApkThumb) {
           Modifier.matchParentSize()
@@ -90,8 +92,17 @@ internal fun EntryThumbnail(
         }
       AsyncImage(
         model =
-          remember(file, e.modified, sizePx) {
-            ImageRequest.Builder(ctx).data(file).size(sizePx).build()
+          remember(file, e.modified, sizePx, isSafe) {
+            ImageRequest.Builder(ctx)
+              .data(file)
+              .size(sizePx)
+              .apply {
+                if (isSafe) {
+                  memoryCachePolicy(coil3.request.CachePolicy.DISABLED)
+                  diskCachePolicy(coil3.request.CachePolicy.DISABLED)
+                }
+              }
+              .build()
           },
         contentDescription = e.name,
         contentScale = if (isApkThumb) ContentScale.Fit else contentScale,

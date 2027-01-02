@@ -14,6 +14,7 @@ import com.droid.wayfinder.data.FileEntry
 import com.droid.wayfinder.data.FileOpsBarMode
 import com.droid.wayfinder.data.FsSpace
 import com.droid.wayfinder.data.ImageInfo
+import com.droid.wayfinder.data.InboundContentItem
 import com.droid.wayfinder.data.Marks
 import com.droid.wayfinder.data.MediaInfo
 import com.droid.wayfinder.data.OneDriveAccount
@@ -21,6 +22,7 @@ import com.droid.wayfinder.data.OneDriveDeviceCodeSession
 import com.droid.wayfinder.data.PickerRequest
 import com.droid.wayfinder.data.PosixInfo
 import com.droid.wayfinder.data.Progress
+import com.droid.wayfinder.data.SafeLockType
 import com.droid.wayfinder.data.SavedServer
 import com.droid.wayfinder.data.ThemeMode
 import com.droid.wayfinder.data.TouchHold
@@ -169,6 +171,96 @@ sealed interface Dialog {
   data class LocalNetworkPermission(val forDiscovery: Boolean = false) : Dialog
 }
 
+/** Pending action gated by Safe Folder setup or PIN/password verification. */
+sealed interface SafeAuthPurpose {
+  data class OpenSafeFolder(
+    val targetSafePath: String = com.droid.wayfinder.data.FsPath.SAFE_ROOT,
+    val tabId: Long? = null,
+    val inNewTab: Boolean = false,
+  ) : SafeAuthPurpose
+
+  data class MoveIntoSafeFolder(
+    val sources: List<String>,
+    val targetSafeDir: String = com.droid.wayfinder.data.FsPath.SAFE_ROOT,
+    val copyOnly: Boolean = false,
+    val hasRemoteOrCloudSources: Boolean = false,
+  ) : SafeAuthPurpose
+
+  data class ImportIntoSafeFolder(
+    val items: List<InboundContentItem>,
+    val targetSafeDir: String = com.droid.wayfinder.data.FsPath.SAFE_ROOT,
+    val copyOnly: Boolean = true,
+  ) : SafeAuthPurpose
+
+  data object ExportSafeFolderBackup : SafeAuthPurpose
+}
+
+/** Reason for requesting Android's system device-lock confirmation (`KeyguardManager`). */
+enum class SafeDeviceCredentialPurpose {
+  ForgotReset,
+  RecreateCorruptedLock,
+  ClearLockoutCooldown,
+}
+
+/** Reason why an open Safe Folder tab is currently displaying its locked screen. */
+enum class SafeFolderLockReason {
+  Inactivity,
+  AppBackgrounded,
+  Manual,
+}
+
+/**
+ * Modal dialogs dedicated to Safe Folder setup, authentication, lock management, reset, export, and
+ * disclosures.
+ */
+sealed interface SafeFolderDialog {
+  data class Setup(
+    val afterSetup: SafeAuthPurpose? = null,
+    val recreateAfterCorruption: Boolean = false,
+    val error: String? = null,
+    val verifying: Boolean = false,
+  ) : SafeFolderDialog
+
+  data class Authenticate(
+    val purpose: SafeAuthPurpose,
+    val lockType: SafeLockType,
+    val error: String? = null,
+    val cooldownRemainingMs: Long = 0L,
+    val storageCorrupted: Boolean = false,
+    val verifying: Boolean = false,
+  ) : SafeFolderDialog
+
+  data class ChangeLock(
+    val currentLockType: SafeLockType,
+    val error: String? = null,
+    val cooldownRemainingMs: Long = 0L,
+    val storageCorrupted: Boolean = false,
+    val verifying: Boolean = false,
+  ) : SafeFolderDialog
+
+  data class ResetConfirm(
+    val lockType: SafeLockType? = null,
+    val forgotMode: Boolean = false,
+    val deviceCredentialVerified: Boolean = false,
+    val error: String? = null,
+    val cooldownRemainingMs: Long = 0L,
+    val verifying: Boolean = false,
+  ) : SafeFolderDialog
+
+  data class ConfirmDangerousMove(
+    val sources: List<String>,
+    val targetSafeDir: String,
+    val copyOnly: Boolean,
+    val folderNames: List<String>,
+  ) : SafeFolderDialog
+
+  data class ExportBackup(
+    val error: String? = null,
+  ) : SafeFolderDialog
+
+  data object Info : SafeFolderDialog
+}
+
 sealed interface UiEvent {
   /**
    * [chooser] = always show the "Open with" app chooser. [uri] = optional pre-resolved
@@ -191,7 +283,8 @@ sealed interface UiEvent {
   ) : UiEvent
 
   /** [what] names the copied value in the confirmation ("Path copied", "SHA-256 copied"). */
-  data class CopyText(val text: String, val what: String = "Path") : UiEvent
+  data class CopyText(val text: String, val what: String = "Path", val sensitive: Boolean = false) :
+    UiEvent
 
   data object Finish : UiEvent
 
@@ -255,6 +348,12 @@ sealed interface UiEvent {
    * permanently denied.
    */
   data object OpenAppDetailsSettings : UiEvent
+
+  /**
+   * Request Android's system device-lock confirmation (PIN/pattern/biometric) for Safe Folder
+   * recovery/forgot-PIN reset.
+   */
+  data class ConfirmDeviceCredential(val purpose: SafeDeviceCredentialPurpose) : UiEvent
 
   /** Picker mode: return these local files (already downloaded if remote) to the calling app. */
   data class PickResult(val paths: List<String>) : UiEvent
@@ -425,6 +524,8 @@ data class AppState(
   /** Visibility flags for optional sidebar integrations and sections. */
   val sidebarVisibility: com.droid.wayfinder.data.SidebarVisibility =
     com.droid.wayfinder.data.SidebarVisibility(),
+  /** Whether Safe Folder appears in the sidebar and Home Collections when registered. */
+  val showSafeFolderInSidebar: Boolean = true,
   /** Whether the pre-flight SAF folder-picker helper tip is enabled. */
   val showSafMountTip: Boolean = true,
   /**
@@ -442,8 +543,8 @@ data class AppState(
    */
   val addressTabCompletable: Boolean = false,
   /**
-   * Localized display labels for virtual locations (`Recents`, `Starred`, `Trash`, `Network`, tags,
-   * Linux).
+   * Localized display labels for virtual locations (`Recents`, `Starred`, `Trash`, `Safe Folder`,
+   * `Network`, tags, Linux).
    */
   val localizedVirtualLabels: Map<String, String> = emptyMap(),
   /** True when Wayfinder's opt-in on-device AppSearch index for Booklight is enabled. */
@@ -455,7 +556,54 @@ data class AppState(
     com.droid.wayfinder.BooklightCertStatus.NotInstalled,
   /** True while a Booklight AppSearch sync job is running. */
   val booklightSyncing: Boolean = false,
+  /** Active Safe Folder modal dialog (setup, authentication, change lock, reset, or info). */
+  val safeFolderDialog: SafeFolderDialog? = null,
+  /** True when a Safe Folder PIN or password has been configured on this device. */
+  val safeFolderConfigured: Boolean = false,
+  /**
+   * Tab IDs currently unlocked to view `safe://...` (cleared on leaving `safe://`, manual lock,
+   * idle timeout, or `ON_STOP`).
+   */
+  val safeFolderUnlockedTabIds: Set<Long> = emptySet(),
+  /**
+   * Reason each open locked `safe://` tab was locked so its in-tab locked view informs the user
+   * accurately.
+   */
+  val safeFolderLockReasons: Map<Long, SafeFolderLockReason> = emptyMap(),
+  /** Inactivity auto-lock duration (ms) for an unlocked Safe Folder window (0 = disabled). */
+  val safeFolderIdleTimeoutMs: Long =
+    com.droid.wayfinder.data.Settings.DEFAULT_SAFE_FOLDER_IDLE_TIMEOUT_MS,
+  /**
+   * Normalized root of `cacheDir/zip-open/enc` so browsing extracted encrypted archives enforces
+   * `FLAG_SECURE`.
+   */
+  val encryptedZipStagingRoot: String = "",
 ) {
+  private fun isEncryptedStagingPath(path: String): Boolean {
+    if (encryptedZipStagingRoot.isEmpty()) return false
+    val outer = com.droid.wayfinder.data.FsPath.zipSplit(path)?.first ?: path
+    if (!com.droid.wayfinder.data.FsPath.isLocalFile(outer)) return false
+    return com.droid.wayfinder.data.FsPath.isWithin(
+      encryptedZipStagingRoot,
+      com.droid.wayfinder.data.FsPath.normalize(outer),
+    )
+  }
+
+  /**
+   * True when `FLAG_SECURE` must be enforced on the window to prevent screenshots/recents
+   * thumbnails of Safe Folder or encrypted backups.
+   */
+  val isSafeFolderScreenSecure: Boolean
+    get() =
+      safeFolderDialog != null ||
+        (tabs.isNotEmpty() &&
+          ((com.droid.wayfinder.data.FsPath.isSafe(mainTab.path) &&
+            mainTab.id in safeFolderUnlockedTabIds) || isEncryptedStagingPath(mainTab.path))) ||
+        (dualPane &&
+          secondary != null &&
+          ((com.droid.wayfinder.data.FsPath.isSafe(secondary.path) &&
+            secondary.id in safeFolderUnlockedTabIds) || isEncryptedStagingPath(secondary.path)))
+
   /**
    * Tabs currently rendered in the tab strip (excludes [detachedTabId] while torn off mid-drag).
    */

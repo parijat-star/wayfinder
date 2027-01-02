@@ -18,6 +18,7 @@ import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import com.droid.wayfinder.data.ImageClipboard
 import com.droid.wayfinder.data.LocalUriResolver
+import com.droid.wayfinder.data.SafeFolderDragGrantRegistry
 import java.io.File
 import java.io.FileNotFoundException
 
@@ -44,6 +45,7 @@ class WayfinderFileProvider : FileProvider() {
     selectionArgs: Array<out String>?,
     sortOrder: String?,
   ): Cursor {
+    enforceSafeDragAccess(uri)
     // Delegate path validation and OpenableColumns resolution to AndroidX FileProvider first.
     val base =
       super.query(
@@ -111,6 +113,7 @@ class WayfinderFileProvider : FileProvider() {
   }
 
   override fun getType(uri: Uri): String {
+    enforceSafeDragAccess(uri)
     // Let AndroidX FileProvider validate root confinement first (throws IllegalArgumentException on
     // invalid URIs).
     val base = super.getType(uri)
@@ -130,8 +133,9 @@ class WayfinderFileProvider : FileProvider() {
   @Throws(FileNotFoundException::class)
   override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
     if (mode != "r" && uri.pathSegments.firstOrNull() in READ_ONLY_OPEN_SEGMENTS) {
-      throw SecurityException("Temporary staged files are read-only")
+      throw SecurityException("Temporary staged and Safe Folder drag files are read-only")
     }
+    enforceSafeDragAccess(uri)
     return super.openFile(uri, mode)
   }
 
@@ -140,6 +144,14 @@ class WayfinderFileProvider : FileProvider() {
       throw SecurityException("Temporary staged files are read-only")
     }
     return super.delete(uri, selection, selectionArgs)
+  }
+
+  private fun enforceSafeDragAccess(uri: Uri) {
+    if (uri.pathSegments.firstOrNull() != SafeFolderDragGrantRegistry.SAFE_DRAG_PATH_SEGMENT) return
+    val backingFile = resolveConfiguredFile(uri)
+    if (!SafeFolderDragGrantRegistry.isExternalReadAllowed(backingFile)) {
+      throw SecurityException("Safe Folder access denied")
+    }
   }
 
   private fun resolveConfiguredFile(uri: Uri): File? {
@@ -156,14 +168,18 @@ class WayfinderFileProvider : FileProvider() {
         "root" -> File(ctx.cacheDir, "root-open")
         "zip" -> File(ctx.cacheDir, "zip-open")
         "picker" -> File(ctx.cacheDir, "picker")
+        SafeFolderDragGrantRegistry.SAFE_DRAG_PATH_SEGMENT ->
+          File(ctx.filesDir, "safe_folder/items")
         else -> null
       } ?: return null
     return runCatching { File(baseDir, relPath).canonicalFile }.getOrNull()
   }
 
   companion object {
-    private val STAGED_CACHE_SEGMENTS = setOf("remote", "root", "zip", "picker")
-    private val READ_ONLY_OPEN_SEGMENTS = setOf("remote", "root", "zip", "picker")
+    private val STAGED_CACHE_SEGMENTS =
+      setOf("remote", "root", "zip", "picker", SafeFolderDragGrantRegistry.SAFE_DRAG_PATH_SEGMENT)
+    private val READ_ONLY_OPEN_SEGMENTS =
+      setOf("remote", "root", "zip", "picker", SafeFolderDragGrantRegistry.SAFE_DRAG_PATH_SEGMENT)
     private val DEFAULT_COLUMNS =
       arrayOf(
         OpenableColumns.DISPLAY_NAME,

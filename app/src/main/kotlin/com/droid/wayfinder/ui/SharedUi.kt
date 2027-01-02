@@ -11,8 +11,11 @@ import com.droid.wayfinder.data.SidebarModule
 import com.droid.wayfinder.data.SidebarVisibility
 import com.droid.wayfinder.data.TagIndex
 import com.droid.wayfinder.data.ThemeMode
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.updateAndGet
 
@@ -31,17 +34,21 @@ object SharedUi {
   private var appContext: Context? = null
   private var settings: Settings? = null
   private val _marks = MutableStateFlow(Marks())
+  private val _prunedRecentFolderRoots = MutableSharedFlow<List<String>>(extraBufferCapacity = 8)
   private val _theme = MutableStateFlow(ThemeMode.System)
   private val _hideStatusBar = MutableStateFlow(false)
   private val _sidebarVisibility = MutableStateFlow(SidebarVisibility())
+  private val _showSafeFolderInSidebar = MutableStateFlow(true)
   private val _rootAccess = MutableStateFlow(false)
   private val _booklightSearchEnabled = MutableStateFlow(false)
   private val _booklightStatus = MutableStateFlow(BooklightStatusSnapshot())
   private val booklightSyncOwners = LinkedHashSet<String>()
   val marks: StateFlow<Marks> = _marks.asStateFlow()
+  val prunedRecentFolderRoots: SharedFlow<List<String>> = _prunedRecentFolderRoots.asSharedFlow()
   val theme: StateFlow<ThemeMode> = _theme.asStateFlow()
   val hideStatusBar: StateFlow<Boolean> = _hideStatusBar.asStateFlow()
   val sidebarVisibility: StateFlow<SidebarVisibility> = _sidebarVisibility.asStateFlow()
+  val showSafeFolderInSidebar: StateFlow<Boolean> = _showSafeFolderInSidebar.asStateFlow()
   val rootAccess: StateFlow<Boolean> = _rootAccess.asStateFlow()
   val booklightSearchEnabled: StateFlow<Boolean> = _booklightSearchEnabled.asStateFlow()
   val booklightStatus: StateFlow<BooklightStatusSnapshot> = _booklightStatus.asStateFlow()
@@ -52,6 +59,8 @@ object SharedUi {
     if (settings != null && appContext === ctx) {
       val s = settings!!
       _sidebarVisibility.value = s.sidebarVisibility
+      _showSafeFolderInSidebar.value = s.showSafeFolderInSidebar
+      _showSafeFolderInSidebar.value = s.showSafeFolderInSidebar
       _rootAccess.value = s.rootAccess
       _booklightSearchEnabled.value = s.booklightSearchEnabled
       return
@@ -79,6 +88,10 @@ object SharedUi {
     }
   }
 
+  fun notifyRecentFolderRootsPruned(roots: List<String>) {
+    if (roots.isNotEmpty()) _prunedRecentFolderRoots.tryEmit(roots)
+  }
+
   fun setTheme(t: ThemeMode) {
     _theme.value = t
     settings?.themeMode = t
@@ -104,6 +117,12 @@ object SharedUi {
     val next = _sidebarVisibility.updateAndGet { it.withVisible(module, visible) }
     settings?.sidebarVisibility = next
     return next
+  }
+
+  @Synchronized
+  fun setShowSafeFolderInSidebar(visible: Boolean) {
+    _showSafeFolderInSidebar.value = visible
+    settings?.showSafeFolderInSidebar = visible
   }
 
   @Synchronized

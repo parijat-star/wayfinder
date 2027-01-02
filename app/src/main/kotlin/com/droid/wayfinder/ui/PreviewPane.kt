@@ -117,6 +117,15 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
           }
         }
         val locale = activeLocale()
+        val isLockedSafeTab = FsPath.isSafe(tab.path) && tab.id !in s.safeFolderUnlockedTabIds
+        if (isLockedSafeTab) {
+          Preview(
+            null,
+            s.titleOf(FsPath.SAFE_ROOT),
+            stringResource(R.string.safe_folder_locked_title),
+          )
+          return@Column
+        }
         when (sel.size) {
           0 -> {
             val itemCount =
@@ -157,12 +166,13 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
             )
             MediaAndImageFacts(vm, e)
             val inTrash = vm.isInTrash(e.path) || vm.isInTrash(tab.path)
-            if (!e.isServer && !e.isShare && !inTrash) ColorTagsEditor(vm, s, e)
-            PreviewActions(vm, s, e, inTrash)
+            val inSafe = FsPath.isSafe(e.path) || FsPath.isSafe(tab.path)
+            if (!e.isServer && !e.isShare && !inTrash && !inSafe) ColorTagsEditor(vm, s, e)
+            PreviewActions(vm, s, e, inTrash, inSafe)
             if (
               !e.isDir &&
                 !e.isLink &&
-                FsPath.isLocalFile(e.path) &&
+                (FsPath.isLocalFile(e.path) || FsPath.isSafe(e.path)) &&
                 (e.kind == FileKind.Text || e.kind == FileKind.Code)
             )
               TextSnippet(vm, e)
@@ -222,12 +232,18 @@ private fun Preview(
             !entry.isDir &&
             !entry.isLink &&
             entry.kind == FileKind.Audio &&
-            FsPath.isLocalFile(entry.path)
+            (FsPath.isLocalFile(entry.path) || FsPath.isSafe(entry.path))
         ) {
           withContext(Dispatchers.IO) {
-            if (!vm.isSafeLocalRegularFile(entry)) return@withContext null
+            val targetFile =
+              if (FsPath.isSafe(entry.path)) {
+                vm.resolveUnlockedSafeRegularFile(entry) ?: return@withContext null
+              } else {
+                if (!vm.isSafeLocalRegularFile(entry)) return@withContext null
+                File(entry.path)
+              }
             val meta =
-              MediaPreviewLoader.extractFallbackAudioMetadata(ctx, Uri.fromFile(File(entry.path)))
+              MediaPreviewLoader.extractFallbackAudioMetadata(ctx, Uri.fromFile(targetFile))
             MediaPreviewLoader.decodeArtworkBitmap(meta.artworkBytes, maxEdgePx = 480)
               ?.asImageBitmap()
           }
@@ -398,7 +414,13 @@ private fun ColorTagsEditor(vm: BrowserViewModel, s: AppState, e: FileEntry) {
 
 /** Bottom action row: Open, Pin, Star, Rename, and Properties icon buttons. */
 @Composable
-private fun PreviewActions(vm: BrowserViewModel, s: AppState, e: FileEntry, inTrash: Boolean) {
+private fun PreviewActions(
+  vm: BrowserViewModel,
+  s: AppState,
+  e: FileEntry,
+  inTrash: Boolean,
+  inSafe: Boolean = false,
+) {
   val cs = MaterialTheme.colorScheme
   val pinned = e.path in s.pins
   val starred = s.marks.isStarred(e.path)
@@ -426,7 +448,12 @@ private fun PreviewActions(vm: BrowserViewModel, s: AppState, e: FileEntry, inTr
       }
     }
     if (
-      !e.isServer && !e.isShare && !FsPath.isZip(e.path) && !FsPath.isVirtual(e.path) && !inTrash
+      !e.isServer &&
+        !e.isShare &&
+        !FsPath.isZip(e.path) &&
+        !FsPath.isVirtual(e.path) &&
+        !inTrash &&
+        !inSafe
     ) {
       val pinDesc =
         stringResource(
@@ -458,7 +485,7 @@ private fun PreviewActions(vm: BrowserViewModel, s: AppState, e: FileEntry, inTr
         }
       }
     }
-    if (!e.isServer && !e.isShare && !inTrash) {
+    if (!e.isServer && !e.isShare && !inTrash && !inSafe) {
       val starDesc =
         stringResource(
           if (starred) R.string.action_remove_from_starred else R.string.action_add_to_starred,
@@ -551,9 +578,15 @@ private fun TextSnippet(vm: BrowserViewModel, e: FileEntry) {
       value = null
       value =
         withContext(Dispatchers.IO) {
-          if (!vm.isSafeLocalRegularFile(e)) return@withContext null
+          val targetFile =
+            if (FsPath.isSafe(e.path)) {
+              vm.resolveUnlockedSafeRegularFile(e) ?: return@withContext null
+            } else {
+              if (!vm.isSafeLocalRegularFile(e)) return@withContext null
+              File(e.path)
+            }
           runCatching {
-            File(e.path).inputStream().use { inp ->
+            targetFile.inputStream().use { inp ->
               val buf = ByteArray(1200)
               val n = inp.read(buf).coerceAtLeast(0)
               String(buf, 0, n, Charsets.UTF_8).lines().take(14).joinToString("\n")

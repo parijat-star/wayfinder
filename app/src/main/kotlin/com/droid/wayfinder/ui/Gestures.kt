@@ -493,6 +493,7 @@ fun Modifier.dragSource(
   canDrag: (rootOffset: Offset) -> Boolean = { true },
   safMounts: () -> List<SafMount> = { emptyList() },
   knownDirPaths: () -> Set<String> = { emptySet() },
+  safeFolderUnlocked: () -> Boolean = { false },
 ): Modifier {
   val drag = LocalDrag.current
   val menu = LocalMenu.current
@@ -505,6 +506,7 @@ fun Modifier.dragSource(
   val allowDrag by rememberUpdatedState(canDrag)
   val currentSafMounts by rememberUpdatedState(safMounts)
   val currentKnownDirPaths by rememberUpdatedState(knownDirPaths)
+  val currentSafeFolderUnlocked by rememberUpdatedState(safeFolderUnlocked)
   return this.onGloballyPositioned { holder[0] = it }
     .pointerInput(key) {
       awaitEachGesture {
@@ -557,6 +559,7 @@ fun Modifier.dragSource(
             initialCopyMode = initCopy,
             safMounts = currentSafMounts(),
             knownDirPaths = currentKnownDirPaths(),
+            safeFolderUnlocked = currentSafeFolderUnlocked(),
           )
         if (startedSystemDrag) {
           // Android WindowManager now owns the drag stream and dispatches DragEvents to AppRoot /

@@ -148,7 +148,11 @@ object OutboundDragResolver {
     primaryStorageRoot: String = LocalUriResolver.defaultPrimaryRoot(),
   ) {
     if (paths.isEmpty()) return
-    val capped = if (paths.size > MAX_PREWARM_URIS) paths.subList(0, MAX_PREWARM_URIS) else paths
+    val nonSafePaths = paths.filterNot { FsPath.isSafe(it) }
+    if (nonSafePaths.isEmpty()) return
+    val capped =
+      if (nonSafePaths.size > MAX_PREWARM_URIS) nonSafePaths.subList(0, MAX_PREWARM_URIS)
+      else nonSafePaths
     resolveItems(
       ctx = ctx,
       cappedPaths = capped,
@@ -158,6 +162,7 @@ object OutboundDragResolver {
       preferCache = true,
       populateCache = true,
       allowBlockingIpc = true,
+      safeFolderUnlocked = false,
     )
   }
 
@@ -194,6 +199,7 @@ object OutboundDragResolver {
     preferCache: Boolean = false,
     allowBlockingIpc: Boolean = true,
     initialCopyMode: Boolean = false,
+    safeFolderUnlocked: Boolean = false,
   ): OutboundDragPayload? {
     if (paths.isEmpty()) return null
     val cappedPaths =
@@ -213,18 +219,30 @@ object OutboundDragResolver {
         preferCache = preferCache,
         populateCache = true,
         allowBlockingIpc = allowBlockingIpc,
+        safeFolderUnlocked = safeFolderUnlocked,
       )
 
     val resolvedItems = resolvedByIndex.filterNotNull()
+    val containsSafe = paths.any { FsPath.isSafe(it) }
     val label =
-      if (paths.size == 1) {
-        FsPath.name(paths[0]).ifEmpty { ctx.getString(R.string.drag_single_file_fallback) }
-      } else {
-        ctx.icuString(R.string.drag_items_count_plural, paths.size)
+      when {
+        containsSafe -> ctx.getString(R.string.nav_safe_folder)
+        paths.size == 1 ->
+          FsPath.name(paths[0]).ifEmpty { ctx.getString(R.string.drag_single_file_fallback) }
+        else -> ctx.icuString(R.string.drag_items_count_plural, paths.size)
       }
     if (resolvedItems.isEmpty()) {
+      val clip =
+        if (containsSafe) {
+          ClipData(
+            ClipDescription(label, arrayOf("application/x-wayfinder-drag")),
+            ClipData.Item(""),
+          )
+        } else {
+          ClipData.newPlainText(label, label)
+        }
       return OutboundDragPayload(
-        clipData = ClipData.newPlainText(label, label),
+        clipData = clip,
         hasContentUris = false,
         allWritable = false,
         desktopHomeScreenCompatible = false,
@@ -276,6 +294,7 @@ object OutboundDragResolver {
     preferCache: Boolean,
     populateCache: Boolean,
     allowBlockingIpc: Boolean,
+    safeFolderUnlocked: Boolean = false,
   ): Array<ResolvedDragItem?> {
     val primaryNorm = FsPath.normalize(primaryStorageRoot)
     val mountsSig = safMounts.hashCode()
@@ -288,6 +307,10 @@ object OutboundDragResolver {
         for (i in cappedPaths.indices) {
           val p = cappedPaths[i]
           if (p.contains('\u0000')) continue
+          if (FsPath.isSafe(p)) {
+            uncachedIndices += i
+            continue
+          }
           val cached = resolvedCache.get(cacheKey(p, mountsSig))
           if (cached != null && nowElapsed - cached.createdAtElapsedMs <= CACHE_TTL_MS) {
             resolvedByIndex[i] = cached.resolved
@@ -332,9 +355,28 @@ object OutboundDragResolver {
 
     val localCandidates = ArrayList<LocalCandidate>(uncachedIndices.size)
 
+    val safeManager by lazy(LazyThreadSafetyMode.NONE) { SafeFolderManager.forContext(ctx) }
     for (i in uncachedIndices) {
       val path = cappedPaths[i]
       if (path.contains('\u0000')) continue
+      if (FsPath.isSafe(path)) {
+        if (safeFolderUnlocked) {
+          val file = safeManager.resolveRegularFile(path)
+          val dragUri = file?.let {
+            SafeFolderDragGrantRegistry.registerUnlockedDragFile(ctx, safeManager.rootDir, it)
+          }
+          if (file != null && dragUri != null) {
+            resolvedByIndex[i] =
+              ResolvedDragItem(
+                uri = dragUri,
+                mimeType = sanitizeDragMimeType(null, file.name, isDir = false),
+                writable = false,
+                desktopHomeScreenCompatible = false,
+              )
+          }
+        }
+        continue
+      }
       if (FsPath.isSaf(path) || FsPath.isDoc(path)) {
         resolvedByIndex[i] =
           resolveDocOrSafItem(
@@ -591,7 +633,7 @@ object OutboundDragResolver {
           if (i in unindexedEligibleIndices) continue
           if (!allowBlockingIpc && resolvedByIndex[i] == null) continue
           val p = cappedPaths[i]
-          if (p.contains('\u0000')) continue
+          if (p.contains('\u0000') || FsPath.isSafe(p)) continue
           resolvedCache.put(
             cacheKey(p, mountsSig),
             CachedDragEntry(resolved = resolvedByIndex[i], createdAtElapsedMs = stamp),

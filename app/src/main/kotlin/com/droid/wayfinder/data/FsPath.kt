@@ -30,11 +30,15 @@ object FsPath {
   const val RECENTS_ROOT = "recents://"
   const val STARRED_ROOT = "starred://"
   const val PHONE_ROOT = "phone://"
+  const val SAFE_ROOT = "safe://"
   const val TAG_PREFIX = "tag://"
+  internal val SAFE_SLOT_REGEX = Regex("^slot_[0-9a-f]{32}$")
 
   fun isSmb(p: String) = p.startsWith(SMB_ROOT)
 
   fun isPhone(p: String) = p == PHONE_ROOT || p.startsWith(PHONE_ROOT)
+
+  fun isSafe(p: String) = p == SAFE_ROOT || p.startsWith(SAFE_ROOT)
 
   /**
    * Any network or SAF location (SMB, WebDAV, FTP, cloud/document providers): not readable via
@@ -54,7 +58,8 @@ object FsPath {
 
   fun isLocal(p: String) = p.startsWith("/")
 
-  fun isVirtual(p: String) = p == SMB_ROOT || p == TRASH_ROOT || isCollection(p) || p == PHONE_ROOT
+  fun isVirtual(p: String) =
+    p == SMB_ROOT || p == TRASH_ROOT || isCollection(p) || p == PHONE_ROOT || p == SAFE_ROOT
 
   /** Virtual listings gathered from many folders (Recents, Starred, color tags). */
   fun isCollection(p: String) = p == RECENTS_ROOT || p == STARRED_ROOT || p.startsWith(TAG_PREFIX)
@@ -73,7 +78,7 @@ object FsPath {
   fun isLocalFile(p: String) = isLocal(p) && !isZip(p)
 
   /** Locations where nothing can be created, renamed or deleted. */
-  fun isReadOnly(p: String) = isVirtual(p) || isZip(p)
+  fun isReadOnly(p: String) = (isVirtual(p) && p != SAFE_ROOT) || isZip(p)
 
   private val archiveMarker =
     Regex("(\\.(?:zip|tar\\.gz|tgz|tar))!(?=/|$)", RegexOption.IGNORE_CASE)
@@ -116,6 +121,10 @@ object FsPath {
         val sub = collapseSlashes(p.removePrefix(PHONE_ROOT))
         if (sub.isEmpty()) PHONE_ROOT else "$PHONE_ROOT$sub"
       }
+      isSafe(p) -> {
+        val sub = collapseSlashes(p.removePrefix(SAFE_ROOT))
+        if (sub.isEmpty()) SAFE_ROOT else "$SAFE_ROOT$sub"
+      }
       isDoc(p) -> "doc://" + p.removePrefix("doc://").trimEnd('/')
       isRemote(p) -> {
         val scheme = p.substringBefore("://") + "://"
@@ -133,6 +142,15 @@ object FsPath {
       p == STARRED_ROOT -> "Starred"
       p == PHONE_ROOT || (isPhone(p) && normalize(p) == PHONE_ROOT) -> "Phone"
       isPhone(p) -> normalize(p).removePrefix(PHONE_ROOT).substringAfterLast('/')
+      p == SAFE_ROOT || (isSafe(p) && normalize(p) == SAFE_ROOT) -> "Safe Folder"
+      isSafe(p) -> {
+        val segs = normalize(p).removePrefix(SAFE_ROOT).split('/').filter { it.isNotEmpty() }
+        when {
+          segs.isEmpty() -> "Safe Folder"
+          segs.size == 1 && SAFE_SLOT_REGEX.matches(segs[0]) -> "Safe Folder"
+          else -> segs.last()
+        }
+      }
       isDoc(p) -> SystemDocumentsBridge.displayNameOf(p) ?: SystemDocumentsBridge.fallbackNameOf(p)
       p.startsWith(TAG_PREFIX) -> tagOf(p)?.label ?: p.removePrefix(TAG_PREFIX)
       p == "/" -> "/"
@@ -149,6 +167,15 @@ object FsPath {
       isPhone(n) -> {
         val sub = n.removePrefix(PHONE_ROOT).trim('/')
         if (!sub.contains('/')) PHONE_ROOT else "$PHONE_ROOT${sub.substringBeforeLast('/')}"
+      }
+      isSafe(n) -> {
+        val segs = n.removePrefix(SAFE_ROOT).trim('/').split('/').filter { it.isNotEmpty() }
+        when {
+          segs.isEmpty() -> null
+          segs.size == 1 -> SAFE_ROOT
+          segs.size == 2 && SAFE_SLOT_REGEX.matches(segs[0]) -> SAFE_ROOT
+          else -> SAFE_ROOT + segs.dropLast(1).joinToString("/")
+        }
       }
       isDoc(n) -> {
         SystemDocumentsBridge.parentOf(n)
@@ -271,6 +298,25 @@ object FsPath {
             cur = if (cur.endsWith('/')) "$cur$seg" else "$cur/$seg"
             out += seg to cur
           }
+      }
+      return out
+    }
+    if (isSafe(n)) {
+      val out = mutableListOf((rootLabels[SAFE_ROOT] ?: "Safe Folder") to SAFE_ROOT)
+      val segs = n.removePrefix(SAFE_ROOT).trim('/').split('/').filter { it.isNotEmpty() }
+      if (segs.size >= 2 && SAFE_SLOT_REGEX.matches(segs[0])) {
+        var cur = "$SAFE_ROOT${segs[0]}/${segs[1]}"
+        out += segs[1] to cur
+        for (seg in segs.drop(2)) {
+          cur = "$cur/$seg"
+          out += seg to cur
+        }
+      } else if (segs.isNotEmpty() && !SAFE_SLOT_REGEX.matches(segs[0])) {
+        var cur = SAFE_ROOT
+        for (seg in segs) {
+          cur = if (cur.endsWith('/')) "$cur$seg" else "$cur/$seg"
+          out += seg to cur
+        }
       }
       return out
     }

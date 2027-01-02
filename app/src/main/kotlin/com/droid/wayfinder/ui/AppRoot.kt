@@ -296,6 +296,22 @@ fun AppRoot(vm: BrowserViewModel) {
   val s by vm.state.collectAsStateWithLifecycle()
   val cs = MaterialTheme.colorScheme
   val ctx = LocalContext.current
+  val secureWindow = s.isSafeFolderScreenSecure
+  DisposableEffect(ctx, secureWindow) {
+    val win = ctx.findActivity()?.window
+    if (win != null) {
+      if (secureWindow) {
+        win.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+      } else {
+        win.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+      }
+    }
+    onDispose {
+      if (secureWindow) {
+        ctx.findActivity()?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+      }
+    }
+  }
   val menu = remember { MenuController() }
   val bluetoothPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -312,6 +328,18 @@ fun AppRoot(vm: BrowserViewModel) {
             com.droid.wayfinder.data.LocalNetworkAccess.PERMISSION_ACCESS_LOCAL_NETWORK,
           )
       vm.onLocalNetworkPermissionResult(granted, permanentlyDenied = permanentlyDenied)
+    }
+  var pendingDeviceCredPurpose by remember { mutableStateOf<SafeDeviceCredentialPurpose?>(null) }
+  val deviceCredentialLauncher =
+    rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+      val purpose = pendingDeviceCredPurpose
+      pendingDeviceCredPurpose = null
+      if (purpose != null) {
+        vm.onSafeFolderDeviceCredentialResult(
+          purpose,
+          verified = res.resultCode == Activity.RESULT_OK,
+        )
+      }
     }
   val drag = remember { DragController() }
   val windowDragId = remember(drag) { System.identityHashCode(drag) }
@@ -416,7 +444,9 @@ fun AppRoot(vm: BrowserViewModel) {
       LaunchedEffect(s.addressEditing) {
         val editing = s.addressEditing
         if (wasAddressEditing && !editing) {
-          if (!tabExitedAddressBar && s.dialog == null && !s.paletteOpen) {
+          if (
+            !tabExitedAddressBar && s.dialog == null && s.safeFolderDialog == null && !s.paletteOpen
+          ) {
             toolbarZoneFocused = false
             if (!focusCoord.focusFileList()) runCatching { rootFocus.requestFocus() }
           }
@@ -474,6 +504,7 @@ fun AppRoot(vm: BrowserViewModel) {
         anyChildFocused,
         ownsViewFocus,
         s.dialog == null,
+        s.safeFolderDialog == null,
         s.addressEditing,
         s.paletteOpen,
         s.active.path,
@@ -485,6 +516,7 @@ fun AppRoot(vm: BrowserViewModel) {
           isOwnerNow &&
             !anyChildFocused &&
             s.dialog == null &&
+            s.safeFolderDialog == null &&
             !s.addressEditing &&
             !s.paletteOpen &&
             !s.active.loading
@@ -513,9 +545,15 @@ fun AppRoot(vm: BrowserViewModel) {
             is UiEvent.OpenFile -> openWithSystem(ctx, e.path, e.chooser, e.uri)
             is UiEvent.Share -> shareFiles(ctx, e.paths, e.uris)
             is UiEvent.CopyText -> {
-              ctx
-                .getSystemService(ClipboardManager::class.java)
-                .setPrimaryClip(ClipData.newPlainText(e.what, e.text))
+              val clip = ClipData.newPlainText(e.what, e.text)
+              if (e.sensitive) {
+                clip.description.extras =
+                  android.os.PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                  }
+              }
+              ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+              if (e.sensitive) vm.markSensitiveSystemClipboardWritten()
               toasts.show(currentResources.getString(R.string.toast_copied_what, e.what))
             }
             is UiEvent.NewWindow ->
@@ -566,6 +604,38 @@ fun AppRoot(vm: BrowserViewModel) {
                 ctx.startActivity(intent)
               } catch (_: Exception) {
                 toasts.show(currentResources.getString(R.string.toast_unable_open_settings))
+              }
+            }
+            is UiEvent.ConfirmDeviceCredential -> {
+              val km = ctx.getSystemService(android.app.KeyguardManager::class.java)
+              if (km == null || !km.isDeviceSecure) {
+                vm.onSafeFolderDeviceCredentialResult(
+                  e.purpose,
+                  verified = false,
+                  noDeviceLock = true,
+                )
+              } else {
+                @Suppress("DEPRECATION")
+                val confirmIntent =
+                  km.createConfirmDeviceCredentialIntent(
+                    currentResources.getString(R.string.nav_safe_folder),
+                    currentResources.getString(R.string.safe_folder_reset_device_lock_prompt),
+                  )
+                if (confirmIntent != null) {
+                  pendingDeviceCredPurpose = e.purpose
+                  try {
+                    deviceCredentialLauncher.launch(confirmIntent)
+                  } catch (_: ActivityNotFoundException) {
+                    pendingDeviceCredPurpose = null
+                    vm.onSafeFolderDeviceCredentialResult(e.purpose, verified = false)
+                  }
+                } else {
+                  vm.onSafeFolderDeviceCredentialResult(
+                    e.purpose,
+                    verified = false,
+                    noDeviceLock = true,
+                  )
+                }
               }
             }
             is UiEvent.Toast -> {
@@ -731,7 +801,7 @@ fun AppRoot(vm: BrowserViewModel) {
           }
           return true
         }
-        if (st.dialog != null) return false
+        if (st.dialog != null || st.safeFolderDialog != null) return false
 
         // Quick Look overlay owns the keyboard while open.
         if (st.quickLook != null) {
@@ -882,6 +952,10 @@ fun AppRoot(vm: BrowserViewModel) {
             }
             k == Key.PageUp -> {
               vm.cycleTab(-1)
+              return true
+            }
+            k == Key.L && shift -> {
+              vm.toggleOpenOrLockSafeFolder()
               return true
             }
             k == Key.L -> {
@@ -1506,6 +1580,7 @@ fun AppRoot(vm: BrowserViewModel) {
           }
           MenuHost(menu)
           Dialogs(vm, s)
+          SafeFolderDialogs(vm, s)
           if (s.onboarding.isActive) {
             Box(Modifier.onFocusChanged { onboardingZoneFocused = it.hasFocus }) {
               OnboardingOverlayHost(
@@ -1706,6 +1781,7 @@ private fun DragGhost(drag: DragController, s: AppState) {
         when {
           target == null -> what
           target == FsPath.TRASH_ROOT -> stringResource(R.string.drag_move_to_trash, what)
+          target == FsPath.SAFE_ROOT -> stringResource(R.string.drag_move_to_safe_folder, what)
           drag.copyMode ->
             stringResource(R.string.drag_copy_to, what, targetName ?: FsPath.name(target))
           else -> stringResource(R.string.drag_move_to, what, targetName ?: FsPath.name(target))

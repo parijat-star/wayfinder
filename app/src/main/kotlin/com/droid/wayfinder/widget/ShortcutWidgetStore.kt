@@ -103,6 +103,27 @@ class ShortcutWidgetStore(context: Context) {
     return changed
   }
 
+  /** Removes any shortcut widget whose target path matches or sits beneath any root in [roots]. */
+  fun removePathsWithin(roots: Collection<String>): Boolean {
+    val normRoots = roots.map { FsPath.normalize(it) }.filter { it.isNotBlank() }
+    if (normRoots.isEmpty()) return false
+    val allEntries = prefs.all
+    if (allEntries.isEmpty()) return false
+    var changed = false
+    prefs.edit {
+      for ((key, rawVal) in allEntries) {
+        if (!key.startsWith(KEY_PREFIX)) continue
+        val parsed = ShortcutWidgetConfig.parse(rawVal as? String) ?: continue
+        val curPath = FsPath.normalize(parsed.path)
+        if (normRoots.any { root -> FsPath.isWithin(root, curPath) }) {
+          remove(key)
+          changed = true
+        }
+      }
+    }
+    return changed
+  }
+
   fun clearAllForTests() {
     prefs.edit(commit = true) { clear() }
   }

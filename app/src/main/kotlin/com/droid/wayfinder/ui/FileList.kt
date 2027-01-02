@@ -142,6 +142,7 @@ import com.droid.wayfinder.data.RecentsFilter
 import com.droid.wayfinder.data.SearchScope
 import com.droid.wayfinder.data.SortKey
 import com.droid.wayfinder.data.ViewMode
+import com.droid.wayfinder.data.WayfinderFileDragRegistry
 import com.droid.wayfinder.data.headerLabel
 import com.droid.wayfinder.data.saturatingTotalBytes
 import com.droid.wayfinder.data.sortEntries
@@ -214,15 +215,16 @@ private fun Pane(
       Modifier.fillMaxWidth()
         .heightIn(min = 32.dp)
         .background(if (active) cs.secondaryContainer else cs.surfaceContainerLow)
-        .dropTarget(tab.path.takeIf { !FsPath.isVirtual(it) })
+        .dropTarget(tab.path.takeIf { !FsPath.isVirtual(it) || it == FsPath.SAFE_ROOT })
         .padding(horizontal = 12.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
       val paneIcon =
-        if (com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(tab.path)) {
-          Icons.Outlined.Smartphone
-        } else {
-          Icons.Outlined.FolderOpen
+        when {
+          FsPath.isSafe(tab.path) -> Icons.Outlined.Lock
+          com.droid.wayfinder.data.SystemDocumentsBridge.isPhonePath(tab.path) ->
+            Icons.Outlined.Smartphone
+          else -> Icons.Outlined.FolderOpen
         }
       Icon(
         paneIcon,
@@ -230,8 +232,11 @@ private fun Pane(
         Modifier.size(16.dp),
         tint = if (active) cs.onSecondaryContainer else cs.onSurfaceVariant,
       )
+      val headerPath =
+        if (FsPath.isSafe(tab.path) && tab.id !in s.safeFolderUnlockedTabIds) FsPath.SAFE_ROOT
+        else tab.path
       Text(
-        s.displayPath(tab.path, " / "),
+        s.displayPath(headerPath, " / "),
         Modifier.weight(1f).padding(start = 8.dp),
         style = MaterialTheme.typography.labelLarge,
         maxLines = 1,
@@ -264,8 +269,9 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
       tab.visible(s.showHidden, locale = locale, typeLabelProvider = { it.localizedTypeLabel(res) })
     }
   val fontScale = LocalDensity.current.fontScale.coerceIn(1f, 1.35f)
+  val isLockedSafeTab = FsPath.isSafe(tab.path) && tab.id !in s.safeFolderUnlockedTabIds
   val focusCoord = LocalFocusCoordinator.current
-  val emptyPaneFocusable = active && visible.isEmpty()
+  val emptyPaneFocusable = active && visible.isEmpty() && !isLockedSafeTab
   val emptyPaneRequester = remember { FocusRequester() }
 
   DisposableEffect(emptyPaneFocusable, emptyPaneRequester) {
@@ -281,6 +287,7 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
       emptyPaneFocusable &&
         !focusCoord.nonListZoneFocused &&
         s.dialog == null &&
+        s.safeFolderDialog == null &&
         !s.addressEditing &&
         !s.paletteOpen &&
         !s.textFocus
@@ -291,6 +298,11 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
   }
 
   Column(Modifier.fillMaxSize().externalDrop(vm, tab.path)) {
+    if (FsPath.isSafe(tab.path) && !isLockedSafeTab) {
+      Box(Modifier.trackContentAuxFocus("safe_folder_banner")) {
+        SafeFolderBanner(vm)
+      }
+    }
     if (tab.path == FsPath.PHONE_ROOT && (s.phoneConnected || s.quickAccessAvailable)) {
       Box(Modifier.trackContentAuxFocus("phone_banner")) {
         PhoneQuickAccessBanner(vm, s.pairedPhone, s.quickAccessAvailable)
@@ -325,6 +337,7 @@ private fun FolderView(vm: BrowserViewModel, s: AppState, tab: TabState, active:
         }
       }
       when {
+        isLockedSafeTab -> SafeFolderLockedPane(vm, tab, s.safeFolderLockReasons[tab.id])
         tab.viewMode == ViewMode.Columns && tab.searchResults == null && tab.error == null ->
           MillerColumns(vm, s, tab, visible, active)
         tab.error != null && visible.isEmpty() -> ErrorView(vm, s, tab)
@@ -514,10 +527,20 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
     remember(dest, activity, windowDragId, drag) {
       object : DragAndDropTarget {
         private fun isAcceptableTarget(de: android.view.DragEvent, path: String): Boolean {
+          val registrySession =
+            WayfinderFileDragRegistry.peek(
+              WayfinderFileDragRegistry.extractSessionId(de.clipDescription),
+              windowDragId,
+            )
+          if (registrySession?.authorizedSafeOut == true) {
+            return com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(
+              path,
+            ) && !FsPath.isSafe(path)
+          }
           val crossWindowWayfinder =
             (de.localState as? WayfinderDragLocalState)?.let {
               it.windowId != windowDragId
-            } == true || de.localState is List<*>
+            } == true || de.localState is List<*> || registrySession != null
           return if (crossWindowWayfinder) {
             com.droid.wayfinder.data.InboundDropResolver.isAcceptableCrossWindowDropTarget(path)
           } else {
@@ -551,13 +574,45 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
           }
           @Suppress("UNCHECKED_CAST")
           val localPaths = sameWinState?.paths ?: (de.localState as? List<String>)
-          if (!localPaths.isNullOrEmpty()) {
+          val isCrossWindowSafeDrag =
+            !localPaths.isNullOrEmpty() &&
+              localPaths.any { FsPath.isSafe(it) } &&
+              sameWinState?.windowId != windowDragId
+          if (!localPaths.isNullOrEmpty() && !isCrossWindowSafeDrag) {
             val copy = copyHeld || (sameWinState?.initialCopyMode ?: false)
             if (
               targetDest !in localPaths &&
                 (copy || localPaths.any { FsPath.parent(it) != targetDest })
             ) {
               vm.dropOn(targetDest, localPaths, copy = copy)
+            }
+            return true
+          }
+          val registrySession =
+            WayfinderFileDragRegistry.consume(
+              WayfinderFileDragRegistry.extractSessionId(
+                de.clipData?.description ?: de.clipDescription,
+              ),
+              windowDragId,
+            )
+          if (registrySession != null && registrySession.paths.isNotEmpty()) {
+            val copy = copyHeld || registrySession.initialCopyMode
+            if (registrySession.paths.any { FsPath.isSafe(it) }) {
+              if (registrySession.authorizedSafeOut) {
+                vm.handleCrossWindowSafeDragOut(
+                  safePaths = registrySession.paths.filter { FsPath.isSafe(it) },
+                  targetDest = targetDest,
+                  copy = copy,
+                )
+                return true
+              }
+              return false
+            }
+            if (
+              targetDest !in registrySession.paths &&
+                (copy || registrySession.paths.any { FsPath.parent(it) != targetDest })
+            ) {
+              vm.dropOn(targetDest, registrySession.paths, copy = copy)
             }
             return true
           }
@@ -602,16 +657,33 @@ private fun Modifier.externalDrop(vm: BrowserViewModel, dest: String): Modifier 
           if (local != null && local.windowId == windowDragId) {
             false
           } else {
-            val crossWindowWayfinder =
-              (local != null && local.windowId != windowDragId) || de?.localState is List<*>
-            val destOk =
-              if (crossWindowWayfinder) {
-                com.droid.wayfinder.data.InboundDropResolver.isAcceptableCrossWindowDropTarget(dest)
-              } else {
-                com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(dest)
-              }
             val desc = de?.clipDescription
-            val hasPayload = mimes.isNotEmpty() || (desc != null && desc.mimeTypeCount > 0)
+            val registrySession =
+              WayfinderFileDragRegistry.peek(
+                WayfinderFileDragRegistry.extractSessionId(desc),
+                windowDragId,
+              )
+            val crossWindowWayfinder =
+              (local != null && local.windowId != windowDragId) ||
+                de?.localState is List<*> ||
+                registrySession != null
+            val destOk =
+              when {
+                registrySession?.authorizedSafeOut == true ->
+                  com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(
+                    dest,
+                  ) && !FsPath.isSafe(dest)
+                crossWindowWayfinder ->
+                  com.droid.wayfinder.data.InboundDropResolver.isAcceptableCrossWindowDropTarget(
+                    dest,
+                  )
+                else ->
+                  com.droid.wayfinder.data.InboundDropResolver.isAcceptableExternalDropTarget(dest)
+              }
+            val hasPayload =
+              mimes.isNotEmpty() ||
+                (desc != null && desc.mimeTypeCount > 0) ||
+                registrySession != null
             destOk && hasPayload
           }
         }
@@ -1105,6 +1177,12 @@ private fun EmptyView(vm: BrowserViewModel, s: AppState, tab: TabState) {
             Text(stringResource(R.string.action_rescan_network))
           }
         }
+      tab.path == FsPath.SAFE_ROOT ->
+        CenterMessage(
+          Icons.Outlined.Lock,
+          stringResource(R.string.nav_safe_folder),
+          stringResource(R.string.safe_folder_empty_body),
+        )
       tab.path == FsPath.TRASH_ROOT ->
         CenterMessage(
           Icons.Outlined.FolderOpen,
@@ -1212,6 +1290,7 @@ private fun EntryList(
         rovingPath != null &&
         !focusCoord.nonListZoneFocused &&
         s.dialog == null &&
+        s.safeFolderDialog == null &&
         !s.addressEditing &&
         !s.paletteOpen &&
         !s.textFocus
@@ -1899,6 +1978,7 @@ private fun Modifier.entryInteractions(
       isRovingTarget &&
         !focusCoord.nonListZoneFocused &&
         st.dialog == null &&
+        st.safeFolderDialog == null &&
         !st.addressEditing &&
         !st.paletteOpen &&
         !st.textFocus
@@ -1949,6 +2029,7 @@ private fun Modifier.entryInteractions(
           if (e.isDir) add(e.path)
         }
       },
+      safeFolderUnlocked = { vm.isSafeFolderUnlocked() },
     )
     .mouseGestures(
       e.path,
@@ -2565,6 +2646,7 @@ private fun CurrentColumn(
         rovingPath != null &&
         !focusCoord.nonListZoneFocused &&
         s.dialog == null &&
+        s.safeFolderDialog == null &&
         !s.addressEditing &&
         !s.paletteOpen &&
         !s.textFocus
@@ -2640,6 +2722,7 @@ private fun CurrentColumn(
                   isRoving &&
                     !focusCoord.nonListZoneFocused &&
                     st.dialog == null &&
+                    st.safeFolderDialog == null &&
                     !st.addressEditing &&
                     !st.paletteOpen &&
                     !st.textFocus
@@ -2698,6 +2781,7 @@ private fun CurrentColumn(
                         if (e.isDir) add(e.path)
                       }
                     },
+                    safeFolderUnlocked = { vm.isSafeFolderUnlocked() },
                   )
                   .mouseGestures(
                     e.path,

@@ -14,4 +14,6 @@
     <cache-path name="root" path="root-open/" />
     <cache-path name="zip" path="zip-open/" />
     <cache-path name="picker" path="picker/" />
+    <!-- Read-only user-initiated outbound drag-and-drop from an unlocked Safe Folder (gated by SafeFolderDragGrantRegistry). -->
+    <files-path name="safe_drag" path="safe_folder/items/" />
 </paths>
