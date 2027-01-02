@@ -124,78 +124,79 @@ fun PreviewPane(vm: BrowserViewModel, s: AppState, modifier: Modifier) {
             s.titleOf(FsPath.SAFE_ROOT),
             stringResource(R.string.safe_folder_locked_title),
           )
-        } else
-          when (sel.size) {
-            0 -> {
-              val itemCount =
-                if (tab.path == FsPath.RECENTS_ROOT) tab.visible(s.showHidden).size
-                else tab.entries.size
-              Preview(
-                null,
-                s.titleOf(tab.path).ifEmpty { "/" },
-                stringResource(R.string.file_kind_folder),
-              )
-              Fact(
-                stringResource(R.string.preview_items_label),
-                formatLocalizedNumber(itemCount.toLong(), locale),
-              )
-              Fact(stringResource(R.string.preview_location_label), s.titleOf(tab.path))
-            }
-            1 -> {
-              val e = sel[0]
-              Preview(null, e.name, e.kind.localizedLabel(), e, vm)
-              Fact(stringResource(R.string.preview_type_label), e.localizedTypeLabel())
-              if (e.isEncrypted)
-                Fact(
-                  stringResource(R.string.preview_encryption_label),
-                  stringResource(R.string.archive_password_protected),
-                )
-              e.subtitle
-                ?.takeIf { it.isNotBlank() }
-                ?.let { Fact(stringResource(R.string.preview_summary_label), it) }
-              if (!e.isDir)
-                Fact(stringResource(R.string.properties_size_label), formatLocalizedSize(e.size))
-              Fact(
-                stringResource(R.string.properties_modified_label),
-                formatDateFull(e.modified, locale),
-              )
-              Fact(
-                stringResource(R.string.preview_location_label),
-                s.displayPath(FsPath.parent(e.path) ?: e.path, " / "),
-              )
-              MediaAndImageFacts(vm, e)
-              val inTrash = vm.isInTrash(e.path) || vm.isInTrash(tab.path)
-              val inSafe = FsPath.isSafe(e.path) || FsPath.isSafe(tab.path)
-              if (!e.isServer && !e.isShare && !inTrash && !inSafe) ColorTagsEditor(vm, s, e)
-              PreviewActions(vm, s, e, inTrash, inSafe)
-              if (
-                !e.isDir &&
-                  !e.isLink &&
-                  (FsPath.isLocalFile(e.path) || FsPath.isSafe(e.path)) &&
-                  (e.kind == FileKind.Text || e.kind == FileKind.Code)
-              )
-                TextSnippet(vm, e)
-            }
-            else -> {
-              Preview(
-                null,
-                icuStringResource(R.string.selected_count_plural, sel.size),
-                stringResource(R.string.preview_multiple_subtitle),
-              )
-              Fact(
-                stringResource(R.string.preview_total_size_label),
-                formatLocalizedSize(sel.saturatingTotalBytes()),
-              )
-              Fact(
-                stringResource(R.string.preview_folders_label),
-                formatLocalizedNumber(sel.count { it.isDir }.toLong(), locale),
-              )
-              Fact(
-                stringResource(R.string.properties_files_label),
-                formatLocalizedNumber(sel.count { !it.isDir }.toLong(), locale),
-              )
-            }
+          return@Column
+        }
+        when (sel.size) {
+          0 -> {
+            val itemCount =
+              if (tab.path == FsPath.RECENTS_ROOT) tab.visible(s.showHidden).size
+              else tab.entries.size
+            Preview(
+              null,
+              s.titleOf(tab.path).ifEmpty { "/" },
+              stringResource(R.string.file_kind_folder),
+            )
+            Fact(
+              stringResource(R.string.preview_items_label),
+              formatLocalizedNumber(itemCount.toLong(), locale),
+            )
+            Fact(stringResource(R.string.preview_location_label), s.titleOf(tab.path))
           }
+          1 -> {
+            val e = sel[0]
+            Preview(null, e.name, e.kind.localizedLabel(), e, vm)
+            Fact(stringResource(R.string.preview_type_label), e.localizedTypeLabel())
+            if (e.isEncrypted)
+              Fact(
+                stringResource(R.string.preview_encryption_label),
+                stringResource(R.string.archive_password_protected),
+              )
+            e.subtitle
+              ?.takeIf { it.isNotBlank() }
+              ?.let { Fact(stringResource(R.string.preview_summary_label), it) }
+            if (!e.isDir)
+              Fact(stringResource(R.string.properties_size_label), formatLocalizedSize(e.size))
+            Fact(
+              stringResource(R.string.properties_modified_label),
+              formatDateFull(e.modified, locale),
+            )
+            Fact(
+              stringResource(R.string.preview_location_label),
+              s.displayPath(FsPath.parent(e.path) ?: e.path, " / "),
+            )
+            MediaAndImageFacts(vm, e)
+            val inTrash = vm.isInTrash(e.path) || vm.isInTrash(tab.path)
+            val inSafe = FsPath.isSafe(e.path) || FsPath.isSafe(tab.path)
+            if (!e.isServer && !e.isShare && !inTrash && !inSafe) ColorTagsEditor(vm, s, e)
+            PreviewActions(vm, s, e, inTrash, inSafe)
+            if (
+              !e.isDir &&
+                !e.isLink &&
+                (FsPath.isLocalFile(e.path) || FsPath.isSafe(e.path)) &&
+                (e.kind == FileKind.Text || e.kind == FileKind.Code)
+            )
+              TextSnippet(vm, e)
+          }
+          else -> {
+            Preview(
+              null,
+              icuStringResource(R.string.selected_count_plural, sel.size),
+              stringResource(R.string.preview_multiple_subtitle),
+            )
+            Fact(
+              stringResource(R.string.preview_total_size_label),
+              formatLocalizedSize(sel.saturatingTotalBytes()),
+            )
+            Fact(
+              stringResource(R.string.preview_folders_label),
+              formatLocalizedNumber(sel.count { it.isDir }.toLong(), locale),
+            )
+            Fact(
+              stringResource(R.string.properties_files_label),
+              formatLocalizedNumber(sel.count { !it.isDir }.toLong(), locale),
+            )
+          }
+        }
       }
       ColumnScrollbar(scroll, Modifier.align(Alignment.CenterEnd))
     }

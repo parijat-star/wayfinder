@@ -1271,9 +1271,12 @@ fun backgroundMenu(vm: BrowserViewModel, s: AppState): List<MenuEntry> {
     )
 }
 
-fun sidebarMenu(vm: BrowserViewModel, s: AppState, path: String, pinned: Boolean): List<MenuEntry> {
-  if (FsPath.isSafe(path)) return safeFolderSidebarMenu(vm, s)
-  return buildList {
+fun sidebarMenu(vm: BrowserViewModel, s: AppState, path: String, pinned: Boolean): List<MenuEntry> =
+  buildList {
+    if (FsPath.isSafe(path)) {
+      addAll(safeFolderSidebarMenu(vm, s))
+      return@buildList
+    }
     val isLocalFile = FsPath.isLocalFile(path) && java.io.File(path).isFile
     add(
       item(
@@ -1329,7 +1332,6 @@ fun sidebarMenu(vm: BrowserViewModel, s: AppState, path: String, pinned: Boolean
       )
     }
   }
-}
 
 /** Extra sidebar menu entries for a saved server or cloud / SAF mount. */
 fun mountMenu(vm: BrowserViewModel, m: Mount): List<MenuEntry> = buildList {

@@ -342,6 +342,11 @@ class Settings(context: Context) {
     get() = SidebarVisibility.parse(p.getString("hiddenSidebarModules", null))
     set(v) = p.edit().putString("hiddenSidebarModules", v.serialize()).apply()
 
+  /** Whether Safe Folder appears in the sidebar and Home Collections when registered. */
+  var showSafeFolderInSidebar: Boolean
+    get() = p.getBoolean("showSafeFolderInSidebar", true)
+    set(v) = p.edit().putBoolean("showSafeFolderInSidebar", v).apply()
+
   /**
    * Whether Wayfinder shares an on-device AppSearch file & folder index with Booklight
    * (`com.meridian11.books.booklight`).
@@ -349,11 +354,6 @@ class Settings(context: Context) {
   var booklightSearchEnabled: Boolean
     get() = p.getBoolean("booklightSearchEnabled", false)
     set(v) = p.edit().putBoolean("booklightSearchEnabled", v).apply()
-
-  /** Whether Safe Folder is shown in the sidebar (can always be toggled in Settings). */
-  var showSafeFolderInSidebar: Boolean
-    get() = p.getBoolean("showSafeFolderInSidebar", true)
-    set(v) = p.edit().putBoolean("showSafeFolderInSidebar", v).apply()
 
   /**
    * Inactivity auto-lock duration (ms) while Safe Folder is unlocked in a visible window (default 5

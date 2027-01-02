@@ -594,17 +594,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     SharedUi.init(app)
     // Downloaded network files / extracted archive entries may be sensitive: don't keep them around
     // forever.
-    viewModelScope.launch(Dispatchers.IO) {
-      val localRoots = runCatching {
-        _state.value.roots
-          .map { it.path }
-          .filter { FsPath.isLocalFile(it) }
-          .ifEmpty { listOf(primary) }
-      }
-        .getOrDefault(listOf(primary))
-      runCatching { safeFolderManager.recoverIncompleteTransfers(knownStorageRoots = localRoots) }
-      cleanCaches()
-    }
+    viewModelScope.launch(Dispatchers.IO) { cleanCaches() }
     syncPersistedSafMounts()
     if (openStartInNewTab || (startPath != null && !secondaryWindow && picker == null)) {
       handle.remove<Any>(EXTRA_OPEN_IN_NEW_TAB)
@@ -808,10 +798,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         linuxProviderAuthority = initialLinuxProvider,
         workProfiles = initialWorkProfiles,
         sidebarVisibility = initialVisibility,
+        showSafeFolderInSidebar = SharedUi.showSafeFolderInSidebar.value,
         showSafMountTip = settings.showSafMountTip,
         localizedVirtualLabels = buildLocalizedVirtualLabels(),
         safeFolderConfigured = safeFolderAuth.isConfigured(),
-        showSafeFolderInSidebar = settings.showSafeFolderInSidebar,
         safeFolderIdleTimeoutMs = settings.safeFolderIdleTimeoutMs,
         encryptedZipStagingRoot = FsPath.normalize(File(app.cacheDir, "zip-open/enc").path),
       )
@@ -842,6 +832,16 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
     }
     revealInTree(_state.value.active.path)
     roots.firstOrNull()?.let { ensureChildren(it.path) }
+    viewModelScope.launch(Dispatchers.IO) {
+      val localRoots = runCatching {
+        _state.value.roots
+          .map { it.path }
+          .filter { FsPath.isLocalFile(it) }
+          .ifEmpty { listOf(primary) }
+      }
+        .getOrDefault(listOf(primary))
+      runCatching { safeFolderManager.recoverIncompleteTransfers(knownStorageRoots = localRoots) }
+    }
     if (initialVisibility.networkAndCloud && initialLocalNetGranted) {
       discovery.start()
     }
@@ -865,12 +865,29 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         }
       }
     }
+    viewModelScope.launch {
+      SharedUi.prunedRecentFolderRoots.collect { roots ->
+        _state.update { s ->
+          val kept =
+            s.recentFolders.filterNot { r ->
+              val normR = FsPath.normalize(r)
+              roots.any { root -> FsPath.isWithin(root, normR) }
+            }
+          if (kept.size == s.recentFolders.size) s else s.copy(recentFolders = kept)
+        }
+      }
+    }
     viewModelScope.launch { SharedUi.theme.collect { t -> _state.update { it.copy(theme = t) } } }
     viewModelScope.launch {
       SharedUi.hideStatusBar.collect { h -> _state.update { it.copy(hideStatusBar = h) } }
     }
     viewModelScope.launch {
       SharedUi.sidebarVisibility.collect { vis -> onSidebarVisibilityUpdated(vis) }
+    }
+    viewModelScope.launch {
+      SharedUi.showSafeFolderInSidebar.collect { vis ->
+        _state.update { it.copy(showSafeFolderInSidebar = vis) }
+      }
     }
     viewModelScope.launch { SharedUi.rootAccess.collect { onRootAccessChanged() } }
     viewModelScope.launch {
@@ -907,18 +924,6 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
               else com.droid.wayfinder.BooklightCertStatus.NotInstalled,
             booklightSyncing = status.syncing,
           )
-        }
-      }
-    }
-    viewModelScope.launch {
-      SharedUi.prunedRecentFolderRoots.collect { roots ->
-        _state.update { s ->
-          val kept =
-            s.recentFolders.filterNot { r ->
-              val normR = FsPath.normalize(r)
-              roots.any { root -> FsPath.isWithin(root, normR) }
-            }
-          if (kept.size == s.recentFolders.size) s else s.copy(recentFolders = kept)
         }
       }
     }
@@ -2104,7 +2109,7 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
         linuxProviderAuthority = linuxProvider,
         workProfiles = workProfiles,
         safeFolderConfigured = safeFolderAuth.isConfigured(),
-        showSafeFolderInSidebar = settings.showSafeFolderInSidebar,
+        showSafeFolderInSidebar = SharedUi.showSafeFolderInSidebar.value,
       )
     }
     if (phoneVisible) {

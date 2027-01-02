@@ -626,7 +626,7 @@ fun BrowserViewModel.setShowSafeFolderInSidebar(
   visible: Boolean,
   fromSidebarMenu: Boolean = false,
 ) {
-  appSettings.showSafeFolderInSidebar = visible
+  SharedUi.setShowSafeFolderInSidebar(visible)
   _state.update { it.copy(showSafeFolderInSidebar = visible) }
   if (!visible && fromSidebarMenu) {
     toast(str(R.string.toast_safe_folder_hidden))

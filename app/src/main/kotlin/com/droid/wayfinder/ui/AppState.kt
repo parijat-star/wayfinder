@@ -524,6 +524,8 @@ data class AppState(
   /** Visibility flags for optional sidebar integrations and sections. */
   val sidebarVisibility: com.droid.wayfinder.data.SidebarVisibility =
     com.droid.wayfinder.data.SidebarVisibility(),
+  /** Whether Safe Folder appears in the sidebar and Home Collections when registered. */
+  val showSafeFolderInSidebar: Boolean = true,
   /** Whether the pre-flight SAF folder-picker helper tip is enabled. */
   val showSafMountTip: Boolean = true,
   /**
@@ -558,8 +560,6 @@ data class AppState(
   val safeFolderDialog: SafeFolderDialog? = null,
   /** True when a Safe Folder PIN or password has been configured on this device. */
   val safeFolderConfigured: Boolean = false,
-  /** Whether the Safe Folder entry is shown in the sidebar above Trash. */
-  val showSafeFolderInSidebar: Boolean = true,
   /**
    * Tab IDs currently unlocked to view `safe://...` (cleared on leaving `safe://`, manual lock,
    * idle timeout, or `ON_STOP`).
