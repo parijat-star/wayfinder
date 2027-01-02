@@ -99,11 +99,6 @@ object SharedUi {
     _rootAccess.value = on
   }
 
-  fun setAiFeaturesEnabled(enabled: Boolean) {
-    settings?.aiFeaturesEnabled = enabled
-    _aiFeaturesEnabled.value = enabled
-  }
-
   fun setSidebarVisibility(visibility: SidebarVisibility) {
     _sidebarVisibility.value = visibility
     settings?.sidebarVisibility = visibility
@@ -122,6 +117,11 @@ object SharedUi {
       _booklightStatus.value = BooklightStatusSnapshot(syncing = booklightSyncOwners.isNotEmpty())
     }
     _booklightSearchEnabled.value = enabled
+  }
+
+  fun setAiFeaturesEnabled(enabled: Boolean) {
+    settings?.aiFeaturesEnabled = enabled
+    _aiFeaturesEnabled.value = enabled
   }
 
   @Synchronized

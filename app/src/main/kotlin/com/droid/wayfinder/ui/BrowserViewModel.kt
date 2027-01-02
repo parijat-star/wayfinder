@@ -7585,10 +7585,10 @@ class BrowserViewModel(private val app: Application, private val handle: SavedSt
       },
       involvedPaths = paths,
     ) { res ->
-      quickLookAi.invalidateCachePaths(paths)
       record(Undo.TrashOp(res))
       paths.forEach(::pruneBooklightVisitedWithin)
       res.forEach { pruneBooklightVisitedWithin(it.original) }
+      quickLookAi.invalidateCachePaths(paths)
       _state.update { s ->
         s.copy(directoryIndex = paths.fold(s.directoryIndex) { idx, p -> idx.removedWithin(p) })
       }
