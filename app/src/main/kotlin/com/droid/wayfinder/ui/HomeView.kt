@@ -116,6 +116,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -1736,7 +1737,7 @@ private fun rememberHomeStorageCards(
   snapshot: HomeSnapshot,
   menu: MenuController,
 ): List<HomeStorageCardModel> {
-  val ctx = LocalContext.current
+  val res = LocalResources.current
   val locale = activeLocale()
   val vis = s.sidebarVisibility
   val linuxLabel = stringResource(R.string.palette_linux_files)
@@ -1751,6 +1752,7 @@ private fun rememberHomeStorageCards(
     vm,
     menu,
     tabId,
+    res,
     locale,
     vis,
     s.roots,
@@ -1788,7 +1790,7 @@ private fun rememberHomeStorageCards(
       val subtitle =
         when {
           quota != null ->
-            ctx.getString(
+            res.getString(
               R.string.home_storage_free_of_total,
               formatSize(quota.safeAvailableBytes),
               formatSize(quota.safeTotalBytes),
