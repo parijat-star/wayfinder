@@ -44,6 +44,7 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Contrast
 import androidx.compose.material.icons.outlined.Dns
@@ -76,6 +77,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -900,6 +902,17 @@ private fun AppearanceSettingsContent(
 private fun FilesAndViewSettingsContent(vm: BrowserViewModel, s: AppState) {
   val cs = MaterialTheme.colorScheme
   val btnMod = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+  val aiState by vm.quickLookAi.state.collectAsState()
+
+  SettingsCard(title = stringResource(R.string.settings_ai_section_title)) {
+    SettingsToggleRow(
+      title = stringResource(R.string.settings_enable_ai_features_title),
+      subtitle = stringResource(R.string.settings_enable_ai_features_subtitle),
+      checked = aiState.aiFeaturesEnabled,
+      leading = { Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(22.dp), tint = cs.primary) },
+      onCheckedChange = { vm.setAiFeaturesEnabled(it) },
+    )
+  }
 
   SettingsCard(title = stringResource(R.string.settings_browsing_title)) {
     SettingsToggleRow(

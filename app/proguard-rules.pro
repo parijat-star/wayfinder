@@ -25,6 +25,14 @@
 -keep class org.bouncycastle.jce.provider.** { *; }
 -dontwarn org.bouncycastle.**
 
+# ML Kit (common / play-services text-recognition / genai) transitively depends on
+# firebase-components 16.1.0, whose legacy consumer rules use bare `-keep class ...`
+# without `<init>()`. Under R8 full mode, omitting `<init>()` strips reflective default
+# constructors on ML Kit's Firebase ComponentRegistrar implementations.
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    <init>();
+}
+
 # Apache Commons Net DefaultFTPFileEntryParserFactory supports reflective LIST parser lookup via Class.forName().
 -keep class org.apache.commons.net.ftp.parser.* extends org.apache.commons.net.ftp.FTPFileEntryParser {
     public <init>();

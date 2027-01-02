@@ -38,6 +38,7 @@ object SharedUi {
   private val _booklightSearchEnabled = MutableStateFlow(false)
   private val _booklightStatus = MutableStateFlow(BooklightStatusSnapshot())
   private val booklightSyncOwners = LinkedHashSet<String>()
+  private val _aiFeaturesEnabled = MutableStateFlow(false)
   val marks: StateFlow<Marks> = _marks.asStateFlow()
   val theme: StateFlow<ThemeMode> = _theme.asStateFlow()
   val hideStatusBar: StateFlow<Boolean> = _hideStatusBar.asStateFlow()
@@ -45,6 +46,7 @@ object SharedUi {
   val rootAccess: StateFlow<Boolean> = _rootAccess.asStateFlow()
   val booklightSearchEnabled: StateFlow<Boolean> = _booklightSearchEnabled.asStateFlow()
   val booklightStatus: StateFlow<BooklightStatusSnapshot> = _booklightStatus.asStateFlow()
+  val aiFeaturesEnabled: StateFlow<Boolean> = _aiFeaturesEnabled.asStateFlow()
 
   @Synchronized
   fun init(context: Context) {
@@ -54,6 +56,7 @@ object SharedUi {
       _sidebarVisibility.value = s.sidebarVisibility
       _rootAccess.value = s.rootAccess
       _booklightSearchEnabled.value = s.booklightSearchEnabled
+      _aiFeaturesEnabled.value = s.aiFeaturesEnabled
       return
     }
     appContext = ctx
@@ -68,6 +71,7 @@ object SharedUi {
     _booklightSearchEnabled.value = s.booklightSearchEnabled
     booklightSyncOwners.clear()
     _booklightStatus.value = BooklightStatusSnapshot()
+    _aiFeaturesEnabled.value = s.aiFeaturesEnabled
   }
 
   fun updateMarks(f: (Marks) -> Marks) {
@@ -113,6 +117,11 @@ object SharedUi {
       _booklightStatus.value = BooklightStatusSnapshot(syncing = booklightSyncOwners.isNotEmpty())
     }
     _booklightSearchEnabled.value = enabled
+  }
+
+  fun setAiFeaturesEnabled(enabled: Boolean) {
+    settings?.aiFeaturesEnabled = enabled
+    _aiFeaturesEnabled.value = enabled
   }
 
   @Synchronized

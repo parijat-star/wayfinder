@@ -14,7 +14,11 @@ coroutines = "1.10.2"
 junit = "4.13.2"
 kotlin = "2.3.20"
 ktfmtGradle = "0.29.0"
+mlkitGenaiImageDescription = "1.0.0-beta2"
+mlkitGenaiSummarization = "1.0.0-beta1"
 nav3Core = "1.0.1"
+playServicesBase = "18.9.0"
+playServicesMlkitTextRecognition = "19.0.2"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "androidxCore" }
@@ -39,6 +43,10 @@ androidx-test-espresso-core = { module = "androidx.test.espresso:espresso-core",
 androidx-test-runner = { module = "androidx.test:runner", version.ref = "androidxTestRunner" }
 junit = { module = "junit:junit", version.ref = "junit" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+mlkit-genai-image-description = { module = "com.google.mlkit:genai-image-description", version.ref = "mlkitGenaiImageDescription" }
+mlkit-genai-summarization = { module = "com.google.mlkit:genai-summarization", version.ref = "mlkitGenaiSummarization" }
+play-services-base = { module = "com.google.android.gms:play-services-base", version.ref = "playServicesBase" }
+play-services-mlkit-text-recognition = { module = "com.google.android.gms:play-services-mlkit-text-recognition", version.ref = "playServicesMlkitTextRecognition" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "androidGradlePlugin" }

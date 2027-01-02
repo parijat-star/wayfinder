@@ -17,6 +17,9 @@
     <string name="toast_trash_emptied">Bin emptied</string>
     <string name="op_moving_to_trash">Moving to bin</string>
     <string name="op_emptying_trash">Emptying bin</string>
+    <string name="quicklook_ai_summarize_document">Summarise document</string>
+    <string name="quicklook_ai_recognizing_text">Recognising text…</string>
+    <string name="quicklook_ai_summarizing">Summarising document…</string>
     <string name="dropbox_auth_code_label">Authorisation Code</string>
     <string name="action_customize_sidebar">Customise sidebar…</string>
     <string name="apk_install_restore_from_trash">Restore this APK from the bin before installing</string>

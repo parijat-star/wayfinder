@@ -194,6 +194,10 @@ dependencies {
   implementation(libs.androidx.media3.inspector)
   implementation(libs.androidx.media3.ui.compose)
   implementation(libs.androidx.exifinterface)
+  implementation(libs.play.services.base)
+  implementation(libs.play.services.mlkit.text.recognition)
+  implementation(libs.mlkit.genai.image.description)
+  implementation(libs.mlkit.genai.summarization)
 
   implementation("com.hierynomus:smbj:0.14.0")
   implementation("com.rapid7.client:dcerpc:0.12.0")
