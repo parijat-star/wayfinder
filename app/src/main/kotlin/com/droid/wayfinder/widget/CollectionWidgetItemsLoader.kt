@@ -77,7 +77,7 @@ object CollectionWidgetItemsLoader {
         .getOrDefault("/storage/emulated/0")
 
   fun trashRoot(primaryRoot: String = primaryStorageRoot()): String =
-    File(primaryRoot, ".Wayfinder-Trash").path
+    File(primaryRoot, TrashManager.TRASH_DIR_NAME).path
 
   @Volatile private var cachedMarksSnapshot: Pair<String?, Marks>? = null
 

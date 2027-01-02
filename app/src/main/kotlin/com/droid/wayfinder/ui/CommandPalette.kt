@@ -810,7 +810,7 @@ fun paletteCommands(
         null,
         Icons.Outlined.DeleteForever,
       ) {
-        vm.emptyTrash()
+        vm.requestEmptyTrash()
       },
     )
     SortKey.entries

@@ -71,6 +71,8 @@ sealed interface Dialog {
   /** Items dropped into or out of a folder that needs root access. */
   data class RootTransfer(val sources: List<String>, val dest: String, val move: Boolean) : Dialog
 
+  data object EmptyTrash : Dialog
+
   /**
    * [posix]/[space] are filled for local items; [checksums] (SHA-256 + CRC32) for a single regular
    * file, with [hashProgress] shown while they are being computed; [mediaInfo] for a single
@@ -427,6 +429,8 @@ data class AppState(
     com.droid.wayfinder.data.SidebarVisibility(),
   /** Whether the pre-flight SAF folder-picker helper tip is enabled. */
   val showSafMountTip: Boolean = true,
+  /** Whether to play the system Trash sound effect when moving items to Trash. */
+  val trashSound: Boolean = true,
   /**
    * Non-null while a tab is detached during a tear/merge drag gesture (hidden from strip until
    * drop/cancel).

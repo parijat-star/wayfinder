@@ -25,4 +25,5 @@
     <string name="mount_cloud_provider_subtitle">Fournisseur infonuagique / stockage</string>
     <string name="palette_about_desc">Version et licences de logiciels libres</string>
     <string name="local_network_tab_body">Autorisez l’accès au réseau local afin que Wayfinder puisse se connecter aux serveurs SMB, FTP et WebDAV de votre réseau Wi-Fi ou Ethernet. Les fichiers locaux et les stockages infonuagiques n’utilisent pas cette autorisation.</string>
+    <string name="dialog_empty_trash_title">Vider la corbeille?</string>
 </resources>

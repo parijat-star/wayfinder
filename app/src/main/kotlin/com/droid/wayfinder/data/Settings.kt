@@ -254,6 +254,19 @@ class Settings(context: Context) {
     get() = p.getBoolean("showSafMountTip", true)
     set(v) = p.edit().putBoolean("showSafMountTip", v).apply()
 
+  /** Whether to play the system Trash sound effect when moving items to Trash. */
+  var trashSound: Boolean
+    get() = p.getBoolean("trashSound", true)
+    set(v) = p.edit().putBoolean("trashSound", v).apply()
+
+  /**
+   * Persisted monotonic/wall-clock anchor guarding Android 11–16 `.trash-storage` auto-pruning
+   * across restarts.
+   */
+  var trashClockAnchor: TrashClockAnchor?
+    get() = TrashClockAnchor.parse(p.getString("trashClockAnchor", null))
+    set(v) = p.edit().putString("trashClockAnchor", v?.serialize()).apply()
+
   /**
    * Last observed Cross-Device `QuickAccessDocumentsProvider` `COLUMN_ROOT_ID` (`<deviceId>`) for
    * `EXTRA_INITIAL_URI`.

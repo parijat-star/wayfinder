@@ -41,9 +41,11 @@ class FileRepository(
     }
 
   fun list(path: String): List<FileEntry> =
-    when (path) {
-      FsPath.SMB_ROOT -> networkRoot()
-      FsPath.TRASH_ROOT -> trash?.list() ?: emptyList()
+    when {
+      path == FsPath.SMB_ROOT -> networkRoot()
+      path == FsPath.TRASH_ROOT -> trash?.list() ?: emptyList()
+      trash != null && !FsPath.isZip(path) && trash.isInTrash(path) ->
+        fs(path).list(path).map { trash.presentNestedEntry(it) }
       else -> fs(path).list(path)
     }
 }

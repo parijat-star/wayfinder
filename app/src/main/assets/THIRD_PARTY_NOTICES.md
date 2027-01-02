@@ -18,6 +18,7 @@ Wayfinder's APK includes the libraries below. All of them allow redistribution i
 | Apache Commons Compress | `org.apache.commons:commons-compress` | Apache-2.0 — includes software developed at The Apache Software Foundation |
 | Apache Commons IO & Commons Codec (transitive via Commons Compress) | `commons-io:commons-io`, `commons-codec:commons-codec` | Apache-2.0 — includes software developed at The Apache Software Foundation |
 | Guava & annotations (FailureAccess, J2ObjC, Error Prone, JSpecify) | `com.google.guava:guava`, `com.google.guava:failureaccess`, `com.google.j2objc:j2objc-annotations`, `com.google.errorprone:error_prone_annotations`, `org.jspecify:jspecify` | Apache-2.0 |
+| Android Open Source Project (`DocumentsUI` trash sound asset) | `packages/apps/DocumentsUI` (`res/raw/trash.ogg`) | Apache-2.0 — Copyright (C) The Android Open Source Project |
 
 To regenerate the full dependency list:
 

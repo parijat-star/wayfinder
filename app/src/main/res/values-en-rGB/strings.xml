@@ -35,4 +35,10 @@
     <string name="palette_tag_desc">Toggle the %1$s colour tag on the selection</string>
     <string name="palette_show_tag_items_desc">Open the %1$s colour tag view</string>
     <string name="palette_about_desc">Version and open-source licences</string>
+    <string name="trash_banner_notice">Items in the bin for more than 30 days will be automatically deleted</string>
+    <string name="trash_banner_empty_action">Empty bin</string>
+    <string name="dialog_empty_trash_title">Empty bin?</string>
+    <string name="dialog_empty_trash_message">All items in the bin will be permanently deleted and can’t be recovered.</string>
+    <string name="settings_trash_sound_title">Play sound when moving to bin</string>
+    <string name="settings_trash_sound_subtitle">Play the system bin sound effect when deleting files to the bin</string>
 </resources>

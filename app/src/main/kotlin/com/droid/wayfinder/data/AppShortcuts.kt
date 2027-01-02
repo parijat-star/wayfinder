@@ -227,7 +227,8 @@ object AppShortcuts {
   fun isSafeLocalPathSyntax(rawPath: String, trashRoot: String? = null): Boolean {
     if (rawPath.isBlank() || rawPath.contains('\u0000')) return false
     if (!rawPath.startsWith("/")) return false
-    if (rawPath.split('/').any { it == "." || it == ".." }) return false
+    val segs = rawPath.split('/')
+    if (segs.any { it == "." || it == ".." || TrashManager.isTrashDirName(it) }) return false
     val norm = FsPath.normalize(rawPath)
     if (!FsPath.isLocalFile(norm)) return false
     if (DirectoryIndex.hasRestrictedAndroidAppSegment(norm)) return false
